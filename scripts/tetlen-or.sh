@@ -33,6 +33,10 @@ HOUR="${TETLEN_OR_HOUR:-$(date +%H)}"
 # 1227p mindket reggel). Ezert agensenkent megjegyezzuk, MELYIK done-stringet es MIKOR lattuk eloszor, es ha a string
 # valtozatlan, a perc az elso megfigyeles ota eltelt idovel nő. Az elso megfigyelesnel a perc a 24 oras szamolas, vagyis
 # also becsles (a valodi ertek ennek egesz napszorosaval nagyobb lehet): ezt a SZAM nem tudja megmondani.
+# A kozelitesek MIND A TULBECSLES IRANYABAN ternek el, soha nem a kihagyas fele: ha a panel kozben dolgozott, de a
+# done sor meg nem jelent meg (nem fut, nincs done sor), a regi sor viszi tovabb a percet; ha ugyanaz a H:MM masnap
+# ujra megjelenik, mert az agens pont akkor vegzett, a perc az elso megfigyelestol szamol tovabb. Mindketto hamis
+# tetlen-jelzest adhat (acrobot ellenorzi egy pillantassal), de valodi tetlenseget nem hagy ki.
 DONESTATE="$ROOT/store/tetlen-or.done-state"
 NOW="${TETLEN_OR_NOW:-$(date +%s)}"
 NEWDONE=""
