@@ -30,6 +30,19 @@ describe('visszaallitasi-proba-ai.py: the restored AI dump is whole and as fresh
     expect(r.out).toMatch(/frissesseg: NEM MERT/)
   })
 
+  it('the live newest refused (fleet_ro without created_at, 2026-11-29): NEM MERT, no FAIL, the counts still measured', () => {
+    for (const live of [`${counts} newest=nemmert`, counts]) {
+      const r = check(`${counts} newest=1795400000`, live)
+      expect(r.code, r.out).toBe(0)
+      expect(r.out).toMatch(/frissesseg: NEM MERT, az elo adatbazis legfrissebb uzenete nem olvashato/)
+    }
+    expect(check('conversations=10 messages=300 answer_ratings=3 newest=1', `${counts} newest=nemmert`).code).toBe(1)
+  })
+
+  it('no live line at all (the counts not measured either): still a FAIL', () => {
+    expect(check(`${counts} newest=1795400000`, '').code).toBe(1)
+  })
+
   it('a quiet AI: no live message before the dump time: nothing to compare, no FAIL', () => {
     expect(check(`${counts} newest=none`, `${counts} newest=none`).code).toBe(0)
   })
