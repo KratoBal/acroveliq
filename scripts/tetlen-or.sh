@@ -28,20 +28,39 @@ STATE="$ROOT/store/tetlen-or.state"
 HOUR="${TETLEN_OR_HOUR:-$(date +%H)}"
 [ "$HOUR" -lt 8 ] && exit 0
 
+# a panel "done H:MM AM/PM" jelzese DATUM NELKUL van: a percet egyetlen nap fejeben lehet belole szamolni, tehat ami
+# 24 oranal tovabb all, annak a "tegnapi" szamolas ugyanazt a percet adja minden nap (2026-11-29 es 11-30, murena
+# 1227p mindket reggel). Ezert agensenkent megjegyezzuk, MELYIK done-stringet es MIKOR lattuk eloszor, es ha a string
+# valtozatlan, a perc az elso megfigyeles ota eltelt idovel nő. Az elso megfigyelesnel a perc a 24 oras szamolas, vagyis
+# also becsles (a valodi ertek ennek egesz napszorosaval nagyobb lehet): ezt a SZAM nem tudja megmondani.
+DONESTATE="$ROOT/store/tetlen-or.done-state"
+NOW="${TETLEN_OR_NOW:-$(date +%s)}"
+NEWDONE=""
 IDLE=""
 for A in murena nautilus barracuda; do
+  OLDLINE=$(grep -E "^$A " "$DONESTATE" 2>/dev/null | head -1)
   PANE=$(bash "$ROOT/scripts/agent-pane.sh" "$A" 2>/dev/null | tail -25)
-  # a kor fut: nincs mit nezni
+  # a kor fut: nincs mit nezni, es a regi done-ido mar nem aktualis
   grep -q 'esc to interrupt' <<< "$PANE" && continue
   DONE=$(printf '%s' "$PANE" | grep -oE 'done [0-9]{1,2}:[0-9]{2} (AM|PM)' | tail -1 | cut -d' ' -f2-)
-  [ -z "$DONE" ] && continue
-  T=$(date -d "today $DONE" +%s 2>/dev/null) || continue
-  NOW=$(date +%s)
+  # a panel nem olvashato: a megjegyzett allapot marad, nem veszik el
+  [ -z "$DONE" ] && { [ -n "$OLDLINE" ] && NEWDONE="$NEWDONE$OLDLINE"$'\n'; continue; }
+  T=$(date -d "$(date -d "@$NOW" +%F) $DONE" +%s 2>/dev/null) || continue
   [ "$T" -gt "$NOW" ] && T=$((T-86400))
   MIN=$(( (NOW-T)/60 ))
+  # sor: agens | done string (szokoz nelkul) | elso megfigyeles ideje | perc az elso megfigyeleskor
+  DKEY=$(printf '%s' "$DONE" | tr -d ' ')
+  read -r _ O_KEY O_SEEN O_MIN <<< "$OLDLINE"
+  if [ "${O_KEY:-}" = "$DKEY" ] && [ -n "${O_SEEN:-}" ] && [ -n "${O_MIN:-}" ]; then
+    MIN=$(( O_MIN + (NOW-O_SEEN)/60 ))
+    NEWDONE="$NEWDONE$A $DKEY $O_SEEN $O_MIN"$'\n'
+  else
+    NEWDONE="$NEWDONE$A $DKEY $NOW $MIN"$'\n'
+  fi
   [ "$MIN" -lt "$LIMIT" ] && continue
   IDLE="$IDLE $A(${MIN}p)"
 done
+mkdir -p "$ROOT/store" && printf '%s' "$NEWDONE" > "$DONESTATE"
 
 WAIT=""
 while read -r W_AGENT W_PID W_MIN W_HOLDER W_KIND; do
@@ -57,9 +76,9 @@ done < <(python3 "$ROOT/scripts/zar-varakozok.py" --perc "$LIMIT" 2>/dev/null)
 KEY=$(printf '%s' "$IDLE" | sed -E 's/\([0-9]+p\)//g')$(printf '%s' "$WAIT" | sed -E 's/\([^)]*\)//g; s/^/zar:/')
 if [ -f "$STATE" ]; then
   read -r OLDKEY OLDT < "$STATE" || true
-  if [ "${OLDKEY:-}" = "$(printf '%s' "$KEY" | tr -d ' ')" ] && [ $(( $(date +%s) - ${OLDT:-0} )) -lt 3600 ]; then exit 0; fi
+  if [ "${OLDKEY:-}" = "$(printf '%s' "$KEY" | tr -d ' ')" ] && [ $(( NOW - ${OLDT:-0} )) -lt 3600 ]; then exit 0; fi
 fi
-printf '%s %s\n' "$(printf '%s' "$KEY" | tr -d ' ')" "$(date +%s)" > "$STATE"
+printf '%s %s\n' "$(printf '%s' "$KEY" | tr -d ' ')" "$NOW" > "$STATE"
 
 MSG="[TETLEN-OR]"
 [ -n "$IDLE" ] && MSG="$MSG Tetlenul all:${IDLE}. Nezd meg, kire var (gyakran rad: beolvasztas, review-keres, kovetkezo tetel), es adj ki munkat."
