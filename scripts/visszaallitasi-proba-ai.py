@@ -11,7 +11,8 @@ the dump's time). The checks, each one a FAIL line:
              Measured against live, as on the fleet branch: a quiet AI has an old newest message in a good dump too.
 
 UNTIL THE HOST GATE IS REINSTALLED its restore-probe prints no newest=. Then the freshness is NOT measured, and the line says so
-every week (no FAIL): the counts still are. A FAIL on freshness is first a question of the zone (`date +%z`: an empty zone file
+every week (no FAIL): the counts still are. The same when the LIVE newest cannot be read (newest=nemmert, or no newest= at all):
+fleet_ro may lack the created_at column (2026-11-29), and the counts, a separate query, are still measured. A FAIL on freshness is first a question of the zone (`date +%z`: an empty zone file
 once made glibc read local times as UTC, which moves the dump's time later and lets later live rows in), then of a row written
 afterwards with an older created_at (an import, a restore). Exit 0 when every measured check passes, 1 otherwise.
 
@@ -38,7 +39,9 @@ def main(got, live, name):
         fails.append("visszatoltve=%s elo=%s gyanus=%s" % (got.strip(), live.strip(), bad))
     if "newest" not in g:
         print("   frissesseg: NEM MERT, a hosti kapu restore-probe-ja meg nem adja a newest mezot (hosti ujratelepitesre var)")
-    elif l.get("newest", "none") == "none":
+    elif l.get("newest", "nemmert") == "nemmert":
+        print("   frissesseg: NEM MERT, az elo adatbazis legfrissebb uzenete nem olvashato (a psql-ro hibaja fent)")
+    elif l["newest"] == "none":
         print("   frissesseg: az elo adatbazisban nincs uzenet a mentes idejeig, nincs mihez merni")
     else:
         restored, at_time = g["newest"], l["newest"]

@@ -94,11 +94,23 @@ m = re.search(r"(\d{4}-\d{2}-\d{2})_(\d{2})-(\d{2})-(\d{2})", sys.argv[1])
 print(int(time.mktime(time.strptime("%s %s:%s:%s" % m.groups(), "%Y-%m-%d %H:%M:%S"))) if m else "")' "$F")
     # a name without a time would compare against nothing and pass in silence (to_timestamp(0) has no live row before it)
     [ -n "$FT" ] || fail ai "a fajlnevbol nem olvashato ki az ido: $F"
-    Q="select 'conversations='||(select count(*) from conversations)||' messages='||(select count(*) from messages)||' answer_ratings='||(select count(*) from answer_ratings)||' newest='||coalesce((select extract(epoch from max(created_at))::bigint from messages where created_at <= to_timestamp(${FT:-0}))::text, 'none')"
+    # The counts and the newest are TWO queries (2026-11-29, rc=1 with an empty live line): fleet_ro reads one column per table
+    # on the AI database, count(*) needs any one of them but max(created_at) needs that column, and one select fails as a whole.
+    # So a refused newest leaves the counts measured and reaches the checker as newest=nemmert (NOT MEASURED, not a FAIL);
+    # the fix is here, not a wider grant (fleet_ro's rights are a permission_change).
+    QC="select 'conversations='||(select count(*) from conversations)||' messages='||(select count(*) from messages)||' answer_ratings='||(select count(*) from answer_ratings)"
+    QN="select 'newest='||coalesce((select extract(epoch from max(created_at))::bigint from messages where created_at <= to_timestamp(${FT:-0}))::text, 'none')"
     if ! GOT=$(T=900 sssh restore-probe < "$WORK/ai.dump" 2> "$WORK/ai-restore.err"); then
       fail ai "a visszatoltes hibaval tert vissza: $(head -c 300 "$WORK/ai-restore.err")"
     fi
-    LIVE=$(printf '%s;\n' "$Q" | sssh psql-ro "$AI_LIVE" acropora_ai tuples)
+    LIVE=$(printf '%s;\n' "$QC" | sssh psql-ro "$AI_LIVE" acropora_ai tuples)
+    LIVE_N=$(printf '%s;\n' "$QN" | sssh psql-ro "$AI_LIVE" acropora_ai tuples 2> "$WORK/ai-newest.err")
+    case "$LIVE_N" in
+      newest=*) LIVE="$LIVE $LIVE_N" ;;
+      *) echo "   elo newest nem olvashato: $(head -c 200 "$WORK/ai-newest.err" | /bin/tr '\n' ' ')"
+         [ -n "$LIVE" ] && LIVE="$LIVE newest=nemmert" ;;
+    esac
+    rm -f "$WORK/ai-newest.err"
     echo "   $F"; echo "   visszatoltve: $GOT"; echo "   elo:          $LIVE"
     # Every count must be a positive number and not above the live one; an empty or schema-only
     # restore prints "conversations=0 ..." which is not an empty string (barracuda's review).
