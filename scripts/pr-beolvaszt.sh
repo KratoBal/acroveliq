@@ -1100,5 +1100,34 @@ if code == '200':
         print('   ugy, hogy nem szoltal rola.')
         print('   ---')
 
+# A TESZT (STAGE) API TELEPÍTÉSE A BEOLVASZTÁS UTÁN (acrobot 64197, 2026-12-01, kártya 52d49007). A stage API Coolify-alkalmazásán
+# 2026-10-16 óta ki van kapcsolva az automatikus telepítés, a stage web viszont magától mozdul: ha a telepítés elmarad, a teszt web
+# és a teszt API más commiton áll, és az eles-napi-felhozas.sh kapuja megáll. Egy napon háromszor kellett kézzel indítani.
+# CSAK az acropora-os repón, CSAK sikeres beolvasztás után; a telepítést elindítja és a deployment uuid-t kiírja, a végét NEM
+# várja (perceket vesz): az ellenőrzés külön parancs. A hiba HANGOS (stderr, !!! sor), de a kilépési kód a beolvasztásé marad: a
+# beolvasztás megtörtént, egy nem-0 kód azt hazudná, hogy nem.
+if code == '200' and repo == 'KratoBal/acropora-os':
+    _stage = os.path.join(os.path.dirname(esemeny_szkript), 'stage-api-telepites.sh')
+    try:
+        _merge_sha = json.loads(text).get('sha') or ''
+    except Exception:
+        _merge_sha = ''
+    try:
+        _st = subprocess.run(['bash', _stage, 'indit'], capture_output=True, text=True, timeout=60)
+        _st_ok, _st_szoveg = _st.returncode == 0, (_st.stdout + _st.stderr).strip()
+    except subprocess.TimeoutExpired:
+        _st_ok, _st_szoveg = False, 'a stage-api-telepites.sh indit 60 mp alatt nem valaszolt'
+    if _st_ok:
+        print('   ' + _st_szoveg)
+        print('   ellenorzes (kulon, a telepites perceket vesz): cd /home/marveen/marveen && bash scripts/stage-api-telepites.sh ellenoriz %s'
+              % (_merge_sha or '<a beolvasztas commitja>'))
+    else:
+        print('!!! A STAGE API TELEPITESE NEM INDULT EL a beolvasztas utan (a beolvasztas maga RENDBEN van):', file=sys.stderr)
+        for _sor in (_st_szoveg or '(a szkript nem irt ki semmit)').splitlines():
+            print('!!!   ' + _sor, file=sys.stderr)
+        print('!!! Amig nem indul el, a teszt web es a teszt API mas commiton all, es az eles-napi-felhozas.sh kapuja megall.',
+              file=sys.stderr)
+        print('!!! Kezzel: cd /home/marveen/marveen && bash scripts/stage-api-telepites.sh indit', file=sys.stderr)
+
 sys.exit(0 if code == '200' else 1)
 PYEOF
