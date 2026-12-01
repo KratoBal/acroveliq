@@ -7,7 +7,7 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import { execFile } from 'node:child_process'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import type { AddressInfo } from 'node:net'
@@ -97,6 +97,23 @@ describe('stage-api-telepites.sh indit', () => {
     const out = await run(['indit'], { STAGE_API_COOLIFY: base, STAGE_API_TOKEN_FILE: join(root, 'nincs') })
     expect(out.code).toBe(1)
     expect(out.stderr).toContain('nincs olvasható Coolify token')
+    expect(seen).toEqual([])
+  })
+
+  // barracuda, #425 round 1: an overridden address with the REAL token file would hand the write token to any loopback listener
+  it('CONTROL: an overridden address with the real token file (also through a symlink) is refused, and no request goes out', async () => {
+    seen = []
+    const link = join(root, 'valodi-token-link')
+    symlinkSync('/home/marveen/marveen/store/.coolify-token-ai-rw', link)
+    for (const env of [
+      { STAGE_API_COOLIFY: base },
+      { STAGE_API_COOLIFY: base, STAGE_API_TOKEN_FILE: '/home/marveen/marveen/store/.coolify-token-ai-rw' },
+      { STAGE_API_COOLIFY: base, STAGE_API_TOKEN_FILE: link },
+    ] as Record<string, string>[]) {
+      const out = await run(['indit'], env)
+      expect(out.code, JSON.stringify(env)).toBe(2)
+      expect(out.stderr).toContain('a valódi token csak a valódi címre mehet')
+    }
     expect(seen).toEqual([])
   })
 

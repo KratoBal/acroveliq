@@ -31,7 +31,8 @@ set -uo pipefail
 APP_UUID=vrjxxwffsxytstq8oepgbhii
 COOLIFY="${STAGE_API_COOLIFY:-http://100.88.199.87:8000}"
 HEALTH="${STAGE_API_HEALTH:-https://api-staging.acropora.hu/health}"
-TOKEN_FILE="${STAGE_API_TOKEN_FILE:-/home/marveen/marveen/store/.coolify-token-ai-rw}"
+REAL_TOKEN_FILE=/home/marveen/marveen/store/.coolify-token-ai-rw
+TOKEN_FILE="${STAGE_API_TOKEN_FILE:-$REAL_TOKEN_FILE}"
 POLL_SEC="${STAGE_API_POLL_SEC:-20}"
 
 loopback() { [[ "$1" =~ ^http://127\.0\.0\.1:[0-9]+(/.*)?$ ]]; }
@@ -39,6 +40,17 @@ loopback() { [[ "$1" =~ ^http://127\.0\.0\.1:[0-9]+(/.*)?$ ]]; }
 if { [ -n "${STAGE_API_COOLIFY:-}" ] || [ -n "${STAGE_API_TOKEN_FILE:-}" ]; } && ! loopback "$COOLIFY"; then
   echo "FAIL: a felülírt Coolify-cím vagy token-fájl csak loopback címmel együtt használható (http://127.0.0.1:<port>): $COOLIFY" >&2
   exit 2
+fi
+# ÉS FORDÍTVA IS (barracuda, #425 1. kör): felülírt Coolify-cím mellé a VALÓDI token nem mehet. Különben aki a szkriptet futtatni
+# tudja, de a store/ fájlt nem olvashatja, egy saját loopback-hallgatóra irányítva kiolvastatná vele a valódi írási tokent. A
+# felülírt címhez tehát kötelező a felülírt token-fájl, és az nem lehet a valódi (realpath-on összevetve, hogy egy symlink se
+# vigye vissza).
+if [ -n "${STAGE_API_COOLIFY:-}" ]; then
+  if [ -z "${STAGE_API_TOKEN_FILE:-}" ] ||
+     [ "$(realpath -m -- "$STAGE_API_TOKEN_FILE")" = "$(realpath -m -- "$REAL_TOKEN_FILE")" ]; then
+    echo "FAIL: felülírt Coolify-címhez saját (nem a valódi) token-fájl kell (STAGE_API_TOKEN_FILE): a valódi token csak a valódi címre mehet" >&2
+    exit 2
+  fi
 fi
 if [ -n "${STAGE_API_HEALTH:-}" ] && ! loopback "$HEALTH"; then
   echo "FAIL: a felülírt /health cím csak loopback lehet (http://127.0.0.1:<port>): $HEALTH" >&2
