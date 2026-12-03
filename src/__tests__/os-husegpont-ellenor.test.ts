@@ -74,6 +74,30 @@ describe('the verdict', () => {
     expect(judge(summary()).code).toBe(0)
   })
 
+  it('a DIVERGED row without a readable time alerts instead of failing (barracuda on #432)', () => {
+    for (const updatedAt of [undefined, null, 'tegnap', 42]) {
+      const run = judge(summary({
+        accruals: ledger({ diverged: [{ salesOrderId: 'so_2', orderNumber: 'POS-2', reason: 'X', updatedAt }] }),
+        redemptions: { byState: {}, openByAge: {}, diverged: [{ redemptionId: 'cmred2', reason: 'Y', points: 1, updatedAt }] },
+      }))
+      expect(run.code, String(updatedAt)).toBe(1)
+      expect(run.err, String(updatedAt)).toBe('')
+      expect(run.out).toBe('RIASZT husegpont: ELTERES (jovairas) 1: POS-2; ELTERES (bevaltas) 1: cmred2 Y')
+    }
+  })
+
+  it('an unresolved redemption DIVERGED row alerts after the window too, until a person decides (byState, no window)', () => {
+    const run = judge(summary({
+      redemptions: { byState: { DIVERGED: 2 }, openByAge: {}, diverged: [] },
+    }))
+    expect(run.code).toBe(1)
+    expect(run.out).toBe('RIASZT husegpont: feloldatlan bevaltas-elteres 2, ember dont rola')
+    const resolved = judge(summary({
+      redemptions: { byState: { UNDONE: 2 }, openByAge: {}, diverged: [] },
+    }))
+    expect(resolved.code).toBe(0)
+  })
+
   it('a store redemption open for more than an hour alerts; one younger does not', () => {
     const stuck = judge(summary({
       redemptions: { byState: { UNDO_PENDING: 1 }, openByAge: { under15m: 0, under1h: 0, under24h: 1, over24h: 0 }, diverged: [] },

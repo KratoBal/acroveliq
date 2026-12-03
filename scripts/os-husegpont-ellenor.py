@@ -16,6 +16,7 @@ RIASZT, ha (a jovairasnal es a UNAS-os visszavonasnal kulon-kulon):
     a vevo nem kap pontot. Ez egy telepites utan elveszett kornyezeti valtozo is lehet.
 A BOLTI BEVALTAS a UNAS-egyenlegbol (e295215d, task t-20261203-bevaltas-diverged-lista; a `redemptions` szakasz, ha az OS adja):
   - van ELTERES sor az utolso ABLAK_ORA-ban: a sor azonositoja (eladasa nincs) es az oka; ember dont rola;
+  - van FELOLDATLAN ELTERES (byState.DIVERGED, ablak nelkul): amig ember nem dont, a vevo pontja all, tehat a riasztas sem all le;
   - van nyitott sor (visszairasra var, vagy eladas nelkuli levonas), ami egy oranal regebben mozdult: az utemezo 15 perc utan
     nyul hozza, ennyi utan a vevo pontja beragadt.
   Egy regebbi OS valaszaban nincs `redemptions`: az nem hiba, a resz kimarad.
@@ -45,13 +46,21 @@ def _parse_time(text):
     return dt.datetime.fromisoformat(text.replace('Z', '+00:00'))
 
 
+def _in_window(row, window_start):
+    """A row's time against the window; a missing or unreadable time counts as INSIDE it: better an alert than silence (barracuda, #432)."""
+    try:
+        return _parse_time(row['updatedAt']) >= window_start
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return True
+
+
 def itelet(summary, now):
     """The verdict from the endpoint's summary: (alerts, ok_line). No alert: the OK line names the day's writes and the last one."""
     alerts = []
     window_start = now - dt.timedelta(hours=ABLAK_ORA)
     for key, label in LABELS.items():
         ledger = summary.get(key) or {}
-        diverged = [row for row in ledger.get('diverged') or [] if _parse_time(row['updatedAt']) >= window_start]
+        diverged = [row for row in ledger.get('diverged') or [] if _in_window(row, window_start)]
         if diverged:
             numbers = ', '.join(' '.join(str(row.get('orderNumber')).split()) for row in diverged[:5])
             more = f' (+{len(diverged) - 5})' if len(diverged) > 5 else ''
@@ -62,11 +71,16 @@ def itelet(summary, now):
             alerts.append(f'beragadt PENDING ({label}) {stuck}, egy oranal regebbi')
     redemptions = summary.get('redemptions')
     if isinstance(redemptions, dict):
-        diverged = [row for row in redemptions.get('diverged') or [] if _parse_time(row['updatedAt']) >= window_start]
+        diverged = [row for row in redemptions.get('diverged') or [] if _in_window(row, window_start)]
         if diverged:
             rows = ', '.join(f"{str(row.get('redemptionId'))[:12]} {' '.join(str(row.get('reason')).split())}" for row in diverged[:5])
             more = f' (+{len(diverged) - 5})' if len(diverged) > 5 else ''
             alerts.append(f'ELTERES (bevaltas) {len(diverged)}: {rows}{more}')
+        # AN UNRESOLVED ONE ALERTS UNTIL A PERSON DECIDES (barracuda, acrobot on #432): a DIVERGED redemption holds a customer's points,
+        # and the 26 hour window would fall silent on it; the count is the OS's, without a window (byState)
+        unresolved = int((redemptions.get('byState') or {}).get('DIVERGED') or 0)
+        if unresolved:
+            alerts.append(f'feloldatlan bevaltas-elteres {unresolved}, ember dont rola')
         ages = redemptions.get('openByAge') or {}
         stuck = int(ages.get('under24h') or 0) + int(ages.get('over24h') or 0)
         if stuck:
@@ -82,6 +96,7 @@ def itelet(summary, now):
         (accruals.get('pendingByAge') or {}).get('under1h') or 0)
     ok_line = (f'OK husegpont: 24 oran belul {int(accruals.get("doneLast24h") or 0)} iras, utolso: {last_text}, '
                f'friss PENDING {fresh}')
+
     return alerts, ok_line
 
 
