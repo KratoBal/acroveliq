@@ -5,8 +5,12 @@ Kartya e295215d (acrobot 65776): a LOYALTY_WALLET bekapcsolasakor egy futas eldo
 egy telefon var. A link alairt es egy vevohoz kotott, csak a kartya-levelben all: a futas a level ket gombjanak cimet kapja
 (az elso eles kartya-levelbol). CSAK GET, atiranyitast nem kovet, a link tokenjet es a vevo adatat nem irja ki.
 
-  python3 /home/marveen/marveen/scripts/os-wallet-ellenor.py --apple <link> [--google <link>]
-  python3 /home/marveen/marveen/scripts/os-wallet-ellenor.py --google <link>
+  python3 /home/marveen/marveen/scripts/os-wallet-ellenor.py < linkek.txt
+  (a fajl soronkent egy link, apple vagy google; a platformot a link utja mondja meg; ures sor es # kezdetu sor kimarad)
+
+A LINK NEM MEGY A PARANCSSORBA (barracuda, #427): egy vevo 180 napig elo kartya-linkje (a neve es a vevoszama nyilik vele) a shell
+elozmenyeiben es futas kozben a folyamatlistaban is latszana. Ezert csak a standard bemenetrol jon; a --apple / --google alak
+megszunt, es ha valaki megis igy hivja, a futas 2-vel all meg, kerest nem kuld.
 
 Amit mer:
   - hamis link (ugyanazon a vegponton, egy kitalalt tokennel): 404 kell. Ha mas, a vegpont alairatlan linket is kiszolgal: RIASZT.
@@ -116,7 +120,11 @@ def jwt_body(location):
     if len(parts) != 3:
         raise ValueError('a mentes-link nem JWT')
     padded = parts[1] + '=' * (-len(parts[1]) % 4)
-    return json.loads(base64.urlsafe_b64decode(padded))
+    body = json.loads(base64.urlsafe_b64decode(padded))
+    # a JSON that is not an object (a list, a number) is unreadable, not a traceback (barracuda, #427)
+    if not isinstance(body, dict):
+        raise ValueError('a JWT torzse nem objektum')
+    return body
 
 
 def check_google_jwt(body):
@@ -126,9 +134,9 @@ def check_google_jwt(body):
         problems.append('a JWT typ nem savetowallet')
     if body.get('aud') != 'google':
         problems.append('a JWT aud nem google')
-    payload = body.get('payload') or {}
-    objects = payload.get('loyaltyObjects') or []
-    if not objects:
+    payload = body.get('payload')
+    objects = payload.get('loyaltyObjects') if isinstance(payload, dict) else None
+    if not isinstance(objects, list) or not objects or not isinstance(objects[0], dict):
         return None, problems + ['nincs loyaltyObject a JWT-ben']
     class_id = objects[0].get('classId')
     if not (isinstance(class_id, str) and re.match(r'^\d+\.[A-Za-z0-9._-]+$', class_id)):
@@ -136,18 +144,34 @@ def check_google_jwt(body):
     return class_id, problems
 
 
-def main(argv):
+def read_links(text):
+    """platform -> link from the standard input: one link a line, the platform from its path; BadInput on a repeat or an unknown line."""
     links = {}
-    i = 0
-    while i < len(argv):
-        if argv[i] in ('--apple', '--google') and i + 1 < len(argv):
-            links[argv[i][2:]] = argv[i + 1]
-            i += 2
-        else:
-            print('RIASZT wallet: hasznalat: --apple <link> es/vagy --google <link>')
-            return 2
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith('#'):
+            continue
+        match = re.search(r'/public/loyalty-wallet/(apple|google)/', line)
+        if not match:
+            raise BadInput('a bemenet egy sora nem Wallet-link')
+        if match.group(1) in links:
+            raise BadInput(f'ket {match.group(1)} link a bemenetben')
+        links[match.group(1)] = line
+    return links
+
+
+def main(argv, stdin_text=None):
+    if argv:
+        # never a link on the command line: it would stay in the shell history and the process list
+        print('RIASZT wallet: a link a standard bemenetrol jon (python3 os-wallet-ellenor.py < linkek.txt), nem argumentumbol')
+        return 2
+    try:
+        links = read_links(sys.stdin.read() if stdin_text is None else stdin_text)
+    except BadInput as e:
+        print(f'RIASZT wallet: rossz bemenet ({e})')
+        return 2
     if not links:
-        print('RIASZT wallet: nincs megadott link (--apple, --google)')
+        print('RIASZT wallet: nincs link a bemenetben')
         return 2
     alerts, notes = [], []
     try:
