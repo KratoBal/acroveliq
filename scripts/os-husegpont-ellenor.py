@@ -14,7 +14,8 @@ RIASZT, ha (a jovairasnal es a UNAS-os visszavonasnal kulon-kulon):
   - van PENDING sor, ami egy oranal regebbi: a probak tizpercenkent jonnek, ennyi utan a sor beragadt;
   - a pont a UNAS-ra megy (enabled), de az iras ki van kapcsolva vagy nincs jovahagyas: a sorok csak probafuttatasok (DRY_RUN),
     a vevo nem kap pontot. Ez egy telepites utan elveszett kornyezeti valtozo is lehet.
-A valasz olvashatatlansaga (bejelentkezes, HTTP, JSON) is RIASZT, kulon kilepesi koddal.
+A valasz olvashatatlansaga (bejelentkezes, HTTP, JSON, vagy egy 200-as valasz, aminek nincs switches, accruals es reversals
+objektuma) is RIASZT, kulon kilepesi koddal: egy figyelo ne mondjon OK-t olyasmire, amit nem tudott elolvasni.
 
 Kilepes: 0 OK, 1 RIASZT, 2 az osszesito nem olvashato. A sorban csak darabszam, ido es az eladas szama all, vevo-adat nem.
 """
@@ -80,6 +81,18 @@ def read_live():
         return json.loads(r.read().decode('utf-8'))
 
 
+# the summary's own keys: a 200 with another shape ({} or an error object) is unreadable, never an empty OK (barracuda, #426)
+REQUIRED_KEYS = ('switches', 'accruals', 'reversals')
+
+
+def shape_problem(summary):
+    """Why the answer is not the summary, or None. Only the top-level keys and their kind: the fields under them may be added to."""
+    if not isinstance(summary, dict):
+        return 'nem objektum'
+    missing = [key for key in REQUIRED_KEYS if not isinstance(summary.get(key), dict)]
+    return f'hianyzo kulcs: {", ".join(missing)}' if missing else None
+
+
 def main(argv):
     try:
         summary = json.load(sys.stdin) if '--stdin' in argv else read_live()
@@ -88,6 +101,10 @@ def main(argv):
         return 2
     except (urllib.error.URLError, OSError, ValueError) as e:
         print(f'RIASZT husegpont: az osszesito nem olvashato ({type(e).__name__})')
+        return 2
+    problem = shape_problem(summary)
+    if problem:
+        print(f'RIASZT husegpont: az osszesito nem olvashato ({problem})')
         return 2
     alerts, ok_line = itelet(summary, dt.datetime.now(dt.timezone.utc))
     if alerts:

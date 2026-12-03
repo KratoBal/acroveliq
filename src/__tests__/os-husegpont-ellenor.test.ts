@@ -90,6 +90,20 @@ describe('the verdict', () => {
     expect(broken.code).toBe(2)
     expect(broken.out).toBe('RIASZT husegpont: az osszesito nem olvashato (JSONDecodeError)')
   })
+
+  it('a valid JSON of another shape (an empty object, an error object, a list) is exit 2, not an empty OK (barracuda, #426)', () => {
+    expect(judge({})).toEqual({
+      code: 2,
+      out: 'RIASZT husegpont: az osszesito nem olvashato (hianyzo kulcs: switches, accruals, reversals)',
+      err: '',
+    })
+    const error = judge({ statusCode: 500, message: 'Internal server error' })
+    expect(error.code).toBe(2)
+    expect(judge([]).out).toBe('RIASZT husegpont: az osszesito nem olvashato (nem objektum)')
+    const noReversals = summary() as Record<string, unknown>
+    delete noReversals.reversals
+    expect(judge(noReversals).out).toBe('RIASZT husegpont: az osszesito nem olvashato (hianyzo kulcs: reversals)')
+  })
 })
 
 describe('the live path', () => {
