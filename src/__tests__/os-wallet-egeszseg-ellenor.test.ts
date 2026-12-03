@@ -38,7 +38,7 @@ const summary = (over: Record<string, unknown> = {}) => ({
     },
   },
   oldCards: { from: '2026-12-03T08:26:00.000Z', before: '2026-12-03T15:45:18.000Z', candidates: 9, customersInWindow: 12, withRegisteredDevice: 2, mailedAfter: 1, alreadyResent: 0 },
-  refreshMail: { sent: 4, pending: 0, unconfirmed: 0 },
+  refreshMail: { sent: 4, pending: 0, unconfirmed: 0, oldestOpenAt: null as string | null },
   ...over,
 })
 const push = (over: { last?: unknown; last24h?: Record<string, number>; codes?: Record<string, number> }) => {
@@ -132,13 +132,51 @@ describe('the verdict', () => {
     expect(rejected.out).toContain('utolso: rejected 2026-12-03T17:30:00.000Z')
   })
 
-  it('stuck re-send rows (the claim expired) alert with their count; a running re-send (pending) does not', () => {
+  it('an OLD endpoint (no oldestOpenAt field) keeps the count rule: stuck re-send rows (the claim expired) alert with their count; a running re-send (pending) does not', () => {
     const stuck = judge(summary({ refreshMail: { sent: 2, pending: 0, unconfirmed: 3 } }))
     expect(stuck.code).toBe(1)
     expect(stuck.out).toBe('RIASZT wallet: a kartya-level ujrakuldes 3 sora beakadt (foglalt, sentAt nelkul, a foglalas lejart: legalabb fel orja)')
     const running = judge(summary({ refreshMail: { sent: 2, pending: 5, unconfirmed: 0 } }))
     expect(running.code).toBe(0)
     expect(running.out).toContain('fut 5')
+  })
+
+  // the oldest open row is measured in HOURS against the endpoint's own clock (generatedAt = 18:00 UTC in the fixture)
+  const mail = (oldestOpenAt: string | null, extra: Record<string, number> = {}) =>
+    summary({ refreshMail: { sent: 2, pending: 0, unconfirmed: 0, ...extra, oldestOpenAt } })
+
+  it('an oldest open re-send row of 2 hours or more alerts, with the hours and the threshold', () => {
+    const three = judge(mail('2026-12-03T15:00:00.000Z', { unconfirmed: 3 }))
+    expect(three.code).toBe(1)
+    expect(three.out).toBe('RIASZT wallet: a kartya-level ujrakuldes legregebbi nyitott sora 3.0 oraja all (kuszob 2 ora; fut 0, lejart 3)')
+    const exactly = judge(mail('2026-12-03T16:00:00.000Z'))
+    expect(exactly.code).toBe(1)
+    expect(exactly.out).toContain('2.0 oraja')
+  })
+
+  it('a younger open row does not alert, even with expired claims (a first stuck send gets its second chance)', () => {
+    const young = judge(mail('2026-12-03T16:30:00.000Z', { unconfirmed: 4 }))
+    expect(young.code).toBe(0)
+    expect(young.out).toContain('OK')
+    expect(judge(mail('2026-12-03T16:00:01.000Z')).code).toBe(0)
+  })
+
+  it('no open row (null) is no alert', () => {
+    expect(judge(mail(null)).code).toBe(0)
+  })
+
+  it('the age is measured against the endpoint\'s generatedAt, not the local clock', () => {
+    // 3 hours before ITS clock, though years before today's: still 3 hours
+    const old = judge(summary({ generatedAt: '2020-01-01T10:00:00.000Z', refreshMail: { sent: 0, pending: 0, unconfirmed: 0, oldestOpenAt: '2020-01-01T07:00:00.000Z' } }))
+    expect(old.code).toBe(1)
+    expect(old.out).toContain('3.0 oraja')
+    // 1 hour before ITS clock: no alert
+    const fresh = judge(summary({ generatedAt: '2020-01-01T10:00:00.000Z', refreshMail: { sent: 0, pending: 0, unconfirmed: 0, oldestOpenAt: '2020-01-01T09:00:00.000Z' } }))
+    expect(fresh.code).toBe(0)
+  })
+
+  it('a time that cannot be read is no alert and no crash', () => {
+    expect(judge(mail('not-a-time', { unconfirmed: 2 })).code).toBe(0)
   })
 
   it('several causes are one RIASZT line with all of them', () => {
