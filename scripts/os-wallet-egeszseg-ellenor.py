@@ -29,11 +29,15 @@ RIASZT, KUSZOBOKKAL ES INDOKKAL (a kuszobok a fajl elejen allo allandok):
      sikeres (lastSuccessAt, kisebb, mint az utolso ideje).
      Indok: a not_found onmagaban NORMALIS, amig senki nem mentett kartyat (az elso mentes hozza letre az osztalyt). Ha viszont az osztaly
      mar letezett (volt `updated`), es most nincs, az torles vagy mas kibocsato: a kiadott Google kartyak nem frissulnek tobbe.
-  3. A KARTYA-LEVEL UJRAKULDES BEAKADT SORAI. RIASZT, ha unconfirmed > 0 (foglalt, sentAt nelkul, ES a foglalas lejart), vagy pending > 0
-     tartosan: a figyelo allapotot nem tart, ezert a pending-et csak jelzi (a sor frissen foglalt, egy kuldes fut), nem riaszt.
-     Indok es HATAR, kimondva: a vegpont NEM ad kort ("orak ota" nem olvashato belole), csak azt, hogy a sor foglalasa MAR LEJART (30
-     perc: egy 200 levelbol allo kuldes percekig tart, 30 perc utan nem fut). Az `unconfirmed` tehat legalabb fel orakja all, ezt tekintem
-     "beakadtnak". Ha ennel pontosabb (orakban mert) kuszob kell, a vegpontnak egy `oldestOpenAt` mezo kell: erre kulon PR-t javaslok.
+  3. A KARTYA-LEVEL UJRAKULDES BEAKADT SORAI, ORAKBAN MERVE. RIASZT, ha a legregebbi NYITOTT (sentAt nelkuli) sor `oldestOpenAt` ideje
+     legalabb UJRAKULDES_BEAKADT_ORA (2) oraval regebbi a vegpont sajat ideje (`generatedAt`) elott.
+     Indok: egy 200 levelbol allo kuldes percekig tart, a foglalas 30 perc utan jar le; az atmeneti hiba (egy levelezo-hiba) utan Balazs
+     ujra kuldhet, ezert egy ELSO beakadas nem riaszt: a 2 ora annyi, hogy a kovetkezo, ember inditotta probalkozas (vagy az ellenor
+     kovetkezo orajas futasa) lefusson, es meg ne legyen napokig tarto, tennivalo nelkuli piros. A kor a sor LEGUTOBBI foglalasanak
+     ideje (egy atvetel megujitja), tehat "az utolso probalkozas ota eltelt ido". A pending (fut) sor is nyitott, de frissen nem riaszt.
+     A kor a vegpont idejehez van merve, nem a helyi orahoz: az orak kozti elteres ne riasszon.
+     REGI VEGPONT (az `oldestOpenAt` mezo nelkul, a #3197 elso valtozata): a korabbi szabaly marad, az `unconfirmed` > 0 riaszt (legalabb
+     fel orja allo sor), mert a mezo hianyaban nincs kor.
 
 AMIT NEM RIASZT (kimondva, hogy ne az legyen a kerdes):
   - A KIKAPCSOLT WALLET (`switches.walletEnabled` hamis): alapbol OK, a sor vegen "Wallet KI" jelzessel. SZANDEKOS: a figyelo nem tudhatja,
@@ -47,6 +51,7 @@ barki tehetne valamit. A sor a kimenetet kiirja (OK soraban is), de nem riaszt. 
 A sorban csak darabszam, ido es kimenet-nev all, vevo-adat nem.
 """
 import http.cookiejar
+import datetime as dt
 import json
 import os
 import sys
@@ -60,6 +65,7 @@ EMAIL = 'flotta@acropora.hu'
 PATH = '/health/wallet'
 
 PUSH_HIBA_KUSZOB = 3  # the 24 hour failures from which a push alone raises the alarm, whatever the last run was
+UJRAKULDES_BEAKADT_ORA = 2  # hours since the oldest open re-send row's last claim from which it is stuck
 REQUIRED_KEYS = ('switches', 'google', 'apple', 'oldCards', 'refreshMail')
 
 
@@ -81,6 +87,17 @@ def shape_problem(summary):
         return 'nem objektum'
     missing = [key for key in REQUIRED_KEYS if not isinstance(summary.get(key), dict)]
     return f'hianyzo kulcs: {", ".join(missing)}' if missing else None
+
+
+def _parse_time(text):
+    """An ISO time as a UTC datetime, or None when it is missing or unreadable (a bad time is no alert, and no crash)."""
+    if not isinstance(text, str):
+        return None
+    try:
+        parsed = dt.datetime.fromisoformat(text.replace('Z', '+00:00'))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=dt.timezone.utc)
 
 
 def _int(value):
@@ -116,7 +133,16 @@ def itelet(summary, require_wallet=False):
 
     refresh = summary.get('refreshMail') or {}
     stuck = _int(refresh.get('unconfirmed'))
-    if stuck > 0:
+    if 'oldestOpenAt' in refresh:
+        oldest = _parse_time(refresh.get('oldestOpenAt'))
+        now = _parse_time(summary.get('generatedAt')) or dt.datetime.now(dt.timezone.utc)
+        if oldest is not None:
+            hours = (now - oldest).total_seconds() / 3600
+            if hours >= UJRAKULDES_BEAKADT_ORA:
+                alerts.append(
+                    f'a kartya-level ujrakuldes legregebbi nyitott sora {hours:.1f} oraja all '
+                    f'(kuszob {UJRAKULDES_BEAKADT_ORA} ora; fut {_int(refresh.get("pending"))}, lejart {stuck})')
+    elif stuck > 0:
         alerts.append(f'a kartya-level ujrakuldes {stuck} sora beakadt (foglalt, sentAt nelkul, a foglalas lejart: legalabb fel orja)')
 
     switches = summary.get('switches') or {}
