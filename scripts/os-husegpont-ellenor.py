@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+"""ANSWERS: Rendben van-e a bolti pont UNAS-irasa az eles OS-ben? Egy sor: OK, vagy RIASZT az okkal.
+
+Kartya e184b859 (acrobot 65438): a bolti pont 2026-12-03 09:26 ota elesen ir a UNAS-ba, abszolut ertekkel. Egy ELTERES (a
+visszaolvasott egyenleg mas) vagy egy beragadt PENDING sor eddig csak az alkalmazas naplojaban latszott. Az eles OS
+GET /health/pos-loyalty-unas vegpontjat olvassa (orders.view), a flotta OS-fiokjaval (flotta@acropora.hu, a jelszo
+store/.os-flotta-jelszo, 0600), mint az os-hianyzo-honapok.py. Csak olvas: egy bejelentkezes es egy GET, a sutit nem menti.
+
+  python3 /home/marveen/marveen/scripts/os-husegpont-ellenor.py            # az eles OS, egy sor
+  python3 /home/marveen/marveen/scripts/os-husegpont-ellenor.py --stdin    # az osszesito JSON a stdin-rol (a teszt es a kezi ujraertekeles)
+
+RIASZT, ha (a jovairasnal es a UNAS-os visszavonasnal kulon-kulon):
+  - van ELTERES sor, ami az utolso ABLAK_ORA-ban (26) valtozott: ember dont rola, a vevo egyenlege nem az, aminek lennie kellene;
+  - van PENDING sor, ami egy oranal regebbi: a probak tizpercenkent jonnek, ennyi utan a sor beragadt;
+  - a pont a UNAS-ra megy (enabled), de az iras ki van kapcsolva vagy nincs jovahagyas: a sorok csak probafuttatasok (DRY_RUN),
+    a vevo nem kap pontot. Ez egy telepites utan elveszett kornyezeti valtozo is lehet.
+A valasz olvashatatlansaga (bejelentkezes, HTTP, JSON) is RIASZT, kulon kilepesi koddal.
+
+Kilepes: 0 OK, 1 RIASZT, 2 az osszesito nem olvashato. A sorban csak darabszam, ido es az eladas szama all, vevo-adat nem.
+"""
+import datetime as dt
+import http.cookiejar
+import json
+import os
+import sys
+import urllib.error
+import urllib.request
+
+# overridable only for the test (a local stand-in server and a password file); live: the production OS and the fleet account
+BASE = os.environ.get('OS_HUSEGPONT_BASE', 'https://api.acropora.hu')
+PASSWORD_FILE = os.environ.get('OS_HUSEGPONT_JELSZO', '/home/marveen/marveen/store/.os-flotta-jelszo')
+EMAIL = 'flotta@acropora.hu'
+PATH = '/health/pos-loyalty-unas'
+ABLAK_ORA = 26
+LABELS = {'accruals': 'jovairas', 'reversals': 'visszavonas'}
+
+
+def _parse_time(text):
+    return dt.datetime.fromisoformat(text.replace('Z', '+00:00'))
+
+
+def itelet(summary, now):
+    """The verdict from the endpoint's summary: (alerts, ok_line). No alert: the OK line names the day's writes and the last one."""
+    alerts = []
+    window_start = now - dt.timedelta(hours=ABLAK_ORA)
+    for key, label in LABELS.items():
+        ledger = summary.get(key) or {}
+        diverged = [row for row in ledger.get('diverged') or [] if _parse_time(row['updatedAt']) >= window_start]
+        if diverged:
+            numbers = ', '.join(' '.join(str(row.get('orderNumber')).split()) for row in diverged[:5])
+            more = f' (+{len(diverged) - 5})' if len(diverged) > 5 else ''
+            alerts.append(f'ELTERES ({label}) {len(diverged)}: {numbers}{more}')
+        ages = ledger.get('pendingByAge') or {}
+        stuck = int(ages.get('under24h') or 0) + int(ages.get('over24h') or 0)
+        if stuck:
+            alerts.append(f'beragadt PENDING ({label}) {stuck}, egy oranal regebbi')
+    switches = summary.get('switches') or {}
+    if switches.get('enabled') and not switches.get('write'):
+        reason = 'nincs jovahagyas' if not switches.get('approvalSet') else 'az iras ki van kapcsolva'
+        alerts.append(f'a UNAS-iras nem megy ({reason}): a pont csak probafuttatas, a vevo nem kapja meg')
+    accruals = summary.get('accruals') or {}
+    last = accruals.get('lastDoneAt')
+    last_text = _parse_time(last).strftime('%Y-%m-%d %H:%M UTC') if last else 'meg nem volt'
+    fresh = int((accruals.get('pendingByAge') or {}).get('under15m') or 0) + int(
+        (accruals.get('pendingByAge') or {}).get('under1h') or 0)
+    ok_line = (f'OK husegpont: 24 oran belul {int(accruals.get("doneLast24h") or 0)} iras, utolso: {last_text}, '
+               f'friss PENDING {fresh}')
+    return alerts, ok_line
+
+
+def read_live():
+    password = open(PASSWORD_FILE, encoding='utf-8').read().strip()
+    jar = http.cookiejar.CookieJar()
+    opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
+    login = urllib.request.Request(BASE + '/auth/login/password',
+                                   data=json.dumps({'email': EMAIL, 'password': password}).encode(),
+                                   headers={'Content-Type': 'application/json'}, method='POST')
+    opener.open(login, timeout=30).read()
+    with opener.open(urllib.request.Request(BASE + PATH, headers={'Accept': 'application/json'}), timeout=60) as r:
+        return json.loads(r.read().decode('utf-8'))
+
+
+def main(argv):
+    try:
+        summary = json.load(sys.stdin) if '--stdin' in argv else read_live()
+    except urllib.error.HTTPError as e:
+        print(f'RIASZT husegpont: az osszesito nem olvashato (HTTP {e.code})')
+        return 2
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        print(f'RIASZT husegpont: az osszesito nem olvashato ({type(e).__name__})')
+        return 2
+    alerts, ok_line = itelet(summary, dt.datetime.now(dt.timezone.utc))
+    if alerts:
+        print('RIASZT husegpont: ' + '; '.join(alerts))
+        return 1
+    print(ok_line)
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))
