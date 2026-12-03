@@ -10,6 +10,7 @@ NEV: NEM `os-wallet-ellenor.py`, mert az mar a kartya-LINK ellenorzoje (#429). E
   python3 os-wallet-egeszseg-ellenor.py                      # az eles OS, egy sor
   python3 os-wallet-egeszseg-ellenor.py --minta valasz.json  # a halozat helyett egy fajlbol (kalibralas, kezi ujraertekeles)
   python3 os-wallet-egeszseg-ellenor.py --stdin              # az osszesito JSON a stdin-rol (mint az os-husegpont-ellenor.py)
+  python3 os-wallet-egeszseg-ellenor.py --wallet-be-kell     # RIASZT akkor is, ha a Wallet ki van kapcsolva (lasd lent)
 
 KILEPES: 0 OK, 1 RIASZT, 2 nem olvashato. A 2 nem riasztas: egy figyelo ne mondjon OK-t olyasmire, amit nem tudott elolvasni, de ne is
 kiabaljon olyan miatt, ami meg nincs elesben. Ide tartozik, hogy a vegpont meg 404 (a #3197 nincs elesben: a Wallet-egeszseg vegpont
@@ -34,7 +35,12 @@ RIASZT, KUSZOBOKKAL ES INDOKKAL (a kuszobok a fajl elejen allo allandok):
      perc: egy 200 levelbol allo kuldes percekig tart, 30 perc utan nem fut). Az `unconfirmed` tehat legalabb fel orakja all, ezt tekintem
      "beakadtnak". Ha ennel pontosabb (orakban mert) kuszob kell, a vegpontnak egy `oldestOpenAt` mezo kell: erre kulon PR-t javaslok.
 
-AMIT NEM RIASZT (kimondva, hogy ne az legyen a kerdes): a Google `rejected` vagy `failed` utolso kimenet. A Google-frissites csak egy mentes
+AMIT NEM RIASZT (kimondva, hogy ne az legyen a kerdes):
+  - A KIKAPCSOLT WALLET (`switches.walletEnabled` hamis): alapbol OK, a sor vegen "Wallet KI" jelzessel. SZANDEKOS: a figyelo nem tudhatja,
+    hogy a kikapcsolas szandekos-e (egy meg nem eloesitett vagy szandekosan leallitott Wallet is igy nez ki). Ahol a Wallet elesben BE KELL,
+    hogy legyen (a telepites utan elveszett kornyezeti valtozo ugyanigy nez ki), az utemezes a `--wallet-be-kell` kapcsolot adja: akkor a
+    kikapcsolt Wallet RIASZT. A kapcsolot az ellenorzes ute (acrobot) kapcsolja be, amint a Wallet elesben bekapcsolt.
+  - A Google `rejected` vagy `failed` utolso kimenet. A Google-frissites csak egy mentes
 vagy egy indulas utan fut, tehat egy elutasitas napokig az "utolso" maradhat gyogyulas nelkul is: tartosan piros lenne, anelkul hogy
 barki tehetne valamit. A sor a kimenetet kiirja (OK soraban is), de nem riaszt. Ha ez kell, a koveto lepes egy "elutasitas ota X ora" mezo.
 
@@ -84,7 +90,7 @@ def _int(value):
         return 0
 
 
-def itelet(summary):
+def itelet(summary, require_wallet=False):
     """The verdict: (alerts, ok_line). Pure: the same summary gives the same answer (the calibration runs it on sample files)."""
     alerts = []
     push = ((summary.get('apple') or {}).get('push')) or {}
@@ -114,6 +120,8 @@ def itelet(summary):
         alerts.append(f'a kartya-level ujrakuldes {stuck} sora beakadt (foglalt, sentAt nelkul, a foglalas lejart: legalabb fel orja)')
 
     switches = summary.get('switches') or {}
+    if require_wallet and not switches.get('walletEnabled'):
+        alerts.append('a Wallet ki van kapcsolva (switches.walletEnabled hamis), pedig be kell legyen')
     registrations = (summary.get('apple') or {}).get('registrations') or {}
     glast_text = f'{glast.get("outcome")} {glast.get("at")}' if glast else 'meg nem volt'
     ok_line = (
@@ -146,7 +154,7 @@ def main(argv):
     if problem:
         print(f'NEM OLVASHATO wallet: az osszesito nem olvashato ({problem})')
         return 2
-    alerts, ok_line = itelet(summary)
+    alerts, ok_line = itelet(summary, require_wallet='--wallet-be-kell' in argv)
     if alerts:
         print('RIASZT wallet: ' + '; '.join(alerts))
         return 1

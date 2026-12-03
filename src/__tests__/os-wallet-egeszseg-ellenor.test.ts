@@ -178,6 +178,18 @@ describe('the verdict', () => {
     }
   })
 
+  it('a switched-off Wallet is OK by default (with the "Wallet KI" mark), and RIASZT only with --wallet-be-kell', () => {
+    const off = summary({ switches: { loyaltyCard: true, walletEnabled: false, appleReady: false, googleReady: false } })
+    const byDefault = judge(off)
+    expect(byDefault.code).toBe(0)
+    expect(byDefault.out).toMatch(/; Wallet KI$/)
+    const required = judge(off, ['--stdin', '--wallet-be-kell'])
+    expect(required.code).toBe(1)
+    expect(required.out).toBe('RIASZT wallet: a Wallet ki van kapcsolva (switches.walletEnabled hamis), pedig be kell legyen')
+    // with the Wallet on, the flag changes nothing
+    expect(judge(summary(), ['--stdin', '--wallet-be-kell']).code).toBe(0)
+  })
+
   it('the line carries only counts, times and outcome names: nothing that looks like an address or a customer', () => {
     const lines = [judge(summary()).out, judge(summary({ refreshMail: { sent: 0, pending: 0, unconfirmed: 1 } })).out]
     for (const line of lines) expect(line).not.toMatch(/@|VEVO-|customer|email|displayName/i)
