@@ -14,6 +14,11 @@ RIASZT, ha (a jovairasnal es a UNAS-os visszavonasnal kulon-kulon):
   - van PENDING sor, ami egy oranal regebbi: a probak tizpercenkent jonnek, ennyi utan a sor beragadt;
   - a pont a UNAS-ra megy (enabled), de az iras ki van kapcsolva vagy nincs jovahagyas: a sorok csak probafuttatasok (DRY_RUN),
     a vevo nem kap pontot. Ez egy telepites utan elveszett kornyezeti valtozo is lehet.
+A BOLTI BEVALTAS a UNAS-egyenlegbol (e295215d, task t-20261203-bevaltas-diverged-lista; a `redemptions` szakasz, ha az OS adja):
+  - van ELTERES sor az utolso ABLAK_ORA-ban: a sor azonositoja (eladasa nincs) es az oka; ember dont rola;
+  - van nyitott sor (visszairasra var, vagy eladas nelkuli levonas), ami egy oranal regebben mozdult: az utemezo 15 perc utan
+    nyul hozza, ennyi utan a vevo pontja beragadt.
+  Egy regebbi OS valaszaban nincs `redemptions`: az nem hiba, a resz kimarad.
 A valasz olvashatatlansaga (bejelentkezes, HTTP, JSON, vagy egy 200-as valasz, aminek nincs switches, accruals es reversals
 objektuma) is RIASZT, kulon kilepesi koddal: egy figyelo ne mondjon OK-t olyasmire, amit nem tudott elolvasni.
 
@@ -55,6 +60,17 @@ def itelet(summary, now):
         stuck = int(ages.get('under24h') or 0) + int(ages.get('over24h') or 0)
         if stuck:
             alerts.append(f'beragadt PENDING ({label}) {stuck}, egy oranal regebbi')
+    redemptions = summary.get('redemptions')
+    if isinstance(redemptions, dict):
+        diverged = [row for row in redemptions.get('diverged') or [] if _parse_time(row['updatedAt']) >= window_start]
+        if diverged:
+            rows = ', '.join(f"{str(row.get('redemptionId'))[:12]} {' '.join(str(row.get('reason')).split())}" for row in diverged[:5])
+            more = f' (+{len(diverged) - 5})' if len(diverged) > 5 else ''
+            alerts.append(f'ELTERES (bevaltas) {len(diverged)}: {rows}{more}')
+        ages = redemptions.get('openByAge') or {}
+        stuck = int(ages.get('under24h') or 0) + int(ages.get('over24h') or 0)
+        if stuck:
+            alerts.append(f'beragadt bevaltas {stuck}, egy oranal regebben nyitott')
     switches = summary.get('switches') or {}
     if switches.get('enabled') and not switches.get('write'):
         reason = 'nincs jovahagyas' if not switches.get('approvalSet') else 'az iras ki van kapcsolva'
