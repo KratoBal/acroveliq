@@ -207,7 +207,7 @@ describe('the live path', () => {
 
   const live = () =>
     new Promise<{ code: number | null; out: string }>((resolve) => {
-      execFile('python3', ['-B', SCRIPT], { env: { ...process.env, OS_HUSEGPONT_BASE: base, OS_HUSEGPONT_JELSZO: password } },
+      execFile('python3', ['-B', SCRIPT], { env: { ...process.env, OS_FLOTTA_BASE: base, OS_FLOTTA_JELSZO: password } },
         (error, stdout) => resolve({ code: error ? (error as { code?: number }).code ?? 1 : 0, out: stdout.trim() }))
     })
 
