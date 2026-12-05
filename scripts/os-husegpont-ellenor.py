@@ -35,10 +35,14 @@ import urllib.request
 
 # overridable only for the test (a local stand-in server and a password file); live: the production OS and the fleet account
 # the fleet's neutral names, shared by the three production checks (acrobot 66689); the old OS_HUSEGPONT_* names are still read
-# until every caller has moved, the new one first
-BASE = os.environ.get('OS_FLOTTA_BASE') or os.environ.get('OS_HUSEGPONT_BASE') or 'https://api.acropora.hu'
-PASSWORD_FILE = (os.environ.get('OS_FLOTTA_JELSZO') or os.environ.get('OS_HUSEGPONT_JELSZO')
-                 or '/home/marveen/marveen/store/.os-flotta-jelszo')
+# until every caller has moved. The GENERATION is chosen once, for the address and the password together: a half-set new pair beside an
+# old name would send the new password to the old address (barracuda on #435), so that is refused (exit 2, no network), never mixed.
+_NEW_ENV = (os.environ.get('OS_FLOTTA_BASE'), os.environ.get('OS_FLOTTA_JELSZO'))
+_OLD_ENV = (os.environ.get('OS_HUSEGPONT_BASE'), os.environ.get('OS_HUSEGPONT_JELSZO'))
+ENV_MIXED = any(_NEW_ENV) and not all(_NEW_ENV) and any(_OLD_ENV)
+_CHOSEN_ENV = _NEW_ENV if any(_NEW_ENV) else _OLD_ENV
+BASE = _CHOSEN_ENV[0] or 'https://api.acropora.hu'
+PASSWORD_FILE = _CHOSEN_ENV[1] or '/home/marveen/marveen/store/.os-flotta-jelszo'
 EMAIL = 'flotta@acropora.hu'
 PATH = '/health/pos-loyalty-unas'
 ABLAK_ORA = 26
@@ -128,6 +132,9 @@ def shape_problem(summary):
 
 
 def main(argv):
+    if ENV_MIXED and '--stdin' not in argv and '--minta' not in argv:
+        print('RIASZT husegpont: a kornyezet vegyes: egy OS_FLOTTA_* nev hianyzik, mellette OS_HUSEGPONT_* all (az uj jelszo a regi cimre menne); valassz egy generaciot')
+        return 2
     try:
         summary = json.load(sys.stdin) if '--stdin' in argv else read_live()
     except urllib.error.HTTPError as e:
