@@ -15,7 +15,7 @@ mast, es a jelszo soha nem kerul a kimenetbe.
 KILEPES: 0 OK, 1 RIASZT, 2 nem olvashato (a bejelentkezes, HTTP 401/403/404/5xx, a JSON, vagy egy 200-as valasz rows, latestDrafts es
 jevSupply objektum nelkul). A 404 azt jelenti, hogy a #3236 vegpont nincs elesben; a 403, hogy a fiok nem latja (aquariums.view).
 
-RIASZT (mind kodbol kovetkezo invarians, nem kuszob):
+RIASZT (az 1-4. kodbol kovetkezo invarians, kuszob nelkul; az 5. egy 24 oras ablak):
   1. JOVAHAGYOTT SOR SZOVEG NELKUL (rows.approvedWithoutText > 0): a vevo levelebe ures ajanlas kerulne.
   2. AJANLAS-SOR REEFCLUB-MEDENCEN (rows.onReefClubAquariums > 0): az irasi ut elutasitja, tehat ilyen sor nem keletkezhet.
   3. UJ VAZLAT A HAROM RESZ NELKUL: a legujabb vazlatok kozul, amelyet HAROM_RESZ_TOL (2026-10-15, az AI #37 utan) vagy kesobb kertek,
@@ -23,9 +23,12 @@ RIASZT (mind kodbol kovetkezo invarians, nem kuszob):
      a #37 elott a harom resz nem jart.
   4. AJANLAS-SOR AI-VALASZ NELKUL (rows.total > rows.aiAnswered): sort csak a sikeres AI-keres hoz letre (measurement-recommendation.service.ts,
      a request() upsert-je, mindig vazlattal), tehat egy vazlat nelkuli sor szerkezeti hiba.
+  5. BUKOTT AI-KERES, AMIT NEM KOVETETT SIKERES (acropora-os #3241, t-20261205-ajanlas-bukott-keres; murena 66698): a failedRequests.lastFailedAt
+     az utolso 24 orabol valo (az osszesito countedAt-jahoz merve, nem a helyi orahoz), ES a rows.lastRequestedAt (az utolso SIKERES keres)
+     null vagy regebbi nala. Egy mulo hiba, amit sikeres ujraprobalas kovet, nem piros. A NOT_CONFIGURED is szamit: elesen a funkcio be van
+     kapcsolva, tehat egy elveszett beallitas valodi hiba. A sor a kategoriat es a 24 oras bontast nevezi meg.
+     A failedRequests HIANYA (a #3241 elotti kiadas) nem riaszt: a sor kiirja, hogy nincs a kiadasban.
 
-AMIT NEM MER, ES MIERT: egy SIKERTELEN AI-kerest. A keres a hibanal az upsert elott dob (503), sort nem ir, tehat az adatban nincs nyoma; a
-vegpont sem tudhatja. Ehhez a kerest kellene naplozni (kulon lepes, ha kell).
 AMIT NEM RIASZT: a JEV-kinalat (jevSupply.usable). A sor kiirja, de nulla jelolt mellett a funkcio meg mukodik (az AI jelolt nelkul is
 ad velemenyt), es egy ures katalogus-szelet napokig tarto, tennivalo nelkuli piros lenne.
 """
@@ -122,13 +125,29 @@ def itelet(summary):
             new_full += 1
         else:
             alerts.append(f'uj vazlat a harom resz nelkul: {label}')
+    failed = summary.get('failedRequests')
+    if failed is None:
+        failed_text = 'bukott keresek: nincs a kiadasban'
+    elif not isinstance(failed, dict):
+        failed_text = 'bukott keresek: olvashatatlan'
+    else:
+        by_category = failed.get('byCategoryLast24h') if isinstance(failed.get('byCategoryLast24h'), dict) else {}
+        breakdown = ', '.join(f'{name} {_int(count)}' for name, count in sorted(by_category.items())) or 'nincs'
+        last_failed = _parse_time(failed.get('lastFailedAt'))
+        last_success = _parse_time(rows.get('lastRequestedAt'))
+        now = _parse_time(summary.get('countedAt')) or dt.datetime.now(dt.timezone.utc)
+        if last_failed is not None and now - last_failed <= dt.timedelta(hours=24) and (last_success is None or last_success < last_failed):
+            alerts.append(
+                f'bukott AI-keres {failed.get("lastFailedAt")} ({failed.get("lastFailedCategory") or "kategoria nelkul"}), utana nem volt sikeres; '
+                f'24 oran {_int(failed.get("last24h"))} bukas ({breakdown})')
+        failed_text = f'bukott 24 oran {_int(failed.get("last24h"))}'
     by_status = rows.get('byStatus') or {}
     supply = summary.get('jevSupply') or {}
     ok_line = (
         f'OK ajanlas: {_int(rows.get("total"))} sor (AI-valasz {_int(rows.get("aiAnswered"))}, jovahagyott {_int(by_status.get("APPROVED"))}, '
         f'vazlat {_int(by_status.get("DRAFT"))}, utolso napban kert {_int(rows.get("requestedLastDay"))}); utolso keres '
         f'{rows.get("lastRequestedAt") or "meg nem volt"}; uj vazlatok harom resszel {new_full}/{new_checked}'
-        f'{f", #37 elotti {len(notes)}" if notes else ""}; JEV jeloltet adhat {_int(supply.get("usable"))}'
+        f'{f", #37 elotti {len(notes)}" if notes else ""}; JEV jeloltet adhat {_int(supply.get("usable"))}; {failed_text}'
     )
     return alerts, notes, ok_line
 
