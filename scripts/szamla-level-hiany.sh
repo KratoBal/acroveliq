@@ -181,6 +181,10 @@ for account in ("info", "balazs"):
             advice = "rendben"
         elif pdf and verdicts and all(v == "OWN_INVOICE" for v, _ in verdicts):
             advice = "rendben (sajat kimeno szamla)"
+        elif pdf and any(v == "UNMATCHED" for v, _ in verdicts):
+            # UNMATCHED is stored as an unassigned document (reviewState UNASSIGNED, nautilus 64142):
+            # it waits on the Javasolt szamlak list for a human accept, it was not dropped
+            advice = "tarolva, hozzarendelesre var (Javasolt szamlak)"
         elif pdf and verdicts:
             advice = "ember nezze: az OS latta, de nem tarolta"
         elif pdf and fresh(date):
