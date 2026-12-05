@@ -60,7 +60,7 @@ describe('the verdict', () => {
     expect(code).toBe(0)
     expect(out).toBe(
       'OK ajanlas: 2 sor (AI-valasz 2, jovahagyott 2, vazlat 0, utolso napban kert 0); utolso keres 2026-12-03T12:34:04.217Z; ' +
-        'uj vazlatok harom resszel 1/1; JEV jeloltet adhat 8',
+        'uj vazlatok harom resszel 1/1; JEV jeloltet adhat 8; bukott keresek: nincs a kiadasban',
     )
     expect(out.split('\n')).toHaveLength(1)
   })
@@ -114,7 +114,62 @@ describe('the verdict', () => {
   it('an empty JEV supply is shown but does not alert', () => {
     const { code, out } = judge({ ...summary(), jevSupply: { byStatus: {}, usable: 0 } })
     expect(code).toBe(0)
-    expect(out).toMatch(/JEV jeloltet adhat 0$/)
+    expect(out).toMatch(/JEV jeloltet adhat 0;/)
+  })
+
+  /*
+    THE FAILED AI REQUESTS (acropora-os #3241, t-20261205-ajanlas-bukott-keres, murena 66698). WHAT TURNS IT RED: a failure in the last 24
+    hours with no success after it answered OK; a failure followed by a success, or one older than 24 hours, answered RIASZT; the window
+    measured against the local clock instead of countedAt; a summary without the field (before #3241) answered RIASZT or exit 2.
+  */
+  const failed = (over: Record<string, unknown> = {}) => ({
+    last24h: 2,
+    byCategoryLast24h: { TIMEOUT: 1, NOT_CONFIGURED: 1 },
+    lastFailedAt: '2026-12-05T15:00:00.000Z',
+    lastFailedCategory: 'TIMEOUT',
+    ...over,
+  })
+
+  it('a failure in the last 24 hours with no success after it alerts, naming the category and the breakdown', () => {
+    const { code, out } = judge({ ...summary(), failedRequests: failed() })
+    expect(code).toBe(1)
+    expect(out).toBe(
+      'RIASZT ajanlas: bukott AI-keres 2026-12-05T15:00:00.000Z (TIMEOUT), utana nem volt sikeres; 24 oran 2 bukas (NOT_CONFIGURED 1, TIMEOUT 1)',
+    )
+  })
+
+  it('a failure followed by a successful request is shown but does not alert', () => {
+    const { code, out } = judge({ ...summary({ lastRequestedAt: '2026-12-05T15:30:00.000Z' }), failedRequests: failed() })
+    expect(code).toBe(0)
+    expect(out).toMatch(/; bukott 24 oran 2$/)
+  })
+
+  it('a failure before any success (lastRequestedAt null) alerts, NOT_CONFIGURED included', () => {
+    const { code, out } = judge({
+      ...summary({ total: 0, aiAnswered: 0, byStatus: { DRAFT: 0, APPROVED: 0 }, lastRequestedAt: null }, []),
+      failedRequests: failed({ last24h: 1, byCategoryLast24h: { NOT_CONFIGURED: 1 }, lastFailedCategory: 'NOT_CONFIGURED' }),
+    })
+    expect(code).toBe(1)
+    expect(out).toMatch(/\(NOT_CONFIGURED\), utana nem volt sikeres; 24 oran 1 bukas \(NOT_CONFIGURED 1\)$/)
+  })
+
+  it('a failure older than 24 hours (by countedAt) does not alert, even with no success after it', () => {
+    const { code } = judge({
+      ...summary({ lastRequestedAt: '2026-12-01T10:00:00.000Z' }),
+      failedRequests: failed({ last24h: 0, byCategoryLast24h: {}, lastFailedAt: '2026-12-04T15:59:00.000Z' }),
+    })
+    expect(code).toBe(0)
+  })
+
+  it('the window is measured against countedAt, not the local clock (a summary from 2020 still judges its own day)', () => {
+    const old = { ...summary({ lastRequestedAt: '2020-01-01T00:00:00.000Z' }), countedAt: '2020-01-02T12:00:00.000Z' }
+    expect(judge({ ...old, failedRequests: failed({ lastFailedAt: '2020-01-02T10:00:00.000Z' }) }).code).toBe(1)
+  })
+
+  it('a failedRequests that is not an object is shown, never an alert and never exit 2', () => {
+    const { code, out } = judge({ ...summary(), failedRequests: 'nem objektum' })
+    expect(code).toBe(0)
+    expect(out).toMatch(/; bukott keresek: olvashatatlan$/)
   })
 
   it('several causes are one RIASZT line with all of them', () => {
