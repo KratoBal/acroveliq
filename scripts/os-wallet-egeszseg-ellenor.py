@@ -59,8 +59,11 @@ import urllib.error
 import urllib.request
 
 # overridable only for the test (a local stand-in server and a password file); live: the production OS and the fleet account
-BASE = os.environ.get('OS_HUSEGPONT_BASE', 'https://api.acropora.hu')
-PASSWORD_FILE = os.environ.get('OS_HUSEGPONT_JELSZO', '/home/marveen/marveen/store/.os-flotta-jelszo')
+# the fleet's neutral names, shared by the three production checks (acrobot 66689); the old OS_HUSEGPONT_* names are still read
+# until every caller has moved, the new one first
+BASE = os.environ.get('OS_FLOTTA_BASE') or os.environ.get('OS_HUSEGPONT_BASE') or 'https://api.acropora.hu'
+PASSWORD_FILE = (os.environ.get('OS_FLOTTA_JELSZO') or os.environ.get('OS_HUSEGPONT_JELSZO')
+                 or '/home/marveen/marveen/store/.os-flotta-jelszo')
 EMAIL = 'flotta@acropora.hu'
 PATH = '/health/wallet'
 
