@@ -81,6 +81,8 @@ describe('szamla-level-hiany.sh', () => {
         mail('aaaa0008', 'Hetedik <v@hetedik.hu>', 'Számla', 'friss.pdf', ago(30)),
         mail('aaaa0009', 'Nyolcadik <u@nyolcadik.hu>', 'Számla', 'regi.pdf', ago(180)),
         mail('aaaa000a', 'Kilencedik <t@kilencedik.hu>', 'Számla', 'rossz-datum.pdf', 'nem datum'),
+        // the OS saw it and did NOT store it (UNREADABLE): a human looks; UNMATCHED is stored, see aaaa0004
+        mail('aaaa000b', 'Tizedik <s@tizedik.hu>', 'Számla', 'olvashatatlan.pdf'),
       ],
       balazs: [
         mail('bbbb0001', 'Bolt <bolt@bolt.hu>', 'E-számla', 'e-szamla.pdf'),
@@ -96,6 +98,7 @@ describe('szamla-level-hiany.sh', () => {
       db: [
         'item|INFO_MAIL|aaaa0001|STORED|',
         'item|INFO_MAIL|aaaa0004|UNMATCHED|NUMBER_UNREADABLE',
+        'item|INFO_MAIL|aaaa000b|UNREADABLE|',
         // seen under the OTHER mailbox: not this message of balazs@
         'item|INFO_MAIL|bbbb0001|STORED|',
         'item|BALAZS_MAIL|bbbb0002|OWN_INVOICE|',
@@ -103,7 +106,7 @@ describe('szamla-level-hiany.sh', () => {
         '',
       ].join('\n'),
     })
-    const ids = ['aaaa0001', 'aaaa0002', 'aaaa0003', 'aaaa0004', 'aaaa0005', 'aaaa0006', 'aaaa0007', 'aaaa0008', 'aaaa0009', 'aaaa000a', 'bbbb0001', 'bbbb0002']
+    const ids = ['aaaa0001', 'aaaa0002', 'aaaa0003', 'aaaa0004', 'aaaa0005', 'aaaa0006', 'aaaa0007', 'aaaa0008', 'aaaa0009', 'aaaa000a', 'aaaa000b', 'bbbb0001', 'bbbb0002']
     expect(
       {
         code: r.code,
@@ -122,13 +125,15 @@ describe('szamla-level-hiany.sh', () => {
         aaaa0001: 'rendben',
         aaaa0002: 'Drive-ba toltendo',
         aaaa0003: `belepes kell: ${env('https://portal.hu')}`,
-        aaaa0004: 'ember nezze: az OS latta, de nem tarolta',
+        // UNMATCHED is stored as an unassigned document and waits on the Javasolt szamlak list (nautilus 64142)
+        aaaa0004: 'tarolva, hozzarendelesre var (Javasolt szamlak)',
         aaaa0005: 'ember nezze: nincs PDF es nincs link',
         aaaa0006: `belepes kell: ${env('https://szamla.otodik.hu')}`,
         aaaa0007: `belepes kell: ${env('https://portal.hatodik.hu')}`,
         aaaa0008: 'varja az OS-gyujtest',
         aaaa0009: 'Drive-ba toltendo',
         aaaa000a: 'Drive-ba toltendo',
+        aaaa000b: 'ember nezze: az OS latta, de nem tarolta',
         bbbb0001: 'Drive-ba toltendo',
         bbbb0002: 'rendben (sajat kimeno szamla)',
       },
@@ -141,7 +146,8 @@ describe('szamla-level-hiany.sh', () => {
       },
       pdfCol: 'PDF nincs',
       keyLeaked: [],
-      summary: '# 12 level (Drive-ba toltendo 4, belepes kell 3, ember nezze 2, rendben 1, rendben (sajat kimeno szamla) 1, varja az OS-gyujtest 1)',
+      summary:
+        '# 13 level (Drive-ba toltendo 4, belepes kell 3, ember nezze 2, rendben 1, rendben (sajat kimeno szamla) 1, tarolva, hozzarendelesre var (Javasolt szamlak) 1, varja az OS-gyujtest 1)',
       fetched: ['gcal info fetch', 'gcal info fetch', 'gcal info fetch', 'gcal info fetch'],
     })
   })
