@@ -18,6 +18,10 @@
 #
 # State stamps (cooldowns) must be written only after send_discord_message returns 0.
 # Mentions are disabled: an alert text never pings anyone.
+# This path BYPASSES the fleet's outbound-text gate (the one on the agents' Discord reply tool), so a
+# caller's text must keep that gate's rules by hand: no em dash and no " -- ", and no Hungarian suffix
+# joined with a hyphen to an English or numeric word (write "12 óra 27 perckor", not "12:27-es").
+# The tests of every caller check their own text for the dashes (barracuda, review of #439).
 #
 # Test hook: DISCORD_API_BASE (default https://discord.com/api/v10).
 # Source it, do not execute it:
