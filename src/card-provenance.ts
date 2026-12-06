@@ -30,3 +30,37 @@ export function cardFramingReason(card: CardTextLike, ctx: StoredTextTrustContex
 export function frameCardText(card: CardTextLike, text: string, ctx: StoredTextTrustContext): string {
   return cardFramingReason(card, ctx) === null ? text : frameStoredText('kanban-card', card.text_written_by ?? '', text)
 }
+
+/** What the reader gets next to a framed card: who wrote the text and why it is framed. Only a framed card carries it. */
+export interface CardProvenance {
+  author: string
+  verified: boolean
+  framed: true
+  reason: FramingReason
+}
+
+/**
+ * A card row as the reader receives it: `title` (and `description`, when the row has one) inside
+ * `<untrusted source="kanban-card:<writer>">` when `frame` is true and the recorded writer is not trusted, with a
+ * `provenance`. Every other row is returned as it is: a trusted writer's, an unrecorded one's, and every row for the
+ * owner's own dashboard session. (No provenance is added to those: a board list is hundreds of rows, and the row already
+ * carries the recorded `text_written_by` and `text_written_verified` columns.)
+ */
+export function presentCardRow<T extends CardTextLike & { title: string; description?: string | null }>(
+  row: T,
+  ctx: StoredTextTrustContext,
+  frame: boolean,
+): T | (T & { provenance: CardProvenance }) {
+  if (!frame) return row
+  const reason = cardFramingReason(row, ctx)
+  if (reason === null) return row
+  const author = row.text_written_by ?? ''
+  return {
+    ...row,
+    title: frameStoredText('kanban-card', author, row.title),
+    ...(typeof row.description === 'string' && row.description !== '' ? { description: frameStoredText('kanban-card', author, row.description) } : {}),
+    provenance: { author, verified: row.text_written_verified === 1, framed: true as const, reason },
+  }
+}
+
+export const countFramed = (rows: ReadonlyArray<object>): number => rows.filter((r) => 'provenance' in r).length

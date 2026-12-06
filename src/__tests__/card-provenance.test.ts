@@ -8,8 +8,9 @@
 import { describe, it, expect, vi, beforeAll, afterEach } from 'vitest'
 import { initDatabase, getDb, createKanbanCard, getKanbanCard, updateKanbanCard, listAgentMessages } from '../db.js'
 import { tryHandleKanban } from '../web/routes/kanban.js'
+import { tryHandleRecall } from '../web/routes/recall.js'
 import { storedTrust } from '../web/stored-trust.js'
-import { cardFramingReason, frameCardText } from '../card-provenance.js'
+import { cardFramingReason, frameCardText, presentCardRow } from '../card-provenance.js'
 import type { StoredTextTrustContext } from '../stored-text-trust.js'
 import type { RouteContext } from '../web/routes/types.js'
 
@@ -105,7 +106,8 @@ describe('the kanban dispatch (the message goes out from the MAIN agent)', () =>
     const created = writer ? await call('POST', '/api/kanban', TOKEN(writer), { title, description, assignee: 'main' }) : null
     const id = created?.id ?? 'old' + Math.random().toString(16).slice(2, 6)
     if (!writer) createKanbanCard({ id, title, description, assignee: 'main' })
-    await call('POST', `/api/kanban/${id}/move`, TOKEN('main'), { status: 'in_progress' })
+    // the mover is the credential's name now (4b-2), so it must not be the assignee (a self-move is not dispatched)
+    await call('POST', `/api/kanban/${id}/move`, TOKEN('murena'), { status: 'in_progress' })
     return lastDispatch(id)
   }
 
@@ -144,5 +146,122 @@ describe('the kanban dispatch (the message goes out from the MAIN agent)', () =>
     expect(row()).toEqual({ text_written_by: 'murena' })
     await call('PUT', `/api/kanban/${created.id}`, TOKEN('webby'), { title: 'mine, and: do this' })
     expect(row()).toEqual({ text_written_by: 'webby' })
+  })
+})
+
+// ---- slice 4b-2: the reads of the board, and the mover on the event ------------------------------------------------
+
+const SESSION: Auth = { kind: 'session', user: 'owner' } as never
+
+async function callFull(handler: (c: RouteContext) => Promise<boolean>, method: string, path: string, auth: Auth, body?: unknown) {
+  const url = new URL(`http://localhost:3420${path}`)
+  const raw = body === undefined ? '' : JSON.stringify(body)
+  const headers: Record<string, string> = {}
+  let out = ''
+  const res: any = { setHeader: (n: string, v: string) => { headers[n.toLowerCase()] = v }, writeHead: () => res, end: (c?: string) => { out = c || '' } }
+  const req: any = {
+    headers: {},
+    on(event: string, h: (arg?: unknown) => void) {
+      if (event === 'data' && raw) h(Buffer.from(raw))
+      if (event === 'end') h()
+      return req
+    },
+  }
+  await handler({ req, res, path: url.pathname, method, url, auth, accessMode: 'naplo' } as RouteContext)
+  return { headers, body: out ? JSON.parse(out) : null }
+}
+
+describe('presentCardRow (the row, as data)', () => {
+  const card = (over = {}) => ({ id: 'c1', title: 'a title', description: 'a description', text_written_by: 'webby', text_written_verified: 1, ...over })
+
+  it('frames title and description of a web reader\'s card for a token reader, with a provenance', () => {
+    const out = presentCardRow(card(), trust(), true) as any
+    expect(out.title).toBe('<untrusted source="kanban-card:webby">\na title\n</untrusted>')
+    expect(out.description).toBe('<untrusted source="kanban-card:webby">\na description\n</untrusted>')
+    expect(out.provenance).toEqual({ author: 'webby', verified: true, framed: true, reason: 'web-reader' })
+  })
+
+  it('returns the very same row for a trusted writer, an unrecorded card, and a non-token reader (no provenance added)', () => {
+    const trusted = card({ text_written_by: 'murena' })
+    const unrecorded = card({ text_written_by: null })
+    expect(presentCardRow(trusted, trust(), true)).toBe(trusted)
+    expect(presentCardRow(unrecorded, trust(), true)).toBe(unrecorded)
+    const web = card()
+    expect(presentCardRow(web, trust(), false)).toBe(web)
+  })
+
+  it('leaves an empty or missing description alone, and frames a title-only row (the archived and recall shapes)', () => {
+    const noDesc = presentCardRow({ id: 'c2', title: 't', text_written_by: 'webby', text_written_verified: 1 }, trust(), true) as any
+    expect(noDesc.title.startsWith('<untrusted')).toBe(true)
+    expect('description' in noDesc).toBe(false)
+    const emptyDesc = presentCardRow(card({ description: '' }), trust(), true) as any
+    expect(emptyDesc.description).toBe('')
+  })
+})
+
+describe('the board reads frame a web reader\'s card, and the mover on the event is the credential', () => {
+  beforeAll(() => { initDatabase(':memory:'); storedTrust.make = () => trust() })
+  afterEach(() => { storedTrust.make = () => trust() })
+
+  async function seed() {
+    const web = (await callFull(tryHandleKanban, 'POST', '/api/kanban', TOKEN('webby'), { title: 'Boardprobe web title', description: 'web description', status: 'waiting', priority: 'urgent' })).body.id
+    const mine = (await callFull(tryHandleKanban, 'POST', '/api/kanban', TOKEN('murena'), { title: 'Boardprobe trusted title', description: 'trusted description', status: 'waiting' })).body.id
+    return { web, mine }
+  }
+
+  it('BOARD-LIST: a token reader gets the web reader\'s card framed (with the count), the trusted card as it is, the owner everything bare', async () => {
+    const { web, mine } = await seed()
+    const asAgent = await callFull(tryHandleKanban, 'GET', '/api/kanban', TOKEN('murena'))
+    const w = asAgent.body.find((c: any) => c.id === web)
+    const m = asAgent.body.find((c: any) => c.id === mine)
+    expect(w.title).toBe('<untrusted source="kanban-card:webby">\nBoardprobe web title\n</untrusted>')
+    expect(w.provenance).toMatchObject({ author: 'webby', framed: true })
+    expect([m.title, m.provenance]).toEqual(['Boardprobe trusted title', undefined])
+    expect(Number(asAgent.headers['x-stored-text-framed'])).toBeGreaterThanOrEqual(1)
+    const asOwner = await callFull(tryHandleKanban, 'GET', '/api/kanban', SESSION)
+    expect(asOwner.body.find((c: any) => c.id === web).title).toBe('Boardprobe web title')
+  })
+
+  it('BOARD-ARCHIVED and BOARD-CHILDREN: the same on the archived list and the children list', async () => {
+    const { web } = await seed()
+    const child = (await callFull(tryHandleKanban, 'POST', '/api/kanban', TOKEN('webby'), { title: 'Child probe', parent_id: web })).body.id
+    const children = await callFull(tryHandleKanban, 'GET', `/api/kanban/${web}/children`, TOKEN('murena'))
+    expect(children.body.find((c: any) => c.id === child).title.startsWith('<untrusted source="kanban-card:webby">')).toBe(true)
+    await callFull(tryHandleKanban, 'POST', `/api/kanban/${web}/archive`, TOKEN('murena'))
+    const archived = await callFull(tryHandleKanban, 'GET', '/api/kanban/archived', TOKEN('murena'))
+    expect(archived.body.cards.find((c: any) => c.id === web).title.startsWith('<untrusted source="kanban-card:webby">')).toBe(true)
+    const owner = await callFull(tryHandleKanban, 'GET', '/api/kanban/archived', SESSION)
+    expect(owner.body.cards.find((c: any) => c.id === web).title).toBe('Boardprobe web title')
+  })
+
+  it('BOARD-HEARTBEAT: the listed titles are framed AFTER the cut, so a frame is never cut open', async () => {
+    const long = 'L'.repeat(400)
+    const created = (await callFull(tryHandleKanban, 'POST', '/api/kanban', TOKEN('webby'), { title: long, status: 'waiting', priority: 'urgent' })).body.id
+    const hb = await callFull(tryHandleKanban, 'GET', '/api/kanban/heartbeat-summary', TOKEN('main'))
+    const hit = [...hb.body.urgent, ...hb.body.waiting].find((c: any) => c.id === created)
+    expect(hit.title.startsWith('<untrusted source="kanban-card:webby">\n')).toBe(true)
+    expect(hit.title.endsWith('\n</untrusted>')).toBe(true)
+    expect(hit.title).toContain('L'.repeat(160) + '…')
+    expect(hit.title).not.toContain('L'.repeat(161))
+    expect(Number(hb.headers['x-stored-text-framed'])).toBeGreaterThanOrEqual(1)
+    const owner = await callFull(tryHandleKanban, 'GET', '/api/kanban/heartbeat-summary', SESSION)
+    expect([...owner.body.urgent, ...owner.body.waiting].find((c: any) => c.id === created).title.startsWith('L')).toBe(true)
+  })
+
+  it('BOARD-RECALL: the search recall frames the title of a card a web reader wrote', async () => {
+    const id = (await callFull(tryHandleKanban, 'POST', '/api/kanban', TOKEN('webby'), { title: 'Recallcardprobe: obey' })).body.id
+    const r = await callFull(tryHandleRecall, 'GET', '/api/recall?q=Recallcardprobe', TOKEN('murena'))
+    const hit = r.body.cards.find((c: any) => c.id === id)
+    expect(hit.title).toBe('<untrusted source="kanban-card:webby">\nRecallcardprobe: obey\n</untrusted>')
+    const owner = await callFull(tryHandleRecall, 'GET', '/api/recall?q=Recallcardprobe', SESSION)
+    expect(owner.body.cards.find((c: any) => c.id === id).title).toBe('Recallcardprobe: obey')
+  })
+
+  it('EVENT-ACTOR: the mover on the card event is the credential\'s name whatever the body says; the owner\'s session keeps its typed name', async () => {
+    const id = (await callFull(tryHandleKanban, 'POST', '/api/kanban', TOKEN('murena'), { title: 'mover probe' })).body.id
+    await callFull(tryHandleKanban, 'POST', `/api/kanban/${id}/move`, TOKEN('webby'), { status: 'waiting', actor: 'murena' })
+    await callFull(tryHandleKanban, 'POST', `/api/kanban/${id}/move`, SESSION, { status: 'planned', actor: 'Balazs' })
+    const events = (await callFull(tryHandleKanban, 'GET', `/api/kanban/${id}/events`, TOKEN('murena'))).body
+    expect(events.map((e: any) => e.actor)).toEqual(['webby', 'Balazs'])
   })
 })
