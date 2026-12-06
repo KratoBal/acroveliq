@@ -810,6 +810,21 @@ export function initDatabase(dbPathOverride?: string): void {
   `)
   db.exec(`CREATE INDEX IF NOT EXISTS idx_idea_comments_idea ON idea_comments(idea_id)`)
 
+  // Migration (Security Baseline B45): WHO WROTE a comment, as the server knows it (the credential, not the body):
+  // `author` stays the display name the writer gave; `written_by` / `written_verified` are what the framing asks.
+  for (const table of ['kanban_comments', 'idea_comments']) {
+    try {
+      db.exec(`ALTER TABLE ${table} ADD COLUMN written_by TEXT`)
+    } catch {
+      // column already exists
+    }
+    try {
+      db.exec(`ALTER TABLE ${table} ADD COLUMN written_verified INTEGER NOT NULL DEFAULT 0`)
+    } catch {
+      // column already exists
+    }
+  }
+
   // --- Idea Status Log ---
   db.exec(`
     CREATE TABLE IF NOT EXISTS idea_status_log (
@@ -1587,7 +1602,7 @@ export interface RecallResult {
   // path leaves them empty, because a card has no single "this happened on" day
   // the way a log entry does -- it is created once and then keeps moving.
   cards?: { id: string; title: string; status: string; assignee: string | null; updated_at: number }[]
-  comments?: { id: number; card_id: string; card_title: string; author: string; content: string; created_at: number }[]
+  comments?: { id: number; card_id: string; card_title: string; author: string; content: string; created_at: number; written_by?: string | null; written_verified?: number }[]
   dateRange: { from: string; to: string }
 }
 
@@ -1683,7 +1698,7 @@ export function recallSearch(query: string, agentId?: string, limit = 50): Recal
   ).all(cardPat, cardPat, limit) as RecallResult['cards']
 
   const comments = db.prepare(
-    `SELECT c.id, c.card_id, k.title AS card_title, c.author, c.content, c.created_at
+    `SELECT c.id, c.card_id, k.title AS card_title, c.author, c.content, c.created_at, c.written_by, c.written_verified
      FROM kanban_comments c JOIN kanban_cards k ON k.id = c.card_id
      WHERE k.archived_at IS NULL AND c.content LIKE ? ESCAPE '\\'
      ORDER BY c.created_at DESC LIMIT ?`
@@ -1869,6 +1884,10 @@ export interface KanbanComment {
   author: string
   content: string
   created_at: number
+  /** B45: the writer the server recorded (null on a row from before it, or one the server itself wrote). */
+  written_by?: string | null
+  /** B45: 1 when the credential, not the request body, named the writer. */
+  written_verified?: number
 }
 
 export function listKanbanCards(): KanbanCard[] {
@@ -2116,13 +2135,13 @@ export function markScheduledTaskKanbanWaiting(taskName: string): string | null 
   return card.id
 }
 
-export function addKanbanComment(cardId: string, author: string, content: string): KanbanComment {
+export function addKanbanComment(cardId: string, author: string, content: string, writer?: MemoryWriter): KanbanComment {
   const now = Math.floor(Date.now() / 1000)
   const info = db.prepare(
-    'INSERT INTO kanban_comments (card_id, author, content, created_at) VALUES (?, ?, ?, ?)'
-  ).run(cardId, author, content, now)
+    'INSERT INTO kanban_comments (card_id, author, content, created_at, written_by, written_verified) VALUES (?, ?, ?, ?, ?, ?)'
+  ).run(cardId, author, content, now, writer?.by ?? null, writer?.verified ? 1 : 0)
   db.prepare('UPDATE kanban_cards SET updated_at = ? WHERE id = ?').run(now, cardId)
-  return { id: Number(info.lastInsertRowid), card_id: cardId, author, content, created_at: now }
+  return { id: Number(info.lastInsertRowid), card_id: cardId, author, content, created_at: now, written_by: writer?.by ?? null, written_verified: writer?.verified ? 1 : 0 }
 }
 
 // --- Kanban labels (tags) ---
@@ -3080,19 +3099,23 @@ export interface IdeaComment {
   author: string
   content: string
   created_at: number
+  /** B45: the writer the server recorded (null on a row from before it, or one the server itself wrote). */
+  written_by?: string | null
+  /** B45: 1 when the credential, not the request body, named the writer. */
+  written_verified?: number
 }
 
 export function getIdeaComments(ideaId: string): IdeaComment[] {
   return db.prepare('SELECT * FROM idea_comments WHERE idea_id = ? ORDER BY created_at ASC').all(ideaId) as IdeaComment[]
 }
 
-export function addIdeaComment(ideaId: string, author: string, content: string): IdeaComment {
+export function addIdeaComment(ideaId: string, author: string, content: string, writer?: MemoryWriter): IdeaComment {
   const now = Math.floor(Date.now() / 1000)
   const info = db.prepare(
-    'INSERT INTO idea_comments (idea_id, author, content, created_at) VALUES (?, ?, ?, ?)'
-  ).run(ideaId, author, content, now)
+    'INSERT INTO idea_comments (idea_id, author, content, created_at, written_by, written_verified) VALUES (?, ?, ?, ?, ?, ?)'
+  ).run(ideaId, author, content, now, writer?.by ?? null, writer?.verified ? 1 : 0)
   db.prepare('UPDATE idea_box SET updated_at = ? WHERE id = ?').run(now, ideaId)
-  return { id: Number(info.lastInsertRowid), idea_id: ideaId, author, content, created_at: now }
+  return { id: Number(info.lastInsertRowid), idea_id: ideaId, author, content, created_at: now, written_by: writer?.by ?? null, written_verified: writer?.verified ? 1 : 0 }
 }
 
 // --- Idea Status Log ---

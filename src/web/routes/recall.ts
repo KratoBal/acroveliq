@@ -2,6 +2,7 @@ import { recallByDateRange, recallSearch, getDailyLogDates } from '../../db.js'
 import { MAIN_AGENT_ID, APP_TZ } from '../../config.js'
 import { json } from '../http-helpers.js'
 import { presentMemory } from '../../memory-provenance.js'
+import { presentComment } from '../../comment-provenance.js'
 import { storedTrust } from '../stored-trust.js'
 import type { RouteContext } from './types.js'
 
@@ -236,7 +237,9 @@ function formatRecallResult(
   // B45: a memory a web-reading (or unknown) writer saved is framed here exactly as /api/memories frames it
   const trust = storedTrust.make()
   const memories = result.memories.map((m) => presentMemory(m, trust, present.frame))
-  const framedCount = memories.filter((m) => m.provenance.framed).length
+  // the kanban comments of a search hit are framed by their recorded writer too (comment-provenance.ts)
+  const comments = result.comments?.map((c) => presentComment(c, 'kanban-comment', trust, present.frame))
+  const framedCount = memories.filter((m) => m.provenance.framed).length + (comments?.filter((c) => c.provenance.framed).length ?? 0)
   if (framedCount > 0) present.res.setHeader?.('X-Stored-Text-Framed', String(framedCount))
   return {
     dateRange: result.dateRange,
@@ -255,7 +258,7 @@ function formatRecallResult(
       ...c,
       updated_label: new Date(c.updated_at * 1000).toLocaleString('hu-HU', { timeZone: TZ }),
     })),
-    comments: result.comments?.map(c => ({
+    comments: comments?.map(c => ({
       ...c,
       created_label: new Date(c.created_at * 1000).toLocaleString('hu-HU', { timeZone: TZ }),
     })),

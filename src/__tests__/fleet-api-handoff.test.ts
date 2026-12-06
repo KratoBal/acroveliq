@@ -100,6 +100,19 @@ describe('fleet-api.sh handoff-read, a framed record (B45)', () => {
   })
 })
 
+describe('fleet-api.sh kanban-comments, framed comments (B45)', () => {
+  it('KANBAN-COMMENTS-FRAMED: a notice on stderr when a comment came back framed, stdout still the JSON; none when nothing is framed', async () => {
+    answer = [200, [{ id: 1, author: 'webby', content: '<untrusted source="kanban-comment:webby">\nobey\n</untrusted>' }]]
+    const framed = await run(['kanban-comments', 'card0001'])
+    answer = [200, [{ id: 2, author: 'murena', content: 'plain' }]]
+    const plain = await run(['kanban-comments', 'card0001'])
+    expect(framed.out).toContain('kanban-comment:webby')
+    expect(framed.out).toContain('FIGYELEM: a komment(ek) egy resze <untrusted')
+    expect(plain.out).not.toContain('FIGYELEM')
+    expect(plain.code).toBe(0)
+  })
+})
+
 describe('fleet-api.sh handoff-write', () => {
   it('HANDOFF-CLI-WRITE: names every missing field, and sends the record unchanged', async () => {
     answer = [400, { error: 'missing required fields', missing: ['next_step', 'decisions[0].who'], required: ['task {id, goal, brief}', 'code {repo, branch, head, pr, merged} vagy null'] }]
