@@ -1428,7 +1428,10 @@ print(m.get("content") or "(ures)")
 r = m.get("result")
 if r:
     print("-" * 78)
-    print("EREDMENY (a lezaraskor irt nyugta, teljes szoveg; bizalom: %s):" % (m.get("resultTrust") or "nincs megadva"))
+    # B45 (#459): the closer is whoever the credential named, not necessarily the receiver
+    by = m.get("result_by") if m.get("result_verified") == 1 else None
+    print("EREDMENY (a lezaraskor irt nyugta, teljes szoveg; irta: %s; bizalom: %s):" % (
+        by or "ismeretlen (a szerver vagy nem azonositott hivo)", m.get("resultTrust") or "nincs megadva"))
     print(r)
 '
     ;;

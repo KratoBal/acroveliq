@@ -126,9 +126,12 @@ export function wrapAgentMessageForDelivery(
 // empty sender) gets its content in an <untrusted> frame. `trust` says which, in every case. The RESULT is the
 // RECEIVER's text (it closes the message), so it is classified the other way round (to_agent as the sender).
 // ---------------------------------------------------------------------------------------------------------------------
-export type MailboxTrust = AgentMessageCategory | 'unknown-sender'
+export type MailboxTrust = AgentMessageCategory | 'unknown-sender' | 'unknown-author'
 
-interface MailboxRow { from_agent: string; to_agent: string; content: string; result?: string | null }
+interface MailboxRow {
+  from_agent: string; to_agent: string; content: string; result?: string | null
+  result_by?: string | null; result_verified?: number | null
+}
 
 function frameField(author: string, reader: string, text: string): { trust: MailboxTrust; text: string } {
   const cls = classifyAgentMessage(author, reader)
@@ -145,7 +148,14 @@ export function frameMessageForReader<T extends MailboxRow>(msg: T): T & { trust
   const content = frameField(msg.from_agent, msg.to_agent, msg.content ?? '')
   const out = { ...msg, content: content.text, trust: content.trust } as T & { trust: MailboxTrust; resultTrust?: MailboxTrust }
   if (typeof msg.result === 'string' && msg.result.length > 0) {
-    const result = frameField(msg.to_agent, msg.from_agent, msg.result)
+    // The result is NOT the receiver's text by definition: any token may close any message (PUT
+    // /api/messages/:id; the sender closes its own undelivered one with message-close). It is framed by
+    // the author the credential named (barracuda, #459). No verified author (the server wrote it, a row
+    // from before result_by, the shared token): framed, with a trust that says the author is unknown.
+    const author = msg.result_verified === 1 && msg.result_by ? msg.result_by : null
+    const result = author
+      ? frameField(author, msg.from_agent, msg.result)
+      : { trust: 'unknown-author' as const, text: wrapUntrusted('message-result:unknown-author', msg.result) }
     out.result = result.text
     out.resultTrust = result.trust
   }
