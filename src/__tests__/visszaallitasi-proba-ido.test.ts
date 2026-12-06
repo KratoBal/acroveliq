@@ -1,0 +1,90 @@
+// scripts/visszaallitasi-proba.sh: the measured restore time per kind on the LAST line (Security Baseline B37, task b37-rto-meres,
+// acrobot 67377). mentes-cron.sh logs only that line, so the RTO's base (the restore into an empty database, the dump at hand) is
+// measured every week where the result is read. A fake tree (PROBA_ROOT), and sftp and ssh stand-ins on the PATH: nothing leaves.
+// WHAT TURNS THIS RED: the last line losing its known start ("KESZ. minden lefedett mentes visszatoltheto (...)", "FAIL. <n> hiba");
+// a kind's time, download time or size missing from it; a kind that failed to restore reported with a time instead of "nem merheto";
+// a time on the host kinds (their result has none, and the host script may not change in this tree alone).
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { execFile } from 'node:child_process'
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+import { gzipSync } from 'node:zlib'
+
+const SCRIPT = join(process.cwd(), 'scripts', 'visszaallitasi-proba.sh')
+let dir = ''
+let root = ''
+let bin = ''
+
+beforeAll(() => {
+  dir = mkdtempSync(join(tmpdir(), 'proba-ido-'))
+  root = join(dir, 'root')
+  bin = join(dir, 'bin')
+  mkdirSync(join(root, 'scripts', 'host'), { recursive: true })
+  mkdirSync(join(root, 'store'), { recursive: true })
+  mkdirSync(bin)
+  const nas = join(dir, 'nas')
+  mkdirSync(join(nas, 'Acropora_Backup', 'acrobot-fleet'), { recursive: true })
+  mkdirSync(join(nas, 'Acropora_Backup', 'acropora-ai'), { recursive: true })
+  const now = new Date()
+  const stamp = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}_03-40-01`
+  writeFileSync(join(nas, 'Acropora_Backup', 'acrobot-fleet', `acrobot-fleet-${stamp}.db.gz`), gzipSync(Buffer.from('sqlite stand-in')))
+  writeFileSync(join(nas, 'Acropora_Backup', 'acropora-ai', `acropora-ai-${stamp}.dump`), 'pg dump stand-in')
+  mkdirSync(join(nas, 'Acropora_Backup', 'acropora-restore-probe'), { recursive: true })
+  writeFileSync(join(nas, 'Acropora_Backup', 'acropora-restore-probe', `result-${stamp}.json`), '{}')
+  // sftp: "ls -1 <dir>" lists, "get <src> <dst>" copies; everything from stdin, like the script sends it
+  writeFileSync(join(bin, 'sftp'), `#!/bin/bash
+read -r cmd a b
+case "$cmd" in
+  ls) if [ "$a" = "-1" ]; then ls -1 "${nas}/$b"; else echo "drwxr-xr-x    1 1032     100          0 Dec  6 04:42 Acropora_Backup/acropora-restore-probe"; fi ;;
+  get) cp "${nas}/$a" "$b" ;;
+esac
+`)
+  // ssh: restore-probe (or a failure when PROBA_TEST_AI_FAIL=1) and psql-ro
+  writeFileSync(join(bin, 'ssh'), `#!/bin/bash
+for last; do :; done
+case "$*" in
+  *restore-probe*) cat >/dev/null; [ "\${PROBA_TEST_AI_FAIL:-}" = 1 ] && { echo "boom" >&2; exit 1; }; sleep 0.2; echo "conversations=3 messages=5 answer_ratings=1 newest=1" ;;
+  *psql-ro*) cat >/dev/null; echo "conversations=3 messages=5 answer_ratings=1" ;;
+esac
+`)
+  for (const b of ['sftp', 'ssh']) chmodSync(join(bin, b), 0o755)
+  // the two checkers pass: their own logic has its own tests
+  writeFileSync(join(root, 'scripts', 'host', 'acropora-restore-probe.sh'), '# stand-in\n')
+  for (const f of ['visszaallitasi-proba-flotta.py', 'visszaallitasi-proba-ai.py', 'visszaallitasi-proba-eredmeny.py']) writeFileSync(join(root, 'scripts', f), 'import sys\nprint("   OK")\n')
+})
+afterAll(() => rmSync(dir, { recursive: true, force: true }))
+
+const run = (what: string, extra: Record<string, string> = {}) =>
+  new Promise<{ code: number; last: string; out: string }>((resolve) =>
+    execFile('bash', [SCRIPT, what], { env: { PATH: `${bin}:/usr/bin:/bin`, HOME: dir, PROBA_ROOT: root, ...extra }, timeout: 60_000 }, (err, stdout) => {
+      const lines = stdout.trim().split('\n')
+      resolve({ code: err ? Number((err as { code?: number }).code ?? 1) : 0, last: lines[lines.length - 1] ?? '', out: stdout })
+    }),
+  )
+
+describe('visszaallitasi-proba.sh: the restore time on the last line', () => {
+  it('fleet and ai: the known start, then each kind with its restore time, its download time and its size', async () => {
+    const r = await run('fleet')
+    expect(r.code).toBe(0)
+    expect(r.last).toMatch(/^KESZ\. minden lefedett mentes visszatoltheto \(fleet\) \| visszatoltes: fleet \d+\.\ds \(letoltes \d+\.\ds, \d+ bajt\)$/)
+    const a = await run('ai')
+    expect(a.code).toBe(0)
+    expect(a.last).toMatch(/^KESZ\. minden lefedett mentes visszatoltheto \(ai\) \| visszatoltes: ai (\d+\.\d)s \(letoltes \d+\.\ds, 16 bajt\)$/)
+    // the stand-in restore sleeps 0.2 s: the time is measured, not a constant
+    expect(Number(/ai (\d+\.\d)s/.exec(a.last)?.[1])).toBeGreaterThanOrEqual(0.2)
+    expect(a.out).toMatch(/ido: letoltes \d+\.\ds, visszatoltes \d+\.\ds, 16 bajt/)
+  })
+
+  it('the host kinds carry no number: the line says their result has no time', async () => {
+    const r = await run('host')
+    expect(r.code).toBe(0)
+    expect(r.last).toBe('KESZ. minden lefedett mentes visszatoltheto (host) | visszatoltes: os,commerce,docstore: ido nincs a hosti eredmenyben')
+  })
+
+  it('a failed restore keeps the FAIL start and says "nem merheto", no time', async () => {
+    const r = await run('ai', { PROBA_TEST_AI_FAIL: '1' })
+    expect(r.code).toBe(1)
+    expect(r.last).toMatch(/^FAIL\. 1 hiba \| visszatoltes: ai nem merheto \(a visszatoltes hibaval tert vissza\)$/)
+  })
+})
