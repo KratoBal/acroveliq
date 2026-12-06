@@ -12,6 +12,7 @@ import { storedTrust } from '../web/stored-trust.js'
 import { presentRowText } from '../row-provenance.js'
 import type { StoredTextTrustContext } from '../stored-text-trust.js'
 import type { RouteContext } from '../web/routes/types.js'
+import { APP_TZ } from '../config.js'
 
 vi.mock('../config.js', async () => {
   const actual = await vi.importActual<typeof import('../config.js')>('../config.js')
@@ -76,7 +77,9 @@ async function call(handler: (c: RouteContext) => Promise<boolean>, method: stri
   return { headers, body: out ? JSON.parse(out) : null }
 }
 
-const today = () => new Date().toLocaleDateString('en-CA', { timeZone: process.env.APP_TZ || 'Europe/Budapest' })
+// The day the log is STORED under: appendDailyLog uses config's APP_TZ, which falls back to the system zone (UTC in CI).
+// A Budapest fallback here made these tests red from 23:00 to 24:00 UTC, when the two zones are on different days.
+const today = () => new Date().toLocaleDateString('en-CA', { timeZone: APP_TZ })
 
 describe('the daily log routes record the writer and frame on read', () => {
   beforeAll(() => { initDatabase(':memory:'); storedTrust.make = () => trust() })
