@@ -593,6 +593,11 @@ export function initDatabase(dbPathOverride?: string): void {
   // envelope reads it; the task timeline does.
   try { db.exec('ALTER TABLE agent_messages ADD COLUMN task_id TEXT') } catch { /* exists */ }
   db.exec('CREATE INDEX IF NOT EXISTS idx_agent_messages_task ON agent_messages(task_id) WHERE task_id IS NOT NULL')
+  // B45 (barracuda, #459): who wrote the result. PUT /api/messages/:id is open to any token, so the
+  // result is NOT the receiver's text by definition; the read path frames it by this author. NULL =
+  // the server wrote it (or a row from before this column): read back framed, as of unknown author.
+  try { db.exec('ALTER TABLE agent_messages ADD COLUMN result_by TEXT') } catch { /* exists */ }
+  try { db.exec('ALTER TABLE agent_messages ADD COLUMN result_verified INTEGER') } catch { /* exists */ }
 
   // INVARIANT: a row that says 'delivered' must carry a delivered_at.
   //
@@ -1613,7 +1618,7 @@ export interface RecallResult {
   // Board hits. Present only on the SEARCH path (recallSearch); the date-range
   // path leaves them empty, because a card has no single "this happened on" day
   // the way a log entry does -- it is created once and then keeps moving.
-  cards?: { id: string; title: string; status: string; assignee: string | null; updated_at: number }[]
+  cards?: { id: string; title: string; status: string; assignee: string | null; updated_at: number; text_written_by?: string | null; text_written_verified?: number }[]
   comments?: { id: number; card_id: string; card_title: string; author: string; content: string; created_at: number; written_by?: string | null; written_verified?: number }[]
   dateRange: { from: string; to: string }
 }
@@ -1704,7 +1709,7 @@ export function recallSearch(query: string, agentId?: string, limit = 50): Recal
   // sentence never reaches here as a single pattern.
   const cardPat = `%${escaped}%`
   const cards = db.prepare(
-    `SELECT id, title, status, assignee, updated_at FROM kanban_cards
+    `SELECT id, title, status, assignee, updated_at, text_written_by, text_written_verified FROM kanban_cards
      WHERE archived_at IS NULL AND (title LIKE ? ESCAPE '\\' OR IFNULL(description,'') LIKE ? ESCAPE '\\')
      ORDER BY updated_at DESC LIMIT ?`
   ).all(cardPat, cardPat, limit) as RecallResult['cards']
@@ -2036,6 +2041,9 @@ export interface ArchivedKanbanCard {
   assignee: string | null
   archived_at: number
   updated_at: number
+  /** B45: who wrote the title last (null: unrecorded). */
+  text_written_by?: string | null
+  text_written_verified?: number
 }
 
 export function listArchivedKanbanCards(opts: {
@@ -2048,7 +2056,8 @@ export function listArchivedKanbanCards(opts: {
 }): ArchivedKanbanCard[] {
   const { q, project, label, from, to, limit } = opts
   let sql = `
-    SELECT DISTINCT kc.id, kc.title, kc.status, kc.project, kc.priority, kc.assignee, kc.archived_at, kc.updated_at
+    SELECT DISTINCT kc.id, kc.title, kc.status, kc.project, kc.priority, kc.assignee, kc.archived_at, kc.updated_at,
+      kc.text_written_by, kc.text_written_verified
     FROM kanban_cards kc
   `
   const params: unknown[] = []
@@ -2378,6 +2387,10 @@ export interface AgentMessage {
   // sub-agent's own task/branch name) -- NOT an authentication mechanism,
   // see the table-creation comment. Null for every caller that doesn't pass one.
   origin_note: string | null
+  // B45: the result's author as the credential named it (claimActor), and whether the credential,
+  // not the request body, said so (1/0). Null when the server wrote the result.
+  result_by?: string | null
+  result_verified?: number | null
   // Card def5a189: distributed trace context (message-router middleware).
   trace_id: string | null
   span_id: string | null
@@ -2475,7 +2488,7 @@ export function closeMessagesWithoutDelivery(ids: number[], reason: string): num
   const now = Math.floor(Date.now() / 1000)
   const note = `closed-without-delivery: ${reason}`
   const stmt = db.prepare(
-    `UPDATE agent_messages SET status = 'delivered', delivered_at = ?, result = ?
+    `UPDATE agent_messages SET status = 'delivered', delivered_at = ?, result = ?, result_by = NULL, result_verified = NULL
       WHERE id = ? AND status = 'pending'`,
   )
   const run = db.transaction((rows: number[]) => {
@@ -2490,7 +2503,7 @@ export function closeMessagesWithoutDelivery(ids: number[], reason: string): num
 // records the peer-assigned id on delivered rows ("fed:<peer>:<remote id>")
 // so a cross-system message can be traced without a schema migration.
 export function setMessageResult(id: number, result: string): boolean {
-  return db.prepare('UPDATE agent_messages SET result = ? WHERE id = ?').run(cleanMessageText(result), id).changes > 0
+  return db.prepare('UPDATE agent_messages SET result = ?, result_by = NULL, result_verified = NULL WHERE id = ?').run(cleanMessageText(result), id).changes > 0
 }
 
 // Bulk-fail PENDING federated (slash-qualified to_agent) messages -- the
@@ -2507,12 +2520,12 @@ export function failPendingFederatedMessages(peerId: string | undefined, reason:
   const now = Math.floor(Date.now() / 1000)
   const rows = peerId === undefined
     ? db.prepare(
-        `UPDATE agent_messages SET status = 'failed', result = ?, completed_at = ?
+        `UPDATE agent_messages SET status = 'failed', result = ?, completed_at = ?, result_by = NULL, result_verified = NULL
            WHERE status = 'pending' AND instr(to_agent, '/') > 0
          RETURNING id`,
       ).all(reason, now) as Array<{ id: number }>
     : db.prepare(
-        `UPDATE agent_messages SET status = 'failed', result = ?, completed_at = ?
+        `UPDATE agent_messages SET status = 'failed', result = ?, completed_at = ?, result_by = NULL, result_verified = NULL
            WHERE status = 'pending' AND instr(to_agent, '/') > 0
              AND lower(substr(to_agent, 1, instr(to_agent, '/') - 1)) = lower(?)
          RETURNING id`,
@@ -2544,21 +2557,28 @@ export function claimPendingForAgent(toAgent: string, limit: number): AgentMessa
   return rows.sort((a, b) => (a.created_at - b.created_at) || (a.id - b.id))
 }
 
-// The result an agent writes back (PUT /api/messages/:id) reaches the sender in its name: stored
-// cleaned like a message (barracuda, #177 review).
-export function markMessageDone(id: number, result?: string): boolean {
+/** Who wrote a result (claimActor's answer); absent when the server writes it. */
+export interface ResultAuthor { value: string | null; verified: boolean }
+
+function authorCols(by?: ResultAuthor): [string | null, number | null] {
+  return by ? [by.value, by.verified ? 1 : 0] : [null, null]
+}
+
+// The result an agent writes back (PUT /api/messages/:id) reaches the sender: stored cleaned like a
+// message (barracuda, #177 review), with its author (B45, #459).
+export function markMessageDone(id: number, result?: string, by?: ResultAuthor): boolean {
   const now = Math.floor(Date.now() / 1000)
   if (result != null) result = cleanMessageText(result)
   // COALESCE: some done-transitions skip the delivered step entirely (e.g. a
   // still-pending row marked done directly via PUT), so backfill delivered_at
   // only when it was never set -- don't clobber a real earlier delivery time.
-  return db.prepare("UPDATE agent_messages SET status = 'done', result = ?, completed_at = ?, delivered_at = COALESCE(delivered_at, ?) WHERE id = ?").run(result ?? null, now, now, id).changes > 0
+  return db.prepare("UPDATE agent_messages SET status = 'done', result = ?, result_by = ?, result_verified = ?, completed_at = ?, delivered_at = COALESCE(delivered_at, ?) WHERE id = ?").run(result ?? null, ...authorCols(by), now, now, id).changes > 0
 }
 
-export function markMessageFailed(id: number, error?: string): boolean {
+export function markMessageFailed(id: number, error?: string, by?: ResultAuthor): boolean {
   const now = Math.floor(Date.now() / 1000)
   if (error != null) error = cleanMessageText(error)
-  return db.prepare("UPDATE agent_messages SET status = 'failed', result = ?, completed_at = ? WHERE id = ?").run(error ?? null, now, id).changes > 0
+  return db.prepare("UPDATE agent_messages SET status = 'failed', result = ?, result_by = ?, result_verified = ?, completed_at = ? WHERE id = ?").run(error ?? null, ...authorCols(by), now, id).changes > 0
 }
 
 // Status-guarded fail for the federation bridge's terminal branches: it must
@@ -2570,7 +2590,7 @@ export function markMessageFailed(id: number, error?: string): boolean {
 // fails an already-delivered row).
 export function markPendingFederatedFailed(id: number, error: string): boolean {
   const now = Math.floor(Date.now() / 1000)
-  return db.prepare("UPDATE agent_messages SET status = 'failed', result = ?, completed_at = ? WHERE id = ? AND status = 'pending'").run(error, now, id).changes > 0
+  return db.prepare("UPDATE agent_messages SET status = 'failed', result = ?, result_by = NULL, result_verified = NULL, completed_at = ? WHERE id = ? AND status = 'pending'").run(error, now, id).changes > 0
 }
 
 export function listAgentMessages(limit = 50): AgentMessage[] {

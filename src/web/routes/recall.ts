@@ -3,6 +3,7 @@ import { MAIN_AGENT_ID, APP_TZ } from '../../config.js'
 import { json } from '../http-helpers.js'
 import { presentMemory } from '../../memory-provenance.js'
 import { presentComment } from '../../comment-provenance.js'
+import { presentCardRow } from '../../card-provenance.js'
 import { storedTrust } from '../stored-trust.js'
 import type { RouteContext } from './types.js'
 
@@ -239,7 +240,9 @@ function formatRecallResult(
   const memories = result.memories.map((m) => presentMemory(m, trust, present.frame))
   // the kanban comments of a search hit are framed by their recorded writer too (comment-provenance.ts)
   const comments = result.comments?.map((c) => presentComment(c, 'kanban-comment', trust, present.frame))
-  const framedCount = memories.filter((m) => m.provenance.framed).length + (comments?.filter((c) => c.provenance.framed).length ?? 0)
+  // the board cards of a search hit: the title framed by the card's recorded writer (card-provenance.ts)
+  const cards = result.cards?.map((c) => presentCardRow(c, trust, present.frame))
+  const framedCount = memories.filter((m) => m.provenance.framed).length + (comments?.filter((c) => c.provenance.framed).length ?? 0) + (cards?.filter((c) => 'provenance' in c).length ?? 0)
   if (framedCount > 0) present.res.setHeader?.('X-Stored-Text-Framed', String(framedCount))
   return {
     dateRange: result.dateRange,
@@ -254,7 +257,7 @@ function formatRecallResult(
     })),
     // The board arrives only on the search path; the date-range path leaves both
     // undefined, and an empty array there would claim "we looked and found none".
-    cards: result.cards?.map(c => ({
+    cards: cards?.map(c => ({
       ...c,
       updated_label: new Date(c.updated_at * 1000).toLocaleString('hu-HU', { timeZone: TZ }),
     })),

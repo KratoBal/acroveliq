@@ -29,7 +29,7 @@ import { logger } from '../../logger.js'
 import { readBody, json, jsonMaybeGzip } from '../http-helpers.js'
 import { getEffectiveSettingValue } from '../../settings-store.js'
 import type { RouteContext } from './types.js'
-import { cardFramingReason } from '../../card-provenance.js'
+import { cardFramingReason, presentCardRow, frameCardText, countFramed } from '../../card-provenance.js'
 import { writerOf } from '../stored-writer.js'
 import { storedTrust } from '../stored-trust.js'
 import { presentComment } from '../../comment-provenance.js'
@@ -135,6 +135,7 @@ export const HEARTBEAT_SUMMARY_WAITING_CAP = 8
 type HeartbeatSummaryCard = {
   id: string; title: string; status: string; priority: string;
   assignee?: string | null; updated_at?: number | null;
+  text_written_by?: string | null; text_written_verified?: number | null;
 }
 
 export function buildHeartbeatSummaryResponse(
@@ -142,11 +143,13 @@ export function buildHeartbeatSummaryResponse(
   newHotMemories1h: number,
   plannedCount: number,
   dbSizeMb: number | null,
+  /** B45: frames the (already cut) title of a card whose writer is not trusted; the cut comes first, so a frame is never cut open */
+  frameTitle: (card: HeartbeatSummaryCard, shortTitle: string) => string = (_card, shortTitle) => shortTitle,
 ) {
   const trunc = (t: string) =>
     t.length > HEARTBEAT_SUMMARY_TITLE_MAX ? t.slice(0, HEARTBEAT_SUMMARY_TITLE_MAX) + '…' : t
   const slim = (c: HeartbeatSummaryCard) => ({
-    id: c.id, title: trunc(c.title), status: c.status, priority: c.priority, assignee: c.assignee ?? null,
+    id: c.id, title: frameTitle(c, trunc(c.title)), status: c.status, priority: c.priority, assignee: c.assignee ?? null,
   })
   const waitingRecent = [...summary.waiting]
     .sort((a, b) => (b.updated_at ?? 0) - (a.updated_at ?? 0))
@@ -190,11 +193,17 @@ export async function tryHandleKanban(ctx: RouteContext): Promise<boolean> {
     const nowSec = Math.floor(Date.now() / 1000)
     const staleH = Number(getEffectiveSettingValue('KANBAN_MEASURE_STALE_H'))
     // `measure_state` is the card's measurement freshness (T6.5), computed once here so the board only renders it
+    // B45: a token reader gets a card's title and description framed when the card's recorded writer is not trusted
+    // (card-provenance.ts); the owner's dashboard session gets every card as it is
+    const trust = storedTrust.make()
+    const frame = ctx.auth?.kind === 'token'
     const cards = listKanbanCards().map((card) => ({
-      ...card,
+      ...presentCardRow(card, trust, frame),
       labels: labelsByCard.get(card.id) ?? [],
       measure_state: kanbanMeasureState(card, nowSec, staleH),
     }))
+    const framedCards = countFramed(cards)
+    if (framedCards > 0) res.setHeader('X-Stored-Text-Framed', String(framedCards))
     jsonMaybeGzip(req, res, cards)
     return true
   }
@@ -217,7 +226,14 @@ export async function tryHandleKanban(ctx: RouteContext): Promise<boolean> {
   // few -- while counts.* always carries the FULL totals. The list is for
   // naming items; the numbers ONLY ever come from counts.
   if (path === '/api/kanban/heartbeat-summary' && method === 'GET') {
-    json(res, buildHeartbeatSummaryResponse(getHeartbeatKanbanSummary(), countNewHotMemories(MAIN_AGENT_ID), countPlannedKanbanCards(), getDbFileSizeMb()))
+    // B45: the titles listed here are framed (after the cut) for a token reader when the card's recorded writer is not trusted
+    const trust = storedTrust.make()
+    const frameOn = ctx.auth?.kind === 'token'
+    const body = buildHeartbeatSummaryResponse(getHeartbeatKanbanSummary(), countNewHotMemories(MAIN_AGENT_ID), countPlannedKanbanCards(), getDbFileSizeMb(),
+      (card, shortTitle) => (frameOn ? frameCardText(card, shortTitle, trust) : shortTitle))
+    const framedTitles = [...body.urgent, ...body.waiting].filter((c) => c.title.startsWith('<untrusted source="kanban-card:')).length
+    if (framedTitles > 0) res.setHeader('X-Stored-Text-Framed', String(framedTitles))
+    json(res, body)
     return true
   }
 
@@ -406,7 +422,11 @@ export async function tryHandleKanban(ctx: RouteContext): Promise<boolean> {
   if (kanbanMoveMatch && method === 'POST') {
     const id = decodeURIComponent(kanbanMoveMatch[1])
     const body = await readBody(req)
-    const { status, sort_order, actor } = JSON.parse(body.toString())
+    const { status, sort_order, actor: claimedActor } = JSON.parse(body.toString())
+    // B45: the mover recorded on the card's event (and read by the self-move rule) is the credential's name when it
+    // names an agent; the body's value only for the owner's session, where the dashboard composes as the owner
+    const mover = writerOf(ctx, claimedActor, 'kanban.move.actor')
+    const actor = mover.verified && mover.by && mover.by !== 'session' ? mover.by : claimedActor
     if (moveKanbanCard(id, status, sort_order ?? 0, actor)) {
       // Wake the assigned agent once when the card enters in_progress -- unless
       // that agent is the one who moved it (self-pickup needs no wake-up).
@@ -437,7 +457,9 @@ export async function tryHandleKanban(ctx: RouteContext): Promise<boolean> {
     const limit   = Math.min(Number(sp.get('limit') ?? 0) || Number(getEffectiveSettingValue('KANBAN_ARCHIVED_MAX_ROWS')), 5000)
     const labelsByCard = getLabelsForAllCards()
     const cards = listArchivedKanbanCards({ q, project, label, from, to, limit })
-      .map(card => ({ ...card, labels: labelsByCard.get(card.id) ?? [] }))
+      .map(card => ({ ...presentCardRow(card, storedTrust.make(), ctx.auth?.kind === 'token'), labels: labelsByCard.get(card.id) ?? [] }))
+    const framedArchived = countFramed(cards)
+    if (framedArchived > 0) res.setHeader('X-Stored-Text-Framed', String(framedArchived))
     json(res, { cards, total: cards.length, limit })
     return true
   }
@@ -559,7 +581,10 @@ export async function tryHandleKanban(ctx: RouteContext): Promise<boolean> {
   const childrenMatch = path.match(/^\/api\/kanban\/([^/]+)\/children$/)
   if (childrenMatch && method === 'GET') {
     const parentId = decodeURIComponent(childrenMatch[1])
-    json(res, getChildCards(parentId))
+    const children = getChildCards(parentId).map((c) => presentCardRow(c, storedTrust.make(), ctx.auth?.kind === 'token'))
+    const framedChildren = countFramed(children)
+    if (framedChildren > 0) res.setHeader('X-Stored-Text-Framed', String(framedChildren))
+    json(res, children)
     return true
   }
 
