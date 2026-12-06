@@ -60,3 +60,28 @@ export function frameStoredText(kind: string, author: string, text: string): str
 }
 
 export { UNTRUSTED_PREAMBLE }
+
+// ---- a stored ROW with a recorded writer (memories, comments) --------------------------------------------------
+//
+// Several tables keep the WRITER next to the text (`written_by`, `written_verified`, recorded by the server from the
+// credential) and, older or beside it, a NAME the body gave (a memory's `agent_id`, a comment's `author`). The
+// decision is the same for all of them, so it lives once, here.
+
+/** The owner's own dashboard session as a recorded writer. */
+export const SESSION_WRITER = 'session'
+
+export interface RecordedWriter {
+  written_by?: string | null
+  written_verified?: number | null
+}
+
+/** The author name and where it came from: the recorded writer, or (a row from before it) the name the row carries. */
+export function writerAuthor(row: RecordedWriter, fallback: string): { author: string; basis: 'written_by' | 'fallback' } {
+  return row.written_by ? { author: row.written_by, basis: 'written_by' } : { author: fallback, basis: 'fallback' }
+}
+
+/** Why this row's text is framed, or null: a verified `session` writer is the owner; anything else asks framingReason. */
+export function writerFramingReason(row: RecordedWriter, fallback: string, ctx: StoredTextTrustContext): FramingReason | null {
+  if (row.written_by === SESSION_WRITER && row.written_verified === 1) return null
+  return framingReason(writerAuthor(row, fallback).author, ctx)
+}
