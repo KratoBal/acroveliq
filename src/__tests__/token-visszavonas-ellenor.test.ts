@@ -6,7 +6,8 @@
 // The five kinds of acrobot 67280: a kind asking the wrong path or scheme (discord is "Bot"); a telegram token in curl's argv,
 // or its 404 (not even token-shaped) read as a revocation; google-refresh reading a refused CLIENT as a revoked refresh token,
 // printing the access token of a 200, or putting the client secret or the refresh token in argv; google-client not telling a
-// refused secret from an accepted one.
+// refused secret from an accepted one; a google --var 401 run without --kontroll, or with a control that is not alive (a
+// mistyped client id), proving a revocation (exit 0) instead of stopping with exit 2.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { execFile } from 'node:child_process'
 import { createServer, type Server } from 'node:http'
@@ -45,7 +46,8 @@ beforeAll(async () => {
       }
       if (url === '/token') {
         const f = new URLSearchParams(body)
-        if (f.get('client_secret') !== CLIENT_SECRET) return void res.writeHead(401).end('{"error":"invalid_client"}')
+        // Google answers an unknown client id and a wrong secret alike: 401 invalid_client (barracuda, review of #447)
+        if (f.get('client_id') !== 'cid.apps' || f.get('client_secret') !== CLIENT_SECRET) return void res.writeHead(401).end('{"error":"invalid_client"}')
         if (f.get('refresh_token') === ALIVE) return void res.writeHead(200).end(`{"access_token":"${ACCESS_TOKEN}","expires_in":3599}`)
         return void res.writeHead(400).end('{"error":"invalid_grant","error_description":"Token has been expired or revoked."}')
       }
@@ -165,10 +167,11 @@ describe('token-visszavonas-ellenor.sh (B60)', () => {
     expect(alive.code).toBe(0)
     expect(alive.out).toMatch(/HTTP 200 -> ELO/)
     expect(alive.out).not.toContain(ACCESS_TOKEN)
-    const revoked = await run(['google-refresh', tokenFile(REVOKED), '--host', base, '--client-id', 'cid.apps', '--client-secret-file', secret, '--var', '401'])
+    const revoked = await run(['google-refresh', tokenFile(REVOKED), '--host', base, '--client-id', 'cid.apps', '--client-secret-file', secret, '--kontroll', tokenFile(ALIVE), '--var', '401'])
     expect(revoked.code).toBe(0)
+    expect(revoked.out).toMatch(/kontroll .*HTTP 200 -> ELO/)
     expect(revoked.out).toMatch(/HTTP 400 -> ELUTASITVA .*invalid_grant/)
-    const wrongClient = await run(['google-refresh', tokenFile(REVOKED), '--host', base, '--client-id', 'cid.apps', '--client-secret-file', tokenFile('rossz-titok'), '--var', '401'])
+    const wrongClient = await run(['google-refresh', tokenFile(REVOKED), '--host', base, '--client-id', 'cid.apps', '--client-secret-file', tokenFile('rossz-titok')])
     expect(wrongClient.code).toBe(2)
     expect(wrongClient.out).toMatch(/HTTP 401 -> NEM MERHETO \(a KLIENS elutasitva/)
     expect(Object.fromEntries(new URLSearchParams(seen.find((x) => x.path === '/token')?.body))).toEqual({
@@ -180,14 +183,34 @@ describe('token-visszavonas-ellenor.sh (B60)', () => {
     expect((await run(['google-refresh', tokenFile(ALIVE), '--host', base, '--client-secret-file', secret])).code).toBe(2)
   })
 
-  it('google-client: the client secret from the file; 401 invalid_client refused, 400 invalid_grant alive', async () => {
-    const revoked = await run(['google-client', tokenFile('regi-titok'), '--host', base, '--client-id', 'cid.apps', '--var', '401'])
+  it('google-client: the client secret from the file; 401 invalid_client refused (after an alive control), 400 invalid_grant alive', async () => {
+    const revoked = await run(['google-client', tokenFile('regi-titok'), '--host', base, '--client-id', 'cid.apps', '--kontroll', tokenFile(CLIENT_SECRET), '--var', '401'])
     expect(revoked.code).toBe(0)
+    expect(revoked.out).toMatch(/kontroll .*HTTP 400 -> ELO/)
     expect(revoked.out).toMatch(/HTTP 401 -> ELUTASITVA \(a kliens-titok/)
     const alive = await run(['google-client', tokenFile(CLIENT_SECRET), '--host', base, '--client-id', 'cid.apps', '--var', '200'])
     expect(alive.code).toBe(0)
     expect(alive.out).toMatch(/HTTP 400 -> ELO/)
     expect(`${revoked.out}${alive.out}`).not.toContain(CLIENT_SECRET)
+  })
+
+  it('the google kinds prove a revocation only after an alive control with the same client (barracuda, review of #447)', async () => {
+    const secret = tokenFile(CLIENT_SECRET)
+    // without a control, --var 401 is refused outright
+    expect((await run(['google-client', tokenFile('regi-titok'), '--host', base, '--client-id', 'cid.apps', '--var', '401'])).code).toBe(2)
+    expect((await run(['google-refresh', tokenFile(REVOKED), '--host', base, '--client-id', 'cid.apps', '--client-secret-file', secret, '--var', '401'])).code).toBe(2)
+    // a mistyped client id: the old secret would read as refused, but the control fails first, the old value is never asked
+    seen.length = 0
+    const typo = await run(['google-client', tokenFile('regi-titok'), '--host', base, '--client-id', 'cid.elgepelt', '--kontroll', secret, '--var', '401'])
+    expect(typo.code).toBe(2)
+    expect(typo.out).toMatch(/NEM MERHETO \(a kontroll nem ELO/)
+    expect(seen.filter((x) => x.path === '/token')).toHaveLength(1)
+    // the same for a refresh token: a control that is not alive stops it
+    const deadControl = await run(['google-refresh', tokenFile(REVOKED), '--host', base, '--client-id', 'cid.apps', '--client-secret-file', secret, '--kontroll', tokenFile('szinten-halott'), '--var', '401'])
+    expect(deadControl.code).toBe(2)
+    expect(deadControl.out).toMatch(/NEM MERHETO \(a kontroll nem ELO/)
+    // --kontroll means nothing for another kind
+    expect((await run(['github', tokenFile(REVOKED), '--host', base, '--kontroll', secret, '--var', '401'])).code).toBe(2)
   })
 
   it('a missing or empty token file, an unknown kind or a bad --var stop with exit 2', async () => {

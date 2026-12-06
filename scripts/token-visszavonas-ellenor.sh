@@ -30,6 +30,12 @@
 #   google-client   the same call, but the token file holds the OAuth CLIENT SECRET (after "Reset secret"): a
 #               made-up refresh token goes with it, so 401 invalid_client = the secret is refused, and 400
 #               invalid_grant = the client (and so the secret) is accepted: alive.
+#   THE GOOGLE KINDS NEED A CONTROL TO PROVE A REVOCATION (barracuda, review of #447): Google answers an UNKNOWN client id
+#   with the same 401 invalid_client as a refused secret, and a refresh token asked with the wrong (existing) client may be
+#   refused although alive. So with --var 401 both google kinds require --kontroll <file>: the NEW value (google-client:
+#   the new secret; google-refresh: the new refresh token), asked first with the same client. Only when the control is ELO
+#   is the old value asked; a control that is not ELO makes the result NEM MERHETO (exit 2): a mistyped or wrong client
+#   fails on the control, never on the evidence.
 #
 # READ ONLY. The token is read from the file and goes only into a header (through a process substitution) or curl's
 # config/body input from stdin, never on the command line; it is never printed.
@@ -37,6 +43,7 @@
 # Usage:
 #   bash scripts/token-visszavonas-ellenor.sh <kind> <token file> [--var 200|401] [--host <url>]
 #                                             [--client-id <id>] [--client-secret-file <file>]   (google-refresh)
+#                                             [--kontroll <file of the NEW value>]   (google kinds, required with --var 401)
 # Exit:
 #   without --var: 0 when the verdict is ELO or ELUTASITVA, 2 when not measurable;
 #   with --var:    0 when the verdict is the expected one (200 = ELO, 401 = ELUTASITVA), 1 when it is the other,
@@ -46,18 +53,19 @@ set -uo pipefail
 
 KIND="${1:-}"; FILE="${2:-}"
 shift 2 2>/dev/null || true
-EXPECT=""; HOST=""; CLIENT_ID=""; CLIENT_SECRET_FILE=""
+EXPECT=""; HOST=""; CLIENT_ID=""; CLIENT_SECRET_FILE=""; KONTROLL=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --var) EXPECT="${2:-}"; shift 2 ;;
     --host) HOST="${2:-}"; shift 2 ;;
     --client-id) CLIENT_ID="${2:-}"; shift 2 ;;
     --client-secret-file) CLIENT_SECRET_FILE="${2:-}"; shift 2 ;;
+    --kontroll) KONTROLL="${2:-}"; shift 2 ;;
     *) echo "HIBA: ismeretlen kapcsolo: $1" >&2; exit 2 ;;
   esac
 done
 
-USAGE="HASZNALAT: token-visszavonas-ellenor.sh <coolify|dashboard|github|stripe|discord|telegram|google-refresh|google-client> <tokenfajl> [--var 200|401] [--host <url>] [--client-id <id> --client-secret-file <fajl>]"
+USAGE="HASZNALAT: token-visszavonas-ellenor.sh <coolify|dashboard|github|stripe|discord|telegram|google-refresh|google-client> <tokenfajl> [--var 200|401] [--host <url>] [--client-id <id> --client-secret-file <fajl>] [--kontroll <az UJ ertek fajlja>]"
 SCHEME="Bearer"
 case "$KIND" in
   coolify) HOST="${HOST:-http://100.88.199.87:8000}"; PATH_="/api/v1/applications" ;;
@@ -74,6 +82,53 @@ case "$EXPECT" in ""|200|401) ;; *) echo "HIBA: a --var csak 200 vagy 401 lehet"
 TOKEN="$(tr -d '\r\n' < "$FILE")"
 [ -n "$TOKEN" ] || { echo "HIBA: a tokenfajl ures: $FILE" >&2; exit 2; }
 URL="${HOST%/}${PATH_}"
+case "$KIND" in
+  google-refresh|google-client)
+    if [ "$EXPECT" = 401 ] && [ -z "$KONTROLL" ]; then
+      echo "HIBA: a $KIND fajtanal a visszavonas bizonyitasahoz (--var 401) --kontroll kell: az UJ ertek fajlja, ugyanazzal a klienssel. Nelkule egy elgepelt kliens-azonosito is ELUTASITVA-t adna." >&2
+      exit 2
+    fi
+    if [ -n "$KONTROLL" ] && [ ! -r "$KONTROLL" ]; then echo "HIBA: a kontroll fajlja nem olvashato: $KONTROLL" >&2; exit 2; fi
+    ;;
+  *) [ -z "$KONTROLL" ] || { echo "HIBA: a --kontroll csak a google-refresh es a google-client fajtanal ertelmezett" >&2; exit 2; } ;;
+esac
+
+# google_call <refresh token> <client secret>: one POST to the token endpoint; sets CODE and BODY (the error name only:
+# a 200 body is an access token and goes nowhere). The whole form body from stdin, url-encoded in python: no secret on
+# the command line.
+google_call() {
+  local resp
+  resp="$(TOK="$1" CID="$CLIENT_ID" SEC="$2" python3 -I -c 'import os, urllib.parse
+print(urllib.parse.urlencode({"grant_type": "refresh_token", "client_id": os.environ["CID"], "client_secret": os.environ["SEC"], "refresh_token": os.environ["TOK"]}), end="")' \
+    | curl -s -m 15 -w '\n%{http_code}' -H 'Content-Type: application/x-www-form-urlencoded' --data-binary @- "$URL" 2>/dev/null)"
+  CODE="${resp##*$'\n'}"
+  BODY="$(printf '%s' "${resp%$'\n'*}" | python3 -I -c 'import json, sys
+try:
+    e = json.load(sys.stdin).get("error", "")
+except Exception:
+    e = ""
+print(e if isinstance(e, str) and e.replace("_", "").isalnum() else "")' 2>/dev/null)"
+  CODE="${CODE:-000}"
+}
+
+# classify: VERDICT_CLASS (ELO, ELUTASITVA or empty = not measurable) and VERDICT from KIND, CODE, BODY
+classify() {
+  VERDICT_CLASS=""
+  case "$KIND:$CODE:$BODY" in
+    google-refresh:200:*) VERDICT_CLASS=ELO; VERDICT="ELO (a refresh token mukodik)" ;;
+    google-refresh:400:invalid_grant) VERDICT_CLASS=ELUTASITVA; VERDICT="ELUTASITVA (a refresh token visszavont vagy ervenytelen: invalid_grant)" ;;
+    google-refresh:401:*) VERDICT="NEM MERHETO (a KLIENS elutasitva: ${BODY:-invalid_client}; a refresh tokenig nem jutott el, a kliens-titkot nezd meg)" ;;
+    google-refresh:*) VERDICT="NEM MERHETO (HTTP $CODE${BODY:+, $BODY})" ;;
+    google-client:400:invalid_grant) VERDICT_CLASS=ELO; VERDICT="ELO (a kliens es a titka elfogadva; a kitalalt refresh tokent utasitotta el)" ;;
+    google-client:401:*) VERDICT_CLASS=ELUTASITVA; VERDICT="ELUTASITVA (a kliens-titok visszavont vagy ervenytelen: ${BODY:-invalid_client})" ;;
+    google-client:*) VERDICT="NEM MERHETO (HTTP $CODE${BODY:+, $BODY})" ;;
+    *:200:*) VERDICT_CLASS=ELO; VERDICT="ELO (a token mukodik)" ;;
+    *:401:*) VERDICT_CLASS=ELUTASITVA; VERDICT="ELUTASITVA (visszavont vagy ervenytelen)" ;;
+    *:403:*) VERDICT_CLASS=ELO; VERDICT="ELO (ervenyes, csak ehhez az uthoz nincs joga: NEM visszavonas)" ;;
+    telegram:404:*) VERDICT="NEM MERHETO (404: a token alakja sem tokene, nem visszavonas)" ;;
+    *) VERDICT="NEM MERHETO (nincs valasz, vagy nem 200/401/403)" ;;
+  esac
+}
 
 BODY=""
 case "$KIND" in
@@ -90,19 +145,20 @@ case "$KIND" in
       [ -r "$CLIENT_SECRET_FILE" ] || { echo "HIBA: a kliens-titok fajlja nem olvashato: ${CLIENT_SECRET_FILE:-(nincs megadva)}" >&2; exit 2; }
       SECRET="$(tr -d '\r\n' < "$CLIENT_SECRET_FILE")"
     fi
-    # the whole form body from stdin, url-encoded in python: no secret on the command line
-    RESP="$(TOK="$TOKEN" CID="$CLIENT_ID" SEC="$SECRET" python3 -I -c 'import os, urllib.parse
-print(urllib.parse.urlencode({"grant_type": "refresh_token", "client_id": os.environ["CID"], "client_secret": os.environ["SEC"], "refresh_token": os.environ["TOK"]}), end="")' \
-      | curl -s -m 15 -w '\n%{http_code}' -H 'Content-Type: application/x-www-form-urlencoded' --data-binary @- "$URL" 2>/dev/null)"
-    CODE="${RESP##*$'\n'}"
-    # only the error name is kept: a 200 body is an access token and goes nowhere
-    BODY="$(printf '%s' "${RESP%$'\n'*}" | python3 -I -c 'import json, sys
-try:
-    e = json.load(sys.stdin).get("error", "")
-except Exception:
-    e = ""
-print(e if isinstance(e, str) and e.replace("_", "").isalnum() else "")' 2>/dev/null)"
-    unset SECRET RESP
+    if [ -n "$KONTROLL" ]; then
+      # the control first: the NEW value with the same client must be alive, or nothing is proven
+      CTRL="$(tr -d '\r\n' < "$KONTROLL")"
+      if [ "$KIND" = google-client ]; then google_call "$TOKEN" "$CTRL"; else google_call "$CTRL" "$SECRET"; fi
+      unset CTRL
+      classify
+      echo "$KIND kontroll (az uj ertek, ugyanazzal a klienssel): HTTP $CODE -> $VERDICT"
+      if [ "$VERDICT_CLASS" != ELO ]; then
+        echo "$KIND ${HOST%/}${PATH_}: NEM MERHETO (a kontroll nem ELO: a kliens-azonosito, a kliens-titok vagy az uj ertek rossz; a regi erteket nem kerdeztem)"
+        exit 2
+      fi
+    fi
+    google_call "$TOKEN" "$SECRET"
+    unset SECRET
     ;;
   *)
     CODE="$(curl -s -o /dev/null -m 15 -w '%{http_code}' \
@@ -112,21 +168,7 @@ esac
 CODE="${CODE:-000}"
 unset TOKEN
 
-VERDICT_CLASS=""
-case "$KIND:$CODE:$BODY" in
-  google-refresh:200:*) VERDICT_CLASS=ELO; VERDICT="ELO (a refresh token mukodik)" ;;
-  google-refresh:400:invalid_grant) VERDICT_CLASS=ELUTASITVA; VERDICT="ELUTASITVA (a refresh token visszavont vagy ervenytelen: invalid_grant)" ;;
-  google-refresh:401:*) VERDICT="NEM MERHETO (a KLIENS elutasitva: ${BODY:-invalid_client}; a refresh tokenig nem jutott el, a kliens-titkot nezd meg)" ;;
-  google-refresh:*) VERDICT="NEM MERHETO (HTTP $CODE${BODY:+, $BODY})" ;;
-  google-client:400:invalid_grant) VERDICT_CLASS=ELO; VERDICT="ELO (a kliens es a titka elfogadva; a kitalalt refresh tokent utasitotta el)" ;;
-  google-client:401:*) VERDICT_CLASS=ELUTASITVA; VERDICT="ELUTASITVA (a kliens-titok visszavont vagy ervenytelen: ${BODY:-invalid_client})" ;;
-  google-client:*) VERDICT="NEM MERHETO (HTTP $CODE${BODY:+, $BODY})" ;;
-  *:200:*) VERDICT_CLASS=ELO; VERDICT="ELO (a token mukodik)" ;;
-  *:401:*) VERDICT_CLASS=ELUTASITVA; VERDICT="ELUTASITVA (visszavont vagy ervenytelen)" ;;
-  *:403:*) VERDICT_CLASS=ELO; VERDICT="ELO (ervenyes, csak ehhez az uthoz nincs joga: NEM visszavonas)" ;;
-  telegram:404:*) VERDICT="NEM MERHETO (404: a token alakja sem tokene, nem visszavonas)" ;;
-  *) VERDICT="NEM MERHETO (nincs valasz, vagy nem 200/401/403)" ;;
-esac
+classify
 echo "$KIND ${HOST%/}${PATH_}: HTTP $CODE -> $VERDICT"
 
 [ -n "$VERDICT_CLASS" ] || exit 2
