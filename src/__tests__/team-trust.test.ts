@@ -7,6 +7,7 @@ import { isTrustedPeer, type TrustContext, type TeamConfigForTrust } from '../te
 function makeCtx(
   teams: Record<string, TeamConfigForTrust>,
   mainAgentId = 'main',
+  webReaders: string[] = [],
 ): TrustContext {
   const known = new Set<string>([mainAgentId, ...Object.keys(teams)])
   return {
@@ -14,6 +15,7 @@ function makeCtx(
     isKnownAgent: (name: string) => !!name && known.has(name),
     readAgentTeam: (name: string) =>
       teams[name] ?? { reportsTo: null, delegatesTo: [], trustFrom: [] },
+    readsWeb: (name: string) => webReaders.includes(name),
   }
 }
 
@@ -207,5 +209,35 @@ describe('isTrustedPeer — custom mainAgentId', () => {
     // "main" is not in the teams map and not the configured main id; it's
     // an unknown agent, so the known-agent guard returns false.
     expect(isTrustedPeer('main', 'sub', ctx)).toBe(false)
+  })
+})
+
+// Security Baseline B52: a web-reading SENDER is never a trusted peer, whatever its name or place in the graph.
+// WHAT TURNS THIS RED: a web reader's message to the main agent framed <trusted-peer> (the main shortcut winning); a
+// trust edge (reportsTo, delegatesTo, trustFrom) lifting a web reader; the main agent's own messages to a web reader
+// demoted; a non-reader losing the main shortcut.
+describe('isTrustedPeer — a web-reading sender (B52)', () => {
+  const edge = { reportsTo: 'lead', delegatesTo: ['lead'], trustFrom: ['lead'] }
+  const ctx = makeCtx({ reader: edge, lead: { reportsTo: null, delegatesTo: ['reader'], trustFrom: ['reader'] }, dev: { reportsTo: null, delegatesTo: [], trustFrom: [] } }, 'main', ['reader'])
+
+  it('is untrusted towards the main agent and towards a peer that trusts it by every edge', () => {
+    expect(isTrustedPeer('reader', 'main', ctx)).toBe(false)
+    expect(isTrustedPeer('reader', 'lead', ctx)).toBe(false)
+  })
+
+  it('the main agent and the graph still trust it the other way (the receiver is not judged)', () => {
+    expect(isTrustedPeer('main', 'reader', ctx)).toBe(true)
+    expect(isTrustedPeer('lead', 'reader', ctx)).toBe(true)
+  })
+
+  it('a non-reader keeps the main shortcut', () => {
+    expect(isTrustedPeer('dev', 'main', ctx)).toBe(true)
+  })
+
+  it('the main agent as sender is never asked (its instructions do not hang on a profile lookup)', () => {
+    const asked: string[] = []
+    const c = { ...makeCtx({ dev: { reportsTo: null, delegatesTo: [], trustFrom: [] } }), readsWeb: (n: string) => { asked.push(n); return true } }
+    expect(isTrustedPeer('main', 'dev', c)).toBe(true)
+    expect(asked).toEqual([])
   })
 })

@@ -18,7 +18,7 @@ import { isTrustedPeer } from '../team-trust.js'
 import { MAIN_AGENT_ID } from '../config.js'
 import { logger } from '../logger.js'
 import { isKnownAgent } from './agent-config.js'
-import { readAgentTeam } from './agent-team.js'
+import { readAgentTeam, agentReadsWeb } from './agent-team.js'
 import { COORDINATOR_AGENT_ID } from '../channel-coordinator/ingest.js'
 import { parseQualifiedId, formatQualifiedId, federationSource } from './federation/address.js'
 
@@ -57,7 +57,7 @@ export function classifyAgentMessage(
   // the delivery does not stop on it.
   let trusted = false
   try {
-    trusted = isTrustedPeer(fromAgent, toAgent, { mainAgentId: MAIN_AGENT_ID, isKnownAgent, readAgentTeam })
+    trusted = isTrustedPeer(fromAgent, toAgent, { mainAgentId: MAIN_AGENT_ID, isKnownAgent, readAgentTeam, readsWeb: agentReadsWeb })
   } catch (err) {
     logger.error({ err, fromAgent, toAgent }, 'trust lookup failed: the message is delivered as untrusted')
   }

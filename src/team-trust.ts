@@ -30,6 +30,8 @@ export interface TrustContext {
   mainAgentId: string
   isKnownAgent(name: string): boolean
   readAgentTeam(name: string): TeamConfigForTrust
+  /** Does this agent's trusted security profile let it read the web? (Security Baseline B52) */
+  readsWeb(name: string): boolean
 }
 
 /**
@@ -42,6 +44,11 @@ export interface TrustContext {
  *   3. Either name not a known agent → false.
  *      (MUST run before the MAIN shortcut, otherwise a spoofed unknown
  *      `from` targeting MAIN would pass.)
+ *   3b. The SENDER reads the web (its trusted security profile allows WebFetch, WebSearch or a curl/wget
+ *      Bash rule) → false, whoever the receiver is, the main agent included (Security Baseline B52): what
+ *      such an agent writes may carry a web page's injected text, so the label comes from its ROLE, not its
+ *      name or its place in the graph. The main agent as sender is not asked: its own profile denies the web
+ *      tools, and its instructions must not hang on a profile lookup. A lookup that throws closes (untrusted).
  *   4. Either end is the main agent → true (main is implicit peer of all).
  *   5. Any of these holds between the team configs:
  *        - fromTeam.reportsTo === to  (to is from's leader)
@@ -59,6 +66,8 @@ export function isTrustedPeer(from: string, to: string, ctx: TrustContext): bool
   // Known-agent check BEFORE main shortcut: a spoofed unknown sender
   // targeting MAIN would otherwise be trusted.
   if (!ctx.isKnownAgent(from) || !ctx.isKnownAgent(to)) return false
+
+  if (from !== ctx.mainAgentId && ctx.readsWeb(from)) return false
 
   if (from === ctx.mainAgentId || to === ctx.mainAgentId) return true
 
