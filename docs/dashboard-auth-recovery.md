@@ -64,11 +64,14 @@ install-id alapján felülírja őket.
 
 ## HTTP break-glass (token birtokában)
 
-A dashboard-token birtokosa a `POST /api/auth/password` végponton
+A FŐ ÁGENS tokenjének birtokosa a `POST /api/auth/password` végponton
 `current_password` nélkül, `username` megadásával állíthat át jelszót. Ez is
 auditált (`security.break_glass_password_reset`) és csatorna-értesítést küld.
-Csak `token` hitelesítéssel érhető el -- session, eszközkulcs vagy federation
-principal 403-at kap.
+Csak a fő ágens saját tokenjével érhető el (B61, 2026-12-06): egy másik ágens
+tokenje és a közös token 403-at kap, és a próbálkozás a hívó nevével a
+`security.break_glass_password_reset_denied` sorba kerül; session, eszközkulcs
+vagy federation principal szintén 403. Korábban bármely token elég volt, és
+naplózó (`naplo`) hozzáférési módban az útvonal-szabály ezt nem állította meg.
 
 ## Audit
 
