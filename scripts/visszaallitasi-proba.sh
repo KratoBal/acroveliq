@@ -32,9 +32,19 @@
 # USAGE   bash scripts/visszaallitasi-proba.sh [fleet|ai|os|commerce|docstore|host|all]   (default: all)
 #         host = os + commerce + docstore
 # EXIT 0 only if every covered backup restored and passed its checks.
+#
+# THE RESTORE TIME IS PART OF THE LAST LINE (Security Baseline B37, task b37-rto-meres, acrobot 67377): mentes-cron.sh
+# writes only that line to its log, so the measured time of each kind lives where the weekly result is read, not in an
+# output nobody keeps. Per kind: the download from the NAS, the restore (fleet: unpack and check; ai: the throwaway
+# pg_restore on the stage), and the file's size. This is the RESTORE into an empty database with the dump at hand, the
+# RTO's base, NOT a full recovery (new machine, image, DNS, secrets): that one is not measured here. The host-side kinds
+# (os, commerce, docstore) carry no time: the host script's result JSON has none, and it may not change in this tree
+# alone, because this probe fails any host result whose script hash is not this tree's file (the line "the installed
+# host script must be the one in this tree" below), and the host is reinstalled only by a root step.
 
 set -uo pipefail
 ROOT=/home/marveen/marveen
+ROOT="${PROBA_ROOT:-$ROOT}"   # PROBA_ROOT: the vitest fake tree; empty in production (the shell test seds the line above)
 KEY=/home/marveen/.ssh/id_ed25519_csupor_backup
 NAS=AcroBot@100.98.191.44
 STAGE=fleet@100.88.199.87
@@ -44,6 +54,11 @@ WORK="$ROOT/store/backup-work/proba"
 WHAT="${1:-all}"
 FAILS=0
 mkdir -p "$WORK"
+# ms_now: milliseconds since the epoch; secs <from_ms> <to_ms>: the difference in seconds, one decimal
+ms_now() { date +%s%3N; }
+secs() { awk -v a="$1" -v b="$2" 'BEGIN { printf "%.1f", (b - a) / 1000 }'; }
+TIMES=""   # "fleet 2.1s (letoltes 0.4s, 12345 bajt), ai ..." for the last line
+add_time() { TIMES="${TIMES:+$TIMES, }$1"; }
 
 nas_ls() { timeout 120 sftp -o BatchMode=yes -o ConnectTimeout=15 -i "$KEY" "$NAS" <<<"ls -1 $1" 2>/dev/null | /bin/grep -v '^sftp>'; }
 nas_lsl() { timeout 120 sftp -o BatchMode=yes -o ConnectTimeout=15 -i "$KEY" "$NAS" <<<"ls -ln $1" 2>/dev/null | /bin/grep -v '^sftp>'; }
@@ -68,11 +83,16 @@ if [ "$WHAT" = all ] || [ "$WHAT" = fleet ]; then
   if [ -z "$F" ]; then fail fleet "nincs fajl a NAS-on"; else
     age_ok fleet "$F"
     rm -f "$WORK/fleet.db.gz" "$WORK/fleet.db"
+    T0=$(ms_now)
     nas_get "Acropora_Backup/acrobot-fleet/$F" "$WORK/fleet.db.gz"
-    if ! gunzip -c "$WORK/fleet.db.gz" > "$WORK/fleet.db" 2>/dev/null; then fail fleet "$F nem bonthato ki"; else
+    T1=$(ms_now); SIZE=$(stat -c %s "$WORK/fleet.db.gz" 2>/dev/null || echo 0)
+    if ! gunzip -c "$WORK/fleet.db.gz" > "$WORK/fleet.db" 2>/dev/null; then fail fleet "$F nem bonthato ki"; add_time "fleet nem merheto (nem bonthato ki)"; else
       # integrity, the four tables, their counts against live, and (card 1c3b73dc) the content's freshness against what the live
       # database held at the file's time: scripts/visszaallitasi-proba-flotta.py
       python3 "$ROOT/scripts/visszaallitasi-proba-flotta.py" "$WORK/fleet.db" "$ROOT/store/claudeclaw.db" "$F" || FAILS=$((FAILS + 1))
+      T2=$(ms_now)
+      echo "   ido: letoltes $(secs "$T0" "$T1")s, kibontas es ellenorzes $(secs "$T1" "$T2")s, $SIZE bajt"
+      add_time "fleet $(secs "$T1" "$T2")s (letoltes $(secs "$T0" "$T1")s, $SIZE bajt)"
     fi
     rm -f "$WORK/fleet.db.gz" "$WORK/fleet.db"
   fi
@@ -83,7 +103,8 @@ if [ "$WHAT" = all ] || [ "$WHAT" = ai ]; then
   F=$(nas_ls Acropora_Backup/acropora-ai | /bin/grep -o 'acropora-ai-[0-9_-]*\.dump' | sort | tail -1)
   if [ -z "$F" ]; then fail ai "nincs fajl a NAS-on"; else
     age_ok ai "$F"
-    rm -f "$WORK/ai.dump"; nas_get "Acropora_Backup/acropora-ai/$F" "$WORK/ai.dump"
+    rm -f "$WORK/ai.dump"; T0=$(ms_now); nas_get "Acropora_Backup/acropora-ai/$F" "$WORK/ai.dump"
+    T1=$(ms_now); SIZE=$(stat -c %s "$WORK/ai.dump" 2>/dev/null || echo 0)
     # EXACT counts, not pg_stat n_live_tup: the statistics are estimates, and on 2026-10-07 the
     # live database reported 6 messages where count(*) gave hundreds (never analyzed). The
     # restore-probe runs this same query on the restored copy (the query is fixed in the gate).
@@ -102,6 +123,11 @@ print(int(time.mktime(time.strptime("%s %s:%s:%s" % m.groups(), "%Y-%m-%d %H:%M:
     QN="select 'newest='||coalesce((select extract(epoch from max(created_at))::bigint from messages where created_at <= to_timestamp(${FT:-0}))::text, 'none')"
     if ! GOT=$(T=900 sssh restore-probe < "$WORK/ai.dump" 2> "$WORK/ai-restore.err"); then
       fail ai "a visszatoltes hibaval tert vissza: $(head -c 300 "$WORK/ai-restore.err")"
+      add_time "ai nem merheto (a visszatoltes hibaval tert vissza)"
+    else
+      T2=$(ms_now)
+      echo "   ido: letoltes $(secs "$T0" "$T1")s, visszatoltes $(secs "$T1" "$T2")s, $SIZE bajt"
+      add_time "ai $(secs "$T1" "$T2")s (letoltes $(secs "$T0" "$T1")s, $SIZE bajt)"
     fi
     LIVE=$(printf '%s;\n' "$QC" | sssh psql-ro "$AI_LIVE" acropora_ai tuples)
     LIVE_N=$(printf '%s;\n' "$QN" | sssh psql-ro "$AI_LIVE" acropora_ai tuples 2> "$WORK/ai-newest.err")
@@ -151,6 +177,7 @@ if [ -n "$HOST_KINDS" ]; then
     # the installed host script must be the one in this tree: an outdated or edited copy fails
     WANT=$(sha256sum "$ROOT/scripts/host/acropora-restore-probe.sh" 2>/dev/null | cut -d' ' -f1)
     [ -n "$WANT" ] || WANT=missing
+    add_time "$(printf '%s' "$HOST_KINDS" | tr ' ' ','): ido nincs a hosti eredmenyben"
     for k in $HOST_KINDS; do
       echo "   -- $k"
       python3 "$ROOT/scripts/visszaallitasi-proba-eredmeny.py" "$WORK/host-result.json" "$k" "${PROBA_RESULT_MAX_AGE_H:-192}" "$WANT" || FAILS=$((FAILS + 1))
@@ -160,4 +187,5 @@ if [ -n "$HOST_KINDS" ]; then
 fi
 
 echo
-if [ "$FAILS" -eq 0 ]; then echo "KESZ. minden lefedett mentes visszatoltheto ($WHAT)"; else echo "FAIL. $FAILS hiba"; exit 1; fi
+SUFFIX="${TIMES:+ | visszatoltes: $TIMES}"
+if [ "$FAILS" -eq 0 ]; then echo "KESZ. minden lefedett mentes visszatoltheto ($WHAT)$SUFFIX"; else echo "FAIL. $FAILS hiba$SUFFIX"; exit 1; fi
