@@ -64,8 +64,9 @@ WORK="$ROOT/store/backup-work/proba"
 WHAT="${1:-all}"
 FAILS=0
 mkdir -p "$WORK"
-# ms_now: milliseconds since the epoch; secs <from_ms> <to_ms>: the difference in seconds, one decimal
-ms_now() { date +%s%3N; }
+# ms_now: milliseconds of a MONOTONIC clock (/proc/uptime, which never steps back); secs <from_ms> <to_ms>: the difference in
+# seconds, one decimal. Not `date`: the wall clock can be stepped back while a restore runs, and the CI measured "-0.3s" (#454).
+ms_now() { local up _; read -r up _ < /proc/uptime; awk -v u="$up" 'BEGIN { printf "%d", u * 1000 }'; }
 secs() { awk -v a="$1" -v b="$2" 'BEGIN { printf "%.1f", (b - a) / 1000 }'; }
 TIMES=""   # "fleet 2.1s (letoltes 0.4s, 12345 bajt), ai ..." for the last line
 add_time() { TIMES="${TIMES:+$TIMES, }$1"; }

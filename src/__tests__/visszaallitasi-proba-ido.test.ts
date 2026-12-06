@@ -4,7 +4,8 @@
 // WHAT TURNS THIS RED: the last line losing its known start ("KESZ. minden lefedett mentes visszatoltheto (...)", "FAIL. <n> hiba");
 // a kind's time, download time or size missing from it; a kind that failed to restore reported with a time instead of "nem merheto";
 // a time on the host kinds (their result has none, and the host script may not change in this tree alone); PROBA_ROOT honoured
-// without the PROBA_TESZT=1 switch (barracuda, review of #452: a proving script must not quietly measure another tree).
+// without the PROBA_TESZT=1 switch (barracuda, review of #452: a proving script must not quietly measure another tree); a
+// negative time (the wall clock stepped back under a CI run, #454: "ai -0.3s"; the probe now reads /proc/uptime).
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { execFile } from 'node:child_process'
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
@@ -73,7 +74,7 @@ describe('visszaallitasi-proba.sh: the restore time on the last line', () => {
     expect(a.code).toBe(0)
     expect(a.last).toMatch(/^KESZ\. minden lefedett mentes visszatoltheto \(ai\) \| visszatoltes: ai (\d+\.\d)s \(letoltes \d+\.\ds, 16 bajt\)$/)
     // the stand-in restore sleeps 0.2 s: the time is measured, not a constant
-    expect(Number(/ai (\d+\.\d)s/.exec(a.last)?.[1])).toBeGreaterThanOrEqual(0.2)
+    expect(Number(/ai (-?\d+\.\d)s/.exec(a.last)?.[1])).toBeGreaterThanOrEqual(0.2)
     expect(a.out).toMatch(/ido: letoltes \d+\.\ds, visszatoltes \d+\.\ds, 16 bajt/)
   })
 
