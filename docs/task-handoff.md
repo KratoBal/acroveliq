@@ -76,7 +76,7 @@ ALAPBÓL KERETEZETT, NEVEZETT KIVÉTELEKKEL (barracuda, #456): a rekord minden s
 KIVÉVE a szerkezeti mezőket: `task.id`, `status`, `project`, `kind`, `state.phase` és a `code` `repo`, `branch`, `head`,
 `deployed.branch`, `deployed.head` mezője (a számok és a logikai értékek, `code.pr`, `code.merged`, nem szövegek). A szerkezetiek
 keretét szándékosan elhagyjuk: azokra az olvasó gépiesen támaszkodik, a kód-állapot visszamérése rajtuk fut, és a validátor
-mindegyiket olyan karakterkészletre köti, ami mondatot nem bír el (repo és ág: szókarakter, pont, per, kötőjel; fej: hexa).
+mindegyiket olyan karakterkészletre köti, ami mondatot nem bír el (és a keretezés ezt maga is megköveteli: egy szerkezeti mező csak akkor marad keret nélkül, ha az értéke is szerkezetinek látszik: szókarakter, pont, kettőspont, per, kötőjel, legfeljebb 200 karakter, szóköz nélkül; a `project` például úgy tárolódik, ahogy jött) (repo és ág: szókarakter, pont, per, kötőjel; fej: hexa).
 A rekord egy kulcsa, amit a séma nem definiál (a validátor a `decisions`, `prohibitions`, `next_steps`, `open_questions` elemeit és
 a `code`-ot úgy tárolja, ahogy jött), NEM jön vissza a saját nevén: a kulcs is szöveg, és nem keretezhető, ezért a neve és az
 értéke együtt EGY keretezett szövegként érkezik `extra_field_<n>` név alatt. Egy holnap bevezetett új mező így a bevezetése napjától

@@ -30,7 +30,7 @@ export interface StoredTextTrustContext {
 }
 
 /** Why a stored text is framed; null when it is left as it is. */
-export type FramingReason = 'unknown-author' | 'web-reader' | 'lookup-failed'
+export type FramingReason = 'unknown-author' | 'web-reader' | 'lookup-failed' | 'unverified'
 
 /**
  * Should text written by `author` be framed <untrusted> when it is read back? Returns the reason, or null
@@ -83,5 +83,11 @@ export function writerAuthor(row: RecordedWriter, fallback: string): { author: s
 /** Why this row's text is framed, or null: a verified `session` writer is the owner; anything else asks framingReason. */
 export function writerFramingReason(row: RecordedWriter, fallback: string, ctx: StoredTextTrustContext): FramingReason | null {
   if (row.written_by === SESSION_WRITER && row.written_verified === 1) return null
-  return framingReason(writerAuthor(row, fallback).author, ctx)
+  const reason = framingReason(writerAuthor(row, fallback).author, ctx)
+  if (reason !== null) return reason
+  // A RECORDED writer that the credential did not name (the shared token in the logging position writes the body's claim,
+  // `written_verified` 0): the name is a claim, not an identity, so a trusted agent's name on it does not make the text
+  // trusted (barracuda, #458). A row with NO recorded writer (a row from before the column) is not this case: it falls
+  // back to the row's own name above and is not framed on that account.
+  return row.written_by && row.written_verified !== 1 ? 'unverified' : null
 }
