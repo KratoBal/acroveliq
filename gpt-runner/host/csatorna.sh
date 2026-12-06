@@ -91,10 +91,12 @@ pre="${BASH_REMATCH[1]}"
 SZOLGA="$pre.10"
 echo "a futtato halozata: $ki; a szolgaltatas rogzitett cime: $SZOLGA:$PORT"
 
-# 4. the token: in the fleet's store, owned like the dashboard's own token, 0600, never printed;
-# the runner gets only its SHA-256
-[ -f "$FLEET_STORE/.dashboard-token" ] || stop "nincs $FLEET_STORE/.dashboard-token (a tulajdonosat masolnank)"
-owner=$(stat -c '%u:%g' "$FLEET_STORE/.dashboard-token")
+# 4. the token: in the fleet's store, owned by the install's owner (the owner of the store directory, which is who
+# runs the dashboard), 0600, never printed; the runner gets only its SHA-256. The owner is read from the DIRECTORY, not
+# from the shared dashboard token file: that file is being withdrawn (B3), and a hard stop on its absence would break
+# this script the day it goes.
+[ -d "$FLEET_STORE" ] || stop "nincs $FLEET_STORE (a tulajdonosat masolnank)"
+owner=$(stat -c '%u:%g' "$FLEET_STORE")
 if [ ! -s "$TOKEN_FILE" ]; then
   ( umask 077
     head -c 32 /dev/urandom | base64 | tr '+/' '-_' | tr -d '=\n' > "$TOKEN_FILE.uj" )

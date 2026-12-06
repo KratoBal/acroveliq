@@ -1471,9 +1471,16 @@ echo -e "${BOLD}${GREEN}$(_t success_installed)${NC}"
 echo ""
 
 # Read dashboard token for access URL
+# The token comes from the resolver (the install owner's OWN store/tokens/<main>.token, B3), never from the shared
+# store/.dashboard-token; when the resolver has none (a fresh install before the own token is issued), the URL is
+# shown without a token. `if` keeps every step safe under `set -e`.
 DASH_TOKEN=""
-if [ -f "$INSTALL_DIR/store/.dashboard-token" ]; then
-  DASH_TOKEN=$(cat "$INSTALL_DIR/store/.dashboard-token")
+if [ -r "$INSTALL_DIR/scripts/lib/dashboard-token.sh" ]; then
+  # shellcheck disable=SC1091
+  . "$INSTALL_DIR/scripts/lib/dashboard-token.sh"
+  if DASH_TOKEN_FILE="$(dashboard_token_file "$INSTALL_DIR" 2>/dev/null)" && [ -r "$DASH_TOKEN_FILE" ]; then
+    DASH_TOKEN=$(cat "$DASH_TOKEN_FILE")
+  fi
 fi
 if [ -n "$DASH_TOKEN" ]; then
   echo -e "  ${BOLD}Dashboard:${NC} ${BLUE}http://localhost:${WEB_PORT:-3420}/?token=${DASH_TOKEN}${NC}"

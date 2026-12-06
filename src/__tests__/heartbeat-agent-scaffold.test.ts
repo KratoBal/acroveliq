@@ -37,14 +37,17 @@ describe('renderHeartbeatClaudeMd', () => {
     expect(out).toContain('"from":"heartbeat"')
   })
 
-  it('uses the supplied store dir (absolute) for the instrument env and the token path', () => {
+  it('uses the supplied store dir (absolute) for the instrument env, and the token resolver (not the shared file) for the message POST', () => {
     const out = renderHeartbeatClaudeMd(ID)
     // The DB path itself no longer appears in the prose: the metrics
     // instrument derives it from CLAW_STORE_DIR, so the only store-dir
-    // surfaces left are the instrument's env prefix and the step-3
-    // message POST's token read.
+    // surfaces left are the instrument's env prefix; the step-3 message POST
+    // takes its token from the resolver next to the instrument (B3), never
+    // from the shared store/.dashboard-token.
     expect(out).toContain('CLAW_STORE_DIR=/srv/app/store')
-    expect(out).toContain('cat /srv/app/store/.dashboard-token')
+    expect(out).toContain('. /srv/app/scripts/lib/dashboard-token.sh')
+    expect(out).toContain('dashboard_token_file /srv/app')
+    expect(out).not.toContain('/store/.dashboard-token')
     expect(out).not.toContain('claudeclaw.db')
   })
 

@@ -91,7 +91,7 @@ export interface HeartbeatIdentity {
   botName: string
   // The main agent's id for inter-agent routing (MAIN_AGENT_ID).
   mainAgentId: string
-  // Absolute path to store/ (holds the DB and the dashboard token).
+  // Absolute path to store/ (holds the DB).
   storeDir: string
   // Dashboard origin for the inter-agent message POST, e.g.
   // http://localhost:3420.
@@ -141,6 +141,10 @@ export function shouldBootHeartbeatAgent(opts: { respawnEnabled: boolean; agentE
 //   - Structured-text format so the main agent can parse or relay verbatim
 //     depending on signal-to-noise.
 export function renderHeartbeatClaudeMd(id: HeartbeatIdentity): string {
+  // the scripts dir and the install root, from the metrics instrument's path (scripts/heartbeat-metrics.sh): the
+  // message POST gets its token from the resolver there, not from the shared store/.dashboard-token (B3)
+  const scriptsDir = id.metricsScript.replace(/\/[^/]*$/, '')
+  const projectDir = scriptsDir.replace(/\/[^/]*$/, '')
   const calendarTarget = id.calendarAccount
     ? `against \`${id.calendarAccount}\``
     : 'against your primary calendar (whatever account the calendar MCP server is authenticated as)'
@@ -319,7 +323,8 @@ When you receive the heartbeat prompt:
 3. **Send** that string to the main agent via the dashboard API:
 
    \`\`\`bash
-   TOKEN=$(cat ${id.storeDir}/.dashboard-token)
+   . ${scriptsDir}/lib/dashboard-token.sh
+   TOKEN=$(cat "$(dashboard_token_file ${projectDir})") || exit 1
    curl -s -X POST ${id.dashboardOrigin}/api/messages \\
      -H "Content-Type: application/json" \\
      -H "Authorization: Bearer $TOKEN" \\

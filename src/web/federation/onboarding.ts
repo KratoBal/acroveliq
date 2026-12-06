@@ -92,7 +92,7 @@ Ez a rendszer össze van kötve más, azonos keretrendszerű példányokkal. A t
 
 \`\`\`bash
 curl -s -X POST http://localhost:${id.webPort}/api/messages \\
-  -H "Authorization: Bearer $(cat store/.dashboard-token)" \\
+  -H "Authorization: Bearer $(cat store/tokens/${id.mainAgentId}.token)" \\
   -H 'Content-Type: application/json' \\
   -d '{"from":"${id.mainAgentId}","to":"<rendszer>/<ügynök>","content":"..."}'
 \`\`\`
@@ -138,7 +138,7 @@ as \`<system>/<agent>\` through the USUAL message API — for example:
 
 \`\`\`bash
 curl -s -X POST http://localhost:${id.webPort}/api/messages \\
-  -H "Authorization: Bearer $(cat store/.dashboard-token)" \\
+  -H "Authorization: Bearer $(cat store/tokens/${id.mainAgentId}.token)" \\
   -H 'Content-Type: application/json' \\
   -d '{"from":"${id.mainAgentId}","to":"<system>/<agent>","content":"..."}'
 \`\`\`
@@ -207,8 +207,9 @@ tartalomban állított címre) — a \`/\`-t tartalmazó cím KIVÉTEL a "csak f
 tmux-os ügynök / a Főnök" szabály alól:
 
 \`\`\`bash
+. scripts/lib/dashboard-token.sh
 curl -s -X POST http://localhost:${id.webPort}/api/messages \\
-  -H "Authorization: Bearer $(cat store/.dashboard-token)" \\
+  -H "Authorization: Bearer $(cat "$(dashboard_token_file .)")" \\
   -H 'Content-Type: application/json' \\
   -d '{"from":"<sajat-neved>","to":"<rendszer>/<ügynök>","content":"..."}'
 \`\`\`
@@ -233,8 +234,9 @@ the content) — a \`/\`-address is the EXCEPTION to the "only running tmux
 agents / the boss" rule:
 
 \`\`\`bash
+. scripts/lib/dashboard-token.sh
 curl -s -X POST http://localhost:${id.webPort}/api/messages \\
-  -H "Authorization: Bearer $(cat store/.dashboard-token)" \\
+  -H "Authorization: Bearer $(cat "$(dashboard_token_file .)")" \\
   -H 'Content-Type: application/json' \\
   -d '{"from":"<your-own-id>","to":"<system>/<agent>","content":"..."}'
 \`\`\`

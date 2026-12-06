@@ -17,7 +17,7 @@
 // (INSTUX1): the tunnel opens a dead port and the app reports "dashboard not
 // running" forever.
 //
-// The bundle includes the dashboard bearer token (store/.dashboard-token) by
+// The bundle includes the dashboard bearer token (the owner's own store/tokens/<main>.token) by
 // default so the connecting app can authenticate against the dashboard. Such a
 // bundle is a SECRET: hand it over on a private channel only, never by email.
 // Pass --no-dashboard-token to emit a token-free bundle (the device user must
@@ -35,6 +35,7 @@ import {
   buildBundle,
   checkEnrollHost,
   dashboardTokenDecision,
+  ownDashboardTokenFile,
   encodeBundle,
   resolveHostKey,
   HOST_KEY_PUB_CANDIDATES,
@@ -43,7 +44,7 @@ import {
   type ConnectionBundleInput,
 } from '../src/remote-enroll-core.js'
 import { enrollAuthorizedKey } from '../src/remote-enroll-fs.js'
-import { WEB_PORT as ENV_WEB_PORT } from '../src/config.js'
+import { MAIN_AGENT_ID, WEB_PORT as ENV_WEB_PORT } from '../src/config.js'
 
 interface Args {
   keyLine?: string
@@ -149,16 +150,18 @@ function obtainHostKey(): { body: string; source: string } | null {
 }
 
 /**
- * Read the dashboard bearer token the same way the running dashboard resolves
- * it: DASHBOARD_TOKEN env first, then store/.dashboard-token relative to the
- * repo root (this script lives in scripts/). Returns null when neither exists;
- * enrollment still succeeds, the bundle just carries no token.
+ * Read the dashboard bearer token a bundle carries: DASHBOARD_TOKEN env first, then the install owner's OWN token
+ * (store/tokens/<MAIN_AGENT_ID>.token, relative to the repo root; this script lives in scripts/). The shared
+ * store/.dashboard-token is not read any more (B3: it is being withdrawn, and a bundle that carried it would
+ * stop working the day it goes). Returns null when neither exists; the caller then fails hard unless
+ * --no-dashboard-token was given.
  */
 function readDashboardToken(): string | null {
   const fromEnv = process.env.DASHBOARD_TOKEN?.trim()
   if (fromEnv) return fromEnv
   const scriptDir = dirname(fileURLToPath(import.meta.url))
-  const tokenPath = join(scriptDir, '..', 'store', '.dashboard-token')
+  const tokenPath = ownDashboardTokenFile(join(scriptDir, '..'), MAIN_AGENT_ID)
+  if (!tokenPath) return null
   try {
     const cached = readFileSync(tokenPath, 'utf8').trim()
     return cached.length > 0 ? cached : null

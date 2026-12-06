@@ -71,13 +71,20 @@ CFG="$DIR/agent-config.json"
 USER_NAME="agent-$AGENT"
 SUDOERS="/etc/sudoers.d/fleet-tmux"
 DASH="${MARVEEN_DASHBOARD_URL:-http://localhost:3420}"
-TOKEN_FILE="$ROOT/store/.dashboard-token"
+# the token this caller presents: the resolver picks the caller's OWN file (the shared store/.dashboard-token only
+# for a caller that is no agent at all). Resolved BEFORE the first change (step 6 needs it, and a failure there
+# would leave the migration half done); a DRY run needs none (B3)
+. "$HERE/lib/dashboard-token.sh"
+TOKEN_FILE=""
 
 run() { if (( DRY )); then echo "DRY: $*"; else "$@"; fi }
 step() { echo; echo "== $*"; }
 
 [[ -d "$DIR" ]] || { echo "no such agent dir: $DIR" >&2; exit 1; }
 [[ -f "$CFG" ]] || { echo "no agent-config.json: $CFG" >&2; exit 1; }
+if (( ! DRY )); then
+  TOKEN_FILE="$(dashboard_token_file "$ROOT")" || { echo "FAIL: no dashboard token for this caller (scripts/lib/dashboard-token.sh: see its message above)" >&2; exit 1; }
+fi
 
 step "1. OS user"
 if ! getent passwd "$USER_NAME" >/dev/null; then
