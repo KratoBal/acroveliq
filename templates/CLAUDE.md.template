@@ -208,7 +208,7 @@ A rendszer automatikusan:
 
 ### Fontos szabályok
 - Csak futó ágensnek lehet üzenni (tmux session kell hozzá)
-- Az elérhető ágensek listája: `curl -s -H "Authorization: Bearer $(cat store/.dashboard-token)" http://localhost:{{WEB_PORT}}/api/agents`
+- Az elérhető ágensek listája: `bash {{INSTALL_DIR}}/scripts/fleet-api.sh agents` (a hívó saját tokenjével)
   (Erre ma még nincs segéd-parancs, ezért ez az egy nyers hívás marad; acrovelIQ P0-1, 2. lépés.)
 
 ### Sub-ágens ismeretlen-sender ping kezelése (auto-approval, default-deny)

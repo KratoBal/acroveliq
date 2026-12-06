@@ -194,15 +194,23 @@ done
 
 # --- Dashboard API ---
 echo -e "\n${BOLD}Dashboard${RESET}"
-if [ -f "store/.dashboard-token" ]; then
-  HTTP=$(curl -s -o /dev/null -w "%{http_code}" -H @<(printf 'Authorization: Bearer %s\n' "$(cat store/.dashboard-token)") "http://localhost:${WEB_PORT}/api/agents" 2>/dev/null)
+# The CALLER's own token through the shared resolver (Security Baseline B3): an agent or the install's owner presents
+# its store/tokens/<agent>.token, and only a caller that is no agent (root, an unknown user) gets the shared one, with
+# the resolver's own line on stderr. Before, every doctor run was a "legacy" call with the shared token.
+DOCTOR_TOKEN_FILE=""
+if [ -r "scripts/lib/dashboard-token.sh" ]; then
+  . "scripts/lib/dashboard-token.sh"
+  DOCTOR_TOKEN_FILE="$(dashboard_token_file "$PWD")" || DOCTOR_TOKEN_FILE=""
+fi
+if [ -n "$DOCTOR_TOKEN_FILE" ] && [ -r "$DOCTOR_TOKEN_FILE" ]; then
+  HTTP=$(curl -s -o /dev/null -w "%{http_code}" -H @<(printf 'Authorization: Bearer %s\n' "$(cat "$DOCTOR_TOKEN_FILE")") "http://localhost:${WEB_PORT}/api/agents" 2>/dev/null)
   if [ "$HTTP" = "200" ]; then
     ok "Dashboard API: responding (HTTP 200)"
   else
     fail "Dashboard API: HTTP $HTTP"
   fi
 else
-  fail "store/.dashboard-token missing"
+  fail "no dashboard token for this caller (scripts/lib/dashboard-token.sh: see its message above)"
 fi
 
 # --- Database ---

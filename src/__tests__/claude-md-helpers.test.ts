@@ -23,10 +23,12 @@ const fn = (start: string, end: string) => {
 }
 
 describe('the CLAUDE.md template calls the helpers, not the token', () => {
-  it('only the agent-list line still reads the token (no helper for it yet)', () => {
-    const lines = TEMPLATE.split('\n').filter((l) => l.includes('.dashboard-token'))
-    expect(lines).toHaveLength(1)
-    expect(lines[0]).toContain('/api/agents')
+  // The agent-list line was the last one reading the shared token; fleet-api.sh agents exists now (P0-1, 4/4), so the
+  // template names no token file at all (Security Baseline B3, task b3-kozos-token-kivezetes).
+  it('no line reads a token file: the agent list goes through fleet-api.sh agents too', () => {
+    const lines = TEMPLATE.split('\n').filter((l) => l.includes('.dashboard-token') || l.includes('/store/tokens/'))
+    expect(lines).toEqual([])
+    expect(TEMPLATE).toContain('{{INSTALL_DIR}}/scripts/fleet-api.sh agents')
   })
 
   it('every helper call uses the full install path', () => {

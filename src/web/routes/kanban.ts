@@ -20,7 +20,7 @@ import {
 import { kanbanMeasureState } from '../../kanban-measure.js'
 import { normalizeKanbanRefs } from '../kanban-ref-normalize.js'
 import { kanbanCreateProblem } from '../kanban-create-validate.js'
-import { OWNER_NAME, BOT_NAME, MAIN_AGENT_ID, STORE_DIR, WEB_HOST, WEB_PORT, KANBAN_LABEL_COLORS } from '../../config.js'
+import { OWNER_NAME, BOT_NAME, MAIN_AGENT_ID, PROJECT_ROOT, KANBAN_LABEL_COLORS } from '../../config.js'
 import { listAgentNames, readAgentDisplayName } from '../agent-config.js'
 import { isAgentRunning } from '../agent-process.js'
 import { resolveKanbanDispatchTarget } from '../../kanban-dispatch.js'
@@ -31,19 +31,17 @@ import { getEffectiveSettingValue } from '../../settings-store.js'
 import type { RouteContext } from './types.js'
 
 // A headless agent cannot "drag" a card to done, so the dispatch hands it the
-// exact curl commands to (1) post a short, human-readable result summary as a
+// exact fleet-api.sh commands to (1) post a short, human-readable result summary as a
 // comment -- so the finished task's result lands on its OWN card, visible in the
 // dashboard UI -- and (2) mark the card done. This is the lightweight
 // alternative to spawning a separate per-session card for every agent run: the
-// result goes where the work was asked for, with zero extra board clutter. The
-// token is read from the store at call time (never embedded in the message).
+// result goes where the work was asked for, with zero extra board clutter. No
+// token is in the message: the helper reads the caller's own at run time.
 export function kanbanMoveInstructions(id: string, target: string): string {
-  const tokenPath = join(STORE_DIR, '.dashboard-token')
-  const base = `http://${WEB_HOST}:${WEB_PORT}`
-  const auth = `-H "Authorization: Bearer $(cat ${tokenPath})"`
-  const moveUrl = `${base}/api/kanban/${id}/move`
-  const commentUrl = `${base}/api/kanban/${id}/comments`
-  const cardUrl = `${base}/api/kanban/${id}`
+  // Through the fleet helper, never a curl with the shared store/.dashboard-token (Security Baseline B3, task
+  // b3-kozos-token-kivezetes): fleet-api.sh presents the CALLING agent's own token (scripts/lib/dashboard-token.sh),
+  // so the board sees who wrote, and the shared token can be retired without breaking a dispatched card.
+  const api = `bash ${join(PROJECT_ROOT, 'scripts', 'fleet-api.sh')}`
   // Escalation target when blocked: sub-agents hand back to the main agent
   // (their delegator), who triages and only escalates to the operator when
   // the block genuinely needs a human decision. Only the main agent itself
@@ -56,36 +54,25 @@ export function kanbanMoveInstructions(id: string, target: string): string {
   return [
     'A kártyát in_progress-re húzták. Amikor VÉGEZTÉL, két lépés (mindkettő a kártyára kerül, a web UI-ban látszik):',
     '',
-    '1) Írj egy rövid eredmény-összefoglalót kommentként (1-2 mondat: mi lett a vége):',
-    `  curl -s -X POST ${commentUrl} \\`,
-    `    ${auth} \\`,
-    `    -H 'Content-Type: application/json' \\`,
-    `    -d '{"author":"${target}","content":"AZ EREDMENY ROVIDEN"}'`,
+    '1) Írj egy rövid eredmény-összefoglalót kommentként (1-2 mondat: mi lett a vége). A szöveg fájlból megy, átirányítással, hogy ne menjen át a shellen:',
+    `  ${api} kanban-comment ${id} ${target} - < eredmeny.txt`,
     '',
     '2) Állítsd a kártyát done-ra:',
-    `  curl -s -X POST ${moveUrl} \\`,
-    `    ${auth} \\`,
-    `    -H 'Content-Type: application/json' \\`,
-    `    -d '{"status":"done","actor":"${target}"}'`,
+    `  ${api} kanban-move ${id} done ${target}`,
     '',
-    // The "actor" field is not decoration: it is what tells the board WHO moved
+    // The actor argument is not decoration: it is what tells the board WHO moved
     // the card. Without it a self-pickup (agent -> in_progress on its own card)
     // is indistinguishable from an assignment, and the dispatcher echoes the
     // task back at the agent that just started it.
-    `Az "actor":"${target}" mezőt MINDEN mozgatásnál küldd el (ez mondja meg a táblának, hogy te mozgattad). Ha te magad veszed fel a kártyát in_progress-re, ott is:`,
-    `  curl -s -X POST ${moveUrl} \\`,
-    `    ${auth} \\`,
-    `    -H 'Content-Type: application/json' \\`,
-    `    -d '{"status":"in_progress","actor":"${target}"}'`,
+    `A harmadik argumentum (${target}) az actor: MINDEN mozgatásnál add meg (ez mondja meg a táblának, hogy te mozgattad). Ha te magad veszed fel a kártyát in_progress-re, ott is:`,
+    `  ${api} kanban-move ${id} in_progress ${target}`,
     '',
     `Ha elakadtál / ${escalateTo} döntésére/lépésére vársz: NE csak status="waiting"-et állíts be. HÁROM lépés kell EGYÜTT:`,
-    `  a) Írj egy kommentet ami KÖZVETLENÜL ${escalateTo}-hez szól, egyértelműen megfogalmazva mit kell eldöntenie/megtennie (NE a saját belső elemzésedet írd oda) -- ugyanaz a comments hívás mint fent, "content" mezőben.`,
+    `  a) Írj egy kommentet ami KÖZVETLENÜL ${escalateTo}-hez szól, egyértelműen megfogalmazva mit kell eldöntenie/megtennie (NE a saját belső elemzésedet írd oda) -- ugyanaz a kanban-comment hívás mint fent, a szöveg fájlból.`,
     `  b) Told át a kártyát ${escalateTo}-re, hogy egyértelmű legyen a felelősség (a te neved NE maradjon rajta, ha nem te vagy a blokkoló):`,
-    `     curl -s -X PUT ${cardUrl} \\`,
-    `       ${auth} \\`,
-    `       -H 'Content-Type: application/json' \\`,
-    `       -d '{"assignee":"${escalateTo}"}'`,
-    `  c) Csak EZUTÁN állítsd a kártyát status="waiting"-re (a fenti move-hívással, "waiting" értékkel "done" helyett).`,
+    `     ${api} kanban-assign ${id} ${escalateTo}`,
+    `  c) Csak EZUTÁN állítsd a kártyát waiting-re:`,
+    `     ${api} kanban-move ${id} waiting ${target}`,
     isMainAgent
       ? `Ez azért kritikus, mert ${OWNER_NAME} nem tudja kitalálni a dashboardon hogy egy nála maradt/rossz-assignee-jű, homályos kártya rá vár -- explicit átadás + explicit kérdés nélkül a felelősség-váltás elvész.`
       : `FONTOS: ${OWNER_NAME}-hez (az operátorhoz) EGYENESEN NE told át a kártyát, még ha a blokk végül tőle igényel is döntést -- ${MAIN_AGENT_ID} a delegálód, ő triázsol és ő dönti el, hogy tovább kell-e ${OWNER_NAME}-hez eszkalálnia. Ez azért kritikus, mert ${MAIN_AGENT_ID} nem tudja kitalálni a dashboardon hogy egy nála maradt/rossz-assignee-jű kártya rá vár -- explicit átadás + explicit kérdés nélkül a felelősség-váltás elvész.`,
