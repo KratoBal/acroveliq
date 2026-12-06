@@ -9,7 +9,7 @@ megkerülte: nyers JSON-ként jött, tehát amit egy webet olvasó ágens beleí
 Ugyanaz, mint az üzenetnél, a szöveg ÍRÓJÁRA (`stored-text-trust.ts`): a szöveg `<untrusted source="<fajta>:<író>">` keretben jön, ha
 az író nem ismert ágens, vagy a megbízható biztonsági profilja szerint webet olvas, vagy a keresés, ami ezt eldönti, elhasal (zár).
 Különben a szöveg változatlan marad, csak egy `provenance` kerül mellé. A főágens íróként nem kérdez profilt. A tulajdonos saját
-dashboard-munkamenete (`session`) megbízható író, és olvasóként nyersen kapja a sort a `provenance`-szel.
+dashboard-munkamenete (`session`) megbízható író, és olvasóként nyersen kapja a sort a `provenance`-szel (kivéve az átadó rekordot, #456, és a postaládát, #459: ezek MINDEN olvasónak kereteznek, a tulajdonos session-jének is; a kivételek a memória, komment, kártya, ötlet, napló, overview és open-matters útjára vonatkoznak).
 
 Az ÍRÓT a szerver a hitelesítő adatból rögzíti (`actor-claims.ts`, `web/stored-writer.ts`), nem a kérés törzséből: az ágens saját
 tokenje az ágens neve; a tulajdonos munkamenete `session`; a közös token a törzs állítása, hitelesítetlenül.
