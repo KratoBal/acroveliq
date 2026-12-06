@@ -44,7 +44,17 @@
 
 set -uo pipefail
 ROOT=/home/marveen/marveen
-ROOT="${PROBA_ROOT:-$ROOT}"   # PROBA_ROOT: the vitest fake tree; empty in production (the shell test seds the line above)
+# PROBA_ROOT points the probe at the vitest fake tree, and ONLY together with PROBA_TESZT=1 (barracuda, review of #452): this
+# is a proving script, and an environment variable that quietly moved it onto another tree would prove that tree instead.
+# Set without the switch, the probe stops (exit 2) and says so, rather than measuring anything. (The shell test seds the
+# literal ROOT line above, so that line stays as it is.)
+if [ -n "${PROBA_ROOT:-}" ]; then
+  if [ "${PROBA_TESZT:-}" != 1 ]; then
+    echo "HIBA: PROBA_ROOT be van allitva PROBA_TESZT=1 nelkul: a proba nem mer mas fat, mint $ROOT (kilepes 2)"
+    exit 2
+  fi
+  ROOT="$PROBA_ROOT"
+fi
 KEY=/home/marveen/.ssh/id_ed25519_csupor_backup
 NAS=AcroBot@100.98.191.44
 STAGE=fleet@100.88.199.87
@@ -54,8 +64,9 @@ WORK="$ROOT/store/backup-work/proba"
 WHAT="${1:-all}"
 FAILS=0
 mkdir -p "$WORK"
-# ms_now: milliseconds since the epoch; secs <from_ms> <to_ms>: the difference in seconds, one decimal
-ms_now() { date +%s%3N; }
+# ms_now: milliseconds of a MONOTONIC clock (/proc/uptime, which never steps back); secs <from_ms> <to_ms>: the difference in
+# seconds, one decimal. Not `date`: the wall clock can be stepped back while a restore runs, and the CI measured "-0.3s" (#454).
+ms_now() { local up _; read -r up _ < /proc/uptime; awk -v u="$up" 'BEGIN { printf "%d", u * 1000 }'; }
 secs() { awk -v a="$1" -v b="$2" 'BEGIN { printf "%.1f", (b - a) / 1000 }'; }
 TIMES=""   # "fleet 2.1s (letoltes 0.4s, 12345 bajt), ai ..." for the last line
 add_time() { TIMES="${TIMES:+$TIMES, }$1"; }

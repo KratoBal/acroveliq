@@ -3,7 +3,9 @@
 // measured every week where the result is read. A fake tree (PROBA_ROOT), and sftp and ssh stand-ins on the PATH: nothing leaves.
 // WHAT TURNS THIS RED: the last line losing its known start ("KESZ. minden lefedett mentes visszatoltheto (...)", "FAIL. <n> hiba");
 // a kind's time, download time or size missing from it; a kind that failed to restore reported with a time instead of "nem merheto";
-// a time on the host kinds (their result has none, and the host script may not change in this tree alone).
+// a time on the host kinds (their result has none, and the host script may not change in this tree alone); PROBA_ROOT honoured
+// without the PROBA_TESZT=1 switch (barracuda, review of #452: a proving script must not quietly measure another tree); a
+// negative time (the wall clock stepped back under a CI run, #454: "ai -0.3s"; the probe now reads /proc/uptime).
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { execFile } from 'node:child_process'
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
@@ -57,7 +59,7 @@ afterAll(() => rmSync(dir, { recursive: true, force: true }))
 
 const run = (what: string, extra: Record<string, string> = {}) =>
   new Promise<{ code: number; last: string; out: string }>((resolve) =>
-    execFile('bash', [SCRIPT, what], { env: { PATH: `${bin}:/usr/bin:/bin`, HOME: dir, PROBA_ROOT: root, ...extra }, timeout: 60_000 }, (err, stdout) => {
+    execFile('bash', [SCRIPT, what], { env: { PATH: `${bin}:/usr/bin:/bin`, HOME: dir, PROBA_ROOT: root, PROBA_TESZT: '1', ...extra }, timeout: 60_000 }, (err, stdout) => {
       const lines = stdout.trim().split('\n')
       resolve({ code: err ? Number((err as { code?: number }).code ?? 1) : 0, last: lines[lines.length - 1] ?? '', out: stdout })
     }),
@@ -72,7 +74,7 @@ describe('visszaallitasi-proba.sh: the restore time on the last line', () => {
     expect(a.code).toBe(0)
     expect(a.last).toMatch(/^KESZ\. minden lefedett mentes visszatoltheto \(ai\) \| visszatoltes: ai (\d+\.\d)s \(letoltes \d+\.\ds, 16 bajt\)$/)
     // the stand-in restore sleeps 0.2 s: the time is measured, not a constant
-    expect(Number(/ai (\d+\.\d)s/.exec(a.last)?.[1])).toBeGreaterThanOrEqual(0.2)
+    expect(Number(/ai (-?\d+\.\d)s/.exec(a.last)?.[1])).toBeGreaterThanOrEqual(0.2)
     expect(a.out).toMatch(/ido: letoltes \d+\.\ds, visszatoltes \d+\.\ds, 16 bajt/)
   })
 
@@ -80,6 +82,21 @@ describe('visszaallitasi-proba.sh: the restore time on the last line', () => {
     const r = await run('host')
     expect(r.code).toBe(0)
     expect(r.last).toBe('KESZ. minden lefedett mentes visszatoltheto (host) | visszatoltes: os,commerce,docstore: ido nincs a hosti eredmenyben')
+  })
+
+  it('PROBA_ROOT without PROBA_TESZT=1: the probe stops with exit 2 and says so, nothing is measured', async () => {
+    for (const sw of [undefined, '0', 'igen']) {
+      const env: Record<string, string> = { PATH: `${bin}:/usr/bin:/bin`, HOME: dir, PROBA_ROOT: root }
+      if (sw !== undefined) env.PROBA_TESZT = sw
+      const r = await new Promise<{ code: number; out: string }>((resolve) =>
+        execFile('bash', [SCRIPT, 'fleet'], { env, timeout: 60_000 }, (err, stdout) =>
+          resolve({ code: err ? Number((err as { code?: number }).code ?? 1) : 0, out: stdout }),
+        ),
+      )
+      expect(r.code, String(sw)).toBe(2)
+      expect(r.out, String(sw)).toMatch(/^HIBA: PROBA_ROOT be van allitva PROBA_TESZT=1 nelkul/)
+      expect(r.out, String(sw)).not.toMatch(/== flotta/)
+    }
   })
 
   it('a failed restore keeps the FAIL start and says "nem merheto", no time', async () => {
