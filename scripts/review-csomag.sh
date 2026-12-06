@@ -52,8 +52,12 @@ set -uo pipefail
 # fixed places, one line each: tests replace them in a copy
 GIT_AUTH=/home/marveen/marveen/scripts/git-auth.sh
 GH_API=https://api.github.com
-. "$(dirname "${BASH_SOURCE[0]}")/lib/github-token.sh"   # github_token <owner/repo> <role> (FLEET_GITHUB_APP)
-. "$(dirname "${BASH_SOURCE[0]}")/lib/review-kor.sh"     # kor_kovetkezo: a PR rounds across its folders (card efdce058)
+# The script's own folder, ABSOLUTE and resolved here, before the `cd "$REPO"` below: a relative call
+# (`bash scripts/review-csomag.sh`) would otherwise look for lib/ inside the clone after the cd, and only the
+# fleet repo's clone happens to carry one (measured 2026-12-06 on acropora-os #3261: "a diff nem irhato").
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit 1
+. "$HERE/lib/github-token.sh"   # github_token <owner/repo> <role> (FLEET_GITHUB_APP)
+. "$HERE/lib/review-kor.sh"     # kor_kovetkezo: a PR rounds across its folders (card efdce058)
 declare -F kor_legutobbi >/dev/null || { echo "FAIL: a kor-segedfuggvenyek nem toltodtek be (scripts/lib/review-kor.sh)" >&2; exit 1; }
 # the caller's uid, one line: the takeover test replaces it in a copy (a second real uid is not available there)
 ME_UID="$(id -u)"
@@ -252,7 +256,7 @@ fi
 # B44 (task b44-github-boritek): the diff is the PR author's text, and the repositories are public. The frame (header lines before
 # the first `diff --git`, a closing tag as the last line) names the author, own or external; the diff's own bytes stay as git made
 # them, because review-fej-diff.py compares them with GitHub's diff of the head. A failed frame stops the packet, not the frame.
-ENVELOPE_LIB="$(dirname "${BASH_SOURCE[0]}")/lib/untrusted_envelope.py"
+ENVELOPE_LIB="$HERE/lib/untrusted_envelope.py"
 { python3 "$ENVELOPE_LIB" diff-head "$PR_AUTHOR" && git diff --full-index "$B" "$H" && python3 "$ENVELOPE_LIB" diff-foot; } > "$OUT" \
   || { echo "FAIL: a diff nem irhato ($OUT)" >&2; rm -f "$OUT"; exit 1; }
 echo "$OUT ($(git diff --shortstat "$B" "$H"))"
