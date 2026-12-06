@@ -2557,16 +2557,15 @@ export function claimPendingForAgent(toAgent: string, limit: number): AgentMessa
   return rows.sort((a, b) => (a.created_at - b.created_at) || (a.id - b.id))
 }
 
-/** Who wrote a result (claimActor's answer); absent when the server writes it. */
-export interface ResultAuthor { value: string | null; verified: boolean }
-
-function authorCols(by?: ResultAuthor): [string | null, number | null] {
-  return by ? [by.value, by.verified ? 1 : 0] : [null, null]
+// Who wrote a result: the same writer every stored text records (web/stored-writer.ts writerOf: the
+// credential, `session` for the owner's dashboard). Absent when the server writes it.
+function authorCols(writer?: MemoryWriter): [string | null, number | null] {
+  return writer ? [writer.by, writer.verified ? 1 : 0] : [null, null]
 }
 
 // The result an agent writes back (PUT /api/messages/:id) reaches the sender: stored cleaned like a
 // message (barracuda, #177 review), with its author (B45, #459).
-export function markMessageDone(id: number, result?: string, by?: ResultAuthor): boolean {
+export function markMessageDone(id: number, result?: string, by?: MemoryWriter): boolean {
   const now = Math.floor(Date.now() / 1000)
   if (result != null) result = cleanMessageText(result)
   // COALESCE: some done-transitions skip the delivered step entirely (e.g. a
@@ -2575,7 +2574,7 @@ export function markMessageDone(id: number, result?: string, by?: ResultAuthor):
   return db.prepare("UPDATE agent_messages SET status = 'done', result = ?, result_by = ?, result_verified = ?, completed_at = ?, delivered_at = COALESCE(delivered_at, ?) WHERE id = ?").run(result ?? null, ...authorCols(by), now, now, id).changes > 0
 }
 
-export function markMessageFailed(id: number, error?: string, by?: ResultAuthor): boolean {
+export function markMessageFailed(id: number, error?: string, by?: MemoryWriter): boolean {
   const now = Math.floor(Date.now() / 1000)
   if (error != null) error = cleanMessageText(error)
   return db.prepare("UPDATE agent_messages SET status = 'failed', result = ?, result_by = ?, result_verified = ?, completed_at = ? WHERE id = ?").run(error ?? null, ...authorCols(by), now, id).changes > 0

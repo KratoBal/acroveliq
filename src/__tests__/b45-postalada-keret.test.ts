@@ -28,6 +28,7 @@ vi.mock('../config.js', async (importOriginal) => ({
 
 import { initDatabase, createAgentMessage, markMessageDone, getDb, COMPLETION_REPORT_PREFIX } from '../db.js'
 import { LEGACY_ACTOR } from '../web/actor-claims.js'
+import { OWNER_NAME } from '../config.js'
 import { tryHandleMessages } from '../web/routes/messages.js'
 import { classifyAgentMessage } from '../web/agent-message-wrap.js'
 import type { RouteContext } from '../web/routes/types.js'
@@ -159,6 +160,23 @@ describe('the mailbox read path frames like delivery (B45)', () => {
     // the shared token's notice goes as LEGACY_ACTOR, which delivery frames <untrusted>
     expect(noticesAbout(legacy)).toEqual([LEGACY_ACTOR])
     expect(classifyAgentMessage(LEGACY_ACTOR, 'fejleszto')?.category).toBe('untrusted')
+  })
+
+  it('the owner\'s dashboard session closing: recorded as `session` (the shared stored-writer), left as written, the notice as the owner', async () => {
+    const id = createAgentMessage('fejleszto', 'fo-teszt', 'csinald meg').id
+    expect(await close(id, { kind: 'session', user: 'balazs' }, { status: 'done', result: 'jo igy', by: 'webolvaso' })).toBe(200)
+    const r = (await get(`/api/messages/${id}`)).body as Msg & { result_by?: string; result_verified?: number }
+    expect(r).toMatchObject({ result: 'jo igy', resultTrust: 'owner-session', result_by: 'session', result_verified: 1 })
+    expect(noticesAbout(id)).toEqual([OWNER_NAME])
+  })
+
+  it('a `session` CLAIM from a credential that names no one (the shared token) is not the owner: framed, unknown-author', async () => {
+    const id = createAgentMessage('fejleszto', 'fo-teszt', 'csinald meg').id
+    expect(await close(id, { kind: 'token', actor: 'legacy' }, { status: 'done', result: EVIL, by: 'session' })).toBe(200)
+    const r = (await get(`/api/messages/${id}`)).body as Msg
+    expect(r.resultTrust).toBe('unknown-author')
+    expect(r.result?.startsWith('<untrusted source="message-result:unknown-author">\n')).toBe(true)
+    expect(noticesAbout(id)).toEqual([LEGACY_ACTOR])
   })
 
   it('the mailbox list and the threads view frame the same way', async () => {
