@@ -1200,10 +1200,14 @@ sys.exit(3 if bad else 0)'
       HAS_OVERRIDE=1; OVERRIDE="$(arg "${4-}")"
       [ -n "$(printf '%s' "$OVERRIDE" | tr -d '[:space:]')" ] || { echo "FAIL: a --akkor-is-ki indoka kotelezo"; exit 1; }
     fi
-    # A VISSZAADAS A FOAGENSNEK (acrobot, 46015) KIVETEL: ott nem fut a visszameres (a kiadasnal a foagens ugyis meri), tehat a
-    # PUT a megadott azonositora megy, es nincs belyeg. Minden mas assignee: meres, es a PUT a FELOLDOTT teljes azonositora.
+    # A MERES A MUNKAKIADASRA SZOL: csak akkor fut, ha a cimzett ALAGENS (van agents/<nev>/agent-config.json). A visszaadas a
+    # foagensnek vagy a gazdanak (acrobot 46015; a kanban-uzenet eszkalacioja is ilyen) nem munkakiadas: ott nincs meres, nincs
+    # belyeg, nincs blokk, es a PUT a megadott azonositora megy. Eddig a kivetel a beegetett "acrobot" nevre szolt: a gazdanak
+    # valo eszkalalas (a foagens sajat kartyajan) egy elavult hivatkozasu kartyan elbukott, mas telepitesben pedig a
+    # foagensnek valo visszaadas is merodott (barracuda, a #450 review-ja; acrobot 67345).
     MEASURE_ID="$CARD"; MEASURE_RESULT=""; MEASURE_NOTE=""
-    if [ "$(printf '%s' "$ASSIGNEE" | tr '[:upper:]' '[:lower:]')" != "acrobot" ]; then kartya_merese "$CARD"; fi
+    ASSIGNEE_LC="$(printf '%s' "$ASSIGNEE" | tr '[:upper:]' '[:lower:]')"
+    if [[ "$ASSIGNEE_LC" =~ ^[a-z0-9][a-z0-9_-]*$ ]] && [ -f "$BASE/agents/$ASSIGNEE_LC/agent-config.json" ]; then kartya_merese "$CARD"; fi
     case "$MEASURE_RESULT" in
       DIVERGED)
         if [ "$HAS_OVERRIDE" -eq 0 ]; then
