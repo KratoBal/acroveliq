@@ -220,6 +220,32 @@ class Checker:
                     why = 'konyvtar irhato (csere/atnevezes)' if stat.S_ISDIR(st.st_mode) else 'fajl irhato'
                     self.findings.append((category, a.name, victim, p, why))
 
+    def scan_shared(self, top, attackers, category):
+        """A tree every agent works in (exchange/): no agent may write a file, or swap an entry, that
+        someone ELSE owns there. The victim is the entry's owner, so an agent's own file is never a
+        finding, and a shared sticky dir is not one either (creating is intended, swapping is not
+        possible). Symlinks are not followed: a link is listed by its owner, its target is checked
+        where it lives. --dropzone marks where cross-agent writes are intended."""
+        for p in self.walk(top):
+            if self.in_dropzone(p):
+                continue
+            st, _ = self.meta(p)
+            if st is None or stat.S_ISLNK(st.st_mode):
+                continue
+            is_dir = stat.S_ISDIR(st.st_mode)
+            if is_dir and st.st_mode & stat.S_ISVTX:
+                continue
+            try:
+                owner = pwd.getpwuid(st.st_uid).pw_name
+            except KeyError:
+                owner = str(st.st_uid)
+            for a in attackers:
+                if st.st_uid == a.uid:
+                    continue
+                if self.can(p, a, W | (X if is_dir else 0)):
+                    why = 'konyvtar irhato (csere/atnevezes)' if is_dir else 'fajl irhato'
+                    self.findings.append((category, a.name, owner, p, why))
+
     def check_link(self, victim, link, attackers, category):
         try:
             target = os.path.realpath(link)
@@ -293,6 +319,13 @@ def main():
     for rel in ('settings.json', 'hooks', 'skills', 'agents', 'session-env', 'shell-snapshots',
                 'file-history', 'plugins'):
         c.scan_tree('acrobot', os.path.join('/home/marveen/.claude', rel), everyone, 'router-claude', depth=1)
+
+    # 2b. the shared exchange tree (B45, task b45-exchange-fajlok, measured 2026-12-06: 54 files of
+    #     other agents writable in place, 24 non-sticky writable dirs, so a web-reading agent could
+    #     put its text, or a script someone runs, under another agent's name)
+    ex = os.path.join(root, 'exchange')
+    if os.path.isdir(ex):
+        c.scan_shared(ex, everyone, 'exchange')
 
     # 3. positive checks: the owner and the router keep their write paths
     for v in victims:
