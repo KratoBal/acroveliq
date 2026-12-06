@@ -33,6 +33,13 @@ HARDLINK_HELD = []
 # reads it through that group, so taking THAT group away would lock the agent out
 # of its own config (the korall case, 2026-08-19; barracuda review of #54).
 PRIVATE_NAMES = {'.claude.json', '.credentials.json'}
+# B53/B45 (task b53-b45-webolvaso-szukites; Balazs 2026-12-06 20:31:57 UTC, "webolvasok mehet"): for an agent named with
+# --zart-konfig, the files that decide its permissions and its MCP servers are the router's, read-only for the agent. Today
+# the target hands the tree owner its group write back as a named entry, so an agent could edit its own settings.json (the
+# profile's allow list), settings.local.json and .mcp.json: a web-reading agent, steered by a page, could grant itself a
+# permission or an MCP server for its next session. The .claude directory itself goes too: without it, a write-protected
+# file could still be replaced by a rename inside it.
+LOCKED_RELS = ('.claude', '.claude/settings.json', '.claude/settings.local.json', '.mcp.json')
 
 
 def uname(uid):
@@ -107,8 +114,41 @@ def tree_owner(path):
     return None
 
 
-def transform(path, st, acc, dfl, router, owners):
+def locked_rel(path, locked):
+    """The LOCKED_RELS entry this path is, for an agent named in `locked`; None otherwise."""
+    a = os.path.join(ROOT, 'agents') + '/'
+    if not path.startswith(a):
+        return None
+    name, _, rel = path[len(a):].partition('/')
+    return rel if name in locked and rel in LOCKED_RELS else None
+
+
+def lock_config(path, st, target, router, owners):
+    """The router owns the entry; the agent keeps read (and enter, on the directory), never write."""
+    uid, gid, flags, new, newd = target
+    is_dir = stat.S_ISDIR(st.st_mode)
+    owner = owners.get(tree_owner(path))
+    drop = {router.uid} | ({owner.uid} if owner else set())
+    out = [(t, i, p) for t, i, p in new if t not in (UO, M) and not (t == U and i in drop)]
+    out.append((UO, 0, 7 if is_dir else 6))
+    if owner:
+        out.append((U, owner.uid, 5 if is_dir else 4))
+    mask = 0
+    for t, _, p in out:
+        if t in (U, G, GO):
+            mask |= p
+    if any(t in (U, G) for t, _, _ in out):
+        out.append((M, 0, mask))
+    return router.uid, gid, flags, out, newd
+
+
+def transform(path, st, acc, dfl, router, owners, locked=frozenset()):
     """Return (uid, gid, flags, access, default) for the target state."""
+    t = _transform(path, st, acc, dfl, router, owners)
+    return lock_config(path, st, t, router, owners) if locked_rel(path, locked) else t
+
+
+def _transform(path, st, acc, dfl, router, owners):
     mode = st.st_mode
     owner_name = tree_owner(path)
     in_agent_tree = path.startswith(os.path.join(ROOT, 'agents') + '/')
@@ -208,6 +248,12 @@ def roots():
 
 def walk(top, blind):
     yield top
+    # a file root (--gyoker on one file, e.g. an agent's .mcp.json) is itself the whole walk
+    try:
+        if not stat.S_ISDIR(os.lstat(top).st_mode):
+            return
+    except OSError:
+        return
     stack = [top]
     while stack:
         d = stack.pop()
@@ -248,7 +294,13 @@ def main():
     ap.add_argument('-o', '--out')
     ap.add_argument('--gyoker', action='append', default=[],
                     help='walk these roots instead of the fleet trees (for the throwaway restore test)')
+    ap.add_argument('--csak-zart', action='store_true',
+                    help='list only the --zart-konfig entries (mentes and cel): a narrow restore that touches nothing else')
+    ap.add_argument('--zart-konfig', action='append', default=[], metavar='AGENS',
+                    help='this agent\'s .claude, settings.json, settings.local.json and .mcp.json: the router owns them, the agent only reads (B53)')
     a = ap.parse_args()
+    if a.csak_zart and not a.zart_konfig:
+        ap.error('--csak-zart needs --zart-konfig')
     if a.mode == 'parse':
         parse(a.file)
         return
@@ -263,6 +315,8 @@ def main():
     with out:
         for top in (a.gyoker or roots()):
             for p in walk(top, blind):
+                if a.csak_zart and not locked_rel(p, frozenset(a.zart_konfig)):
+                    continue
                 try:
                     st = os.lstat(p)
                 except OSError:
@@ -275,7 +329,7 @@ def main():
                 if a.mode == 'mentes':
                     out.write(fmt(p, st.st_uid, st.st_gid, flags, cur_acc, cur_dfl))
                 else:
-                    t = transform(p, st, cur_acc if acc else None, cur_dfl, router, owners)
+                    t = transform(p, st, cur_acc if acc else None, cur_dfl, router, owners, frozenset(a.zart_konfig))
                     norm = lambda e: sorted(e) if e else e
                     if (t[0], t[1], t[2], norm(t[3]), norm(t[4])) != \
                             (st.st_uid, st.st_gid, flags, norm(cur_acc), norm(cur_dfl)):

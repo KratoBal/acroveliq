@@ -189,6 +189,38 @@ nogroup = chk.FakeStat(stat.S_IFREG | 0o604, 1004, 1015)
 check('csoport-egyezes nelkul az other dont', chk.allowed(nogroup, None, P, chk.R)
       and not chk.allowed(nogroup, None, P, chk.W))
 
+print('6. --zart-konfig: a webolvaso sajat konfigja a routere, az agens csak olvas (B53, b53-b45-webolvaso-szukites)')
+BTREE = acl.ROOT + '/agents/barracuda'
+LOCK = frozenset({'barracuda'})
+barra = OWNERS['agent-barracuda']
+# the live shape (measured 2026-12-06): settings.json marveen:fleet, the agent's NAMED rwx entry, mask rw-
+live_settings = [(UO, 0, 6), (U, 1000, 7), (U, 1003, 7), (GO, 0, 5), (G, FLEET, 5), (M, 0, 6), (O, 0, 4)]
+for rel in ('.claude/settings.json', '.claude/settings.local.json', '.mcp.json'):
+    uid, gid, flags, new, newd = acl.transform(BTREE + '/' + rel, St(stat.S_IFREG | 0o664, 1000), live_settings, None, ROUTER, OWNERS, LOCK)
+    check(f'{rel}: a tulajdonos a router', uid == 1000)
+    check(f'{rel}: az agens olvas, nem ir', eff_for(new, gid, barra) == 4)
+    check(f'{rel}: a router ir (tulajdonoskent)', ents(new, UO) == [(UO, 0, 6)])
+    check(f'{rel}: a masik agens nem ir', not eff_for(new, gid, other_agent) & 2)
+# the .claude directory: today agent-barracuda owns it (rwx); without its write no rename replaces a file in it
+live_dir = [(UO, 0, 7), (U, 1000, 7), (GO, 0, 5), (G, FLEET, 5), (M, 0, 7), (O, 0, 5)]
+uid, gid, flags, new, newd = acl.transform(BTREE + '/.claude', St(stat.S_IFDIR | 0o2775, 1003), live_dir, None, ROUTER, OWNERS, LOCK)
+check('.claude: a tulajdonos a router', uid == 1000)
+check('.claude: az agens belep es olvas, nem ir (nincs atnevezes benne)', eff_for(new, gid, barra) == 5)
+check('.claude: a setgid megmarad', flags & stat.S_ISGID)
+# what is NOT locked stays as before: another file in the tree, and the same file of an agent not named
+uid, gid, flags, new, newd = acl.transform(BTREE + '/CLAUDE.md', St(stat.S_IFREG | 0o664, 1003), live_settings, None, ROUTER, OWNERS, LOCK)
+check('a fa tobbi fajlja nem zarul: az agens ir', eff_for(new, gid, barra) & 2 and uid == 1003)
+uid, gid, flags, new, newd = acl.transform(TREE + '/.claude/settings.json', St(stat.S_IFREG | 0o664, 1000), [(UO, 0, 6), (U, 1000, 7), (U, 1004, 7), (GO, 0, 5), (G, FLEET, 5), (M, 0, 6), (O, 0, 4)], None, ROUTER, OWNERS, LOCK)
+check('egy nem megnevezett agens (murena) sajat settings.json-ja nem zarul', eff_for(new, gid, OWNERS['agent-murena']) & 2)
+check('a .claude/skills alatti fajl nem zarul', acl.locked_rel(BTREE + '/.claude/skills/x/SKILL.md', LOCK) is None)
+check('kapcsolo nelkul semmi nem zarul', acl.locked_rel(BTREE + '/.mcp.json', frozenset()) is None)
+# a file root (--gyoker <file>): the walk yields it, and it is not a blind spot
+import tempfile
+with tempfile.NamedTemporaryFile() as tf:
+    blind = []
+    got = list(acl.walk(tf.name, blind))
+    check('fajl-gyoker: maga a fajl, vakfolt nelkul', got == [tf.name] and blind == [])
+
 print()
 if failed:
     print(f'FAILED: {len(failed)}')
