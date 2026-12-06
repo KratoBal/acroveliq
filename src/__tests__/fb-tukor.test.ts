@@ -24,6 +24,7 @@ let graph: Graph
 let osLog: { path: string; auth: string | undefined; body: any }[]
 let osStore: Map<string, string>
 let osMode: 'ok' | 'deny'
+let osExtraCounts: Record<string, number>
 let graphServer: Server
 let osServer: Server
 let graphUrl = ''
@@ -67,7 +68,7 @@ function handleOs(req: IncomingMessage, res: ServerResponse) {
     }
     if (osMode === 'deny') return send(401, { message: 'Érvénytelen token.' })
     if (req.url === '/content/agent/mirror') {
-      const counts = { created: 0, updated: 0, unchanged: 0, skipped_own: 0, failed: 0 }
+      const counts: Record<string, number> = { created: 0, updated: 0, unchanged: 0, skipped_own: 0, failed: 0 }
       for (const item of body.items) {
         const fingerprint = JSON.stringify(item)
         if (!osStore.has(item.externalPostId)) counts.created += 1
@@ -75,7 +76,7 @@ function handleOs(req: IncomingMessage, res: ServerResponse) {
         else counts.updated += 1
         osStore.set(item.externalPostId, fingerprint)
       }
-      return send(201, { results: [], counts })
+      return send(201, { results: [], counts: { ...counts, ...osExtraCounts } })
     }
     if (req.url === '/content/agent/mirror/reconcile') return send(201, { complete: body.complete, discarded: 1 })
     send(404, {})
@@ -129,6 +130,7 @@ const reset = () => {
   osLog = []
   osStore = new Map()
   osMode = 'ok'
+  osExtraCounts = {}
 }
 
 describe('reading the Facebook page', () => {
@@ -227,6 +229,22 @@ describe('what is sent to the test OS', () => {
     const { code, out } = await run(['apply'])
     expect(code).toBe(2)
     expect(out).toContain('ACROPORA_CONTENT_MIRROR_TOKEN_IDS')
+  })
+})
+
+describe('the OS answer\'s outcomes', () => {
+  it('a held-back post (a possible own twin) is counted and explained, and an outcome the script does not know is printed and makes the run unclean', async () => {
+    reset()
+    osExtraCounts = { skipped_possible_own: 2 }
+    const known = await run(['apply'])
+    expect(known.out).toContain('lehetséges saját miatt kihagyva 2')
+    expect(known.out).toContain('MEGJEGYZÉS: 2 poszt kimaradt')
+    expect(known.out).not.toContain('ISMERETLEN')
+    reset()
+    osExtraCounts = { brand_new_outcome: 3 }
+    const unknown = await run(['apply'])
+    expect(unknown.out).toContain('ISMERETLEN KIMENET az OS válaszában: brand_new_outcome 3')
+    expect(unknown.code).toBe(1)
   })
 })
 

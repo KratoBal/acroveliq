@@ -243,7 +243,8 @@ def main(argv):
     token = read_file(".stage-content-agent-token")
     if not token:
         die("nincs olvasható teszt OS gépi tartalom-token (store/.stage-content-agent-token)")
-    counts = {"created": 0, "updated": 0, "unchanged": 0, "skipped_own": 0, "failed": 0}
+    counts = {"created": 0, "updated": 0, "unchanged": 0, "skipped_own": 0, "skipped_possible_own": 0, "failed": 0}
+    unknown = {}
     for start in range(0, len(items), BATCH):
         batch = items[start:start + BATCH]
         status, body = os_post(base, token, "/content/agent/mirror", {"channel": CHANNEL, "items": batch})
@@ -252,10 +253,19 @@ def main(argv):
         if status != 201 and status != 200:
             die("a teszt OS hibát adott (HTTP %d) a %d. tételnél: %s" % (status, start + 1, body.get("message", "")))
         for key, value in (body.get("counts") or {}).items():
-            if key in counts and isinstance(value, int):
+            if not isinstance(value, int):
+                continue
+            # egy ISMERETLEN kimenet nem tűnhet el az összesítésből (barracuda, #448): kiírjuk, és a futás nem tiszta
+            if key in counts:
                 counts[key] += value
-    print("OS (teszt): létrehozva %d, frissítve %d, változatlan %d, saját miatt kihagyva %d, hibás %d" % (
-        counts["created"], counts["updated"], counts["unchanged"], counts["skipped_own"], counts["failed"]))
+            else:
+                unknown[key] = unknown.get(key, 0) + value
+    print("OS (teszt): létrehozva %d, frissítve %d, változatlan %d, saját miatt kihagyva %d, lehetséges saját miatt kihagyva %d, hibás %d" % (
+        counts["created"], counts["updated"], counts["unchanged"], counts["skipped_own"], counts["skipped_possible_own"], counts["failed"]))
+    if counts["skipped_possible_own"]:
+        print("MEGJEGYZÉS: %d poszt kimaradt, mert egy azonosító nélküli saját tétel ugyanarra a napra esik (a tükör nem hoz létre ikret; a párosítás külön szelet)" % counts["skipped_possible_own"])
+    if unknown:
+        print("ISMERETLEN KIMENET az OS válaszában: %s (a szkript nem ismeri, az összesítés nem teljes)" % ", ".join("%s %d" % (k, v) for k, v in sorted(unknown.items())))
 
     reconciled = None
     if sched_complete and not sched_error:
@@ -270,7 +280,7 @@ def main(argv):
             print("ELTŰNT ÜTEMEZETTEK: az elvetés elbukott (HTTP %d)" % status)
     else:
         print("ELTŰNT ÜTEMEZETTEK: kimaradt, mert az ütemezett olvasás nem volt teljes (hiányos olvasásnál soha nem vetünk el)")
-    return 0 if (not incomplete and counts["failed"] == 0 and reconciled is not None) else 1
+    return 0 if (not incomplete and counts["failed"] == 0 and not unknown and reconciled is not None) else 1
 
 
 if __name__ == "__main__":
