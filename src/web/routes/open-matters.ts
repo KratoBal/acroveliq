@@ -4,6 +4,7 @@ import { acroveliqOpenMattersView } from '../acroveliq-host.js'
 import { callerOfContext } from '../field-gate.js'
 import { json } from '../http-helpers.js'
 import { listProjects } from '../../projects.js'
+import { storedTrust } from '../stored-trust.js'
 import type { RouteContext } from './types.js'
 
 // The open-matters summary (koord-munkamenet, plan item 1). See src/open-matters.ts.
@@ -19,6 +20,9 @@ import type { RouteContext } from './types.js'
 // dashboard port keeps the route rule's read access.
 //
 // Read-only: it only reads Task Core, handoff records, hot memories and kanban cards.
+//
+// B45: a token reader (an agent's session) gets the stored texts framed by their writer, as their own read paths
+// give them (open-matters.ts); the owner's session reads them as they are.
 
 export async function tryHandleOpenMatters(ctx: RouteContext): Promise<boolean> {
   const { res, path, method, url } = ctx
@@ -43,7 +47,11 @@ export async function tryHandleOpenMatters(ctx: RouteContext): Promise<boolean> 
     json(res, { error: 'only the JSON view here' }, 400)
     return true
   }
-  const out = buildOpenMatters(getDb(), { now: Math.floor(Date.now() / 1000), ...(project ? { project } : {}) })
+  const out = buildOpenMatters(getDb(), {
+    now: Math.floor(Date.now() / 1000),
+    ...(project ? { project } : {}),
+    ...(ctx.auth?.kind === 'token' ? { trust: storedTrust.make() } : {}),
+  })
   if (ctx.surface === 'acroveliq') {
     json(res, acroveliqOpenMattersView(out))
     return true

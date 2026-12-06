@@ -9,6 +9,9 @@ import {
 import { readAgentTeam } from '../agent-team.js'
 import { agentRunStateSnapshot } from '../agent-process.js'
 import { json, jsonMaybeGzip } from '../http-helpers.js'
+import { storedTrust } from '../stored-trust.js'
+import { frameStoredText, writerFramingReason } from '../../stored-text-trust.js'
+import { frameMessageForReader } from '../agent-message-wrap.js'
 import type { RouteContext } from './types.js'
 
 // Count "real" user turns (operator prompts, Telegram messages) in every
@@ -98,13 +101,19 @@ export async function tryHandleOverview(ctx: RouteContext): Promise<boolean> {
       }
     }
 
+    // B45: a token reader gets the stored snippets framed by their writer, the way their own read paths give them
+    // (/api/memories: memory-provenance.ts; /api/messages: frameMessageForReader); the owner's session reads them as
+    // they are. The snippet is cut BEFORE it is framed, so the cut never drops the closing tag.
+    const trust = ctx.auth?.kind === 'token' ? storedTrust.make() : null
     const activity: Array<{ icon: string; text: string; at: number }> = []
     try {
-      const memRows = db0.prepare("SELECT content, created_at, agent_id FROM memories ORDER BY created_at DESC LIMIT 6").all() as { content: string; created_at: number; agent_id: string }[]
+      const memRows = db0.prepare("SELECT content, created_at, agent_id, written_by, written_verified FROM memories ORDER BY created_at DESC LIMIT 6").all() as { content: string; created_at: number; agent_id: string; written_by: string | null; written_verified: number | null }[]
       for (const r of memRows) {
+        const snippet = `${r.content.slice(0, 80)}${r.content.length > 80 ? '…' : ''}`
+        const framed = trust && writerFramingReason(r, r.agent_id, trust) !== null
         activity.push({
           icon: 'memory',
-          text: `${r.agent_id}: ${r.content.slice(0, 80)}${r.content.length > 80 ? '…' : ''}`,
+          text: `${r.agent_id}: ${framed ? frameStoredText('memory', r.written_by || r.agent_id, snippet) : snippet}`,
           at: r.created_at * 1000,
         })
       }
@@ -112,9 +121,10 @@ export async function tryHandleOverview(ctx: RouteContext): Promise<boolean> {
     try {
       const msgRows = db0.prepare("SELECT from_agent, to_agent, content, created_at FROM agent_messages ORDER BY created_at DESC LIMIT 4").all() as { from_agent: string; to_agent: string; content: string; created_at: number }[]
       for (const r of msgRows) {
+        const snippet = `${r.content.slice(0, 60)}${r.content.length > 60 ? '…' : ''}`
         activity.push({
           icon: 'delegate',
-          text: `${r.from_agent} → ${r.to_agent}: ${r.content.slice(0, 60)}${r.content.length > 60 ? '…' : ''}`,
+          text: `${r.from_agent} → ${r.to_agent}: ${trust ? frameMessageForReader({ ...r, content: snippet }).content : snippet}`,
           at: r.created_at * 1000,
         })
       }
