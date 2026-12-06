@@ -1458,11 +1458,16 @@ print("%d | %s -> %s | %s | %s" % (
     m["id"], m.get("from_agent"), m.get("to_agent"), m.get("status"),
     time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(m.get("created_at", 0)))))
 print("-" * 78)
+# B45: the server frames a web reader's or an unknown sender's text <untrusted>, and says so in `trust`
+print("BIZALOM: %s" % (m.get("trust") or "nincs megadva (regi szerver)"))
 print(m.get("content") or "(ures)")
 r = m.get("result")
 if r:
     print("-" * 78)
-    print("EREDMENY (a lezaraskor irt nyugta, teljes szoveg):")
+    # B45 (#459): the closer is whoever the credential named, not necessarily the receiver
+    by = m.get("result_by") if m.get("result_verified") == 1 else None
+    print("EREDMENY (a lezaraskor irt nyugta, teljes szoveg; irta: %s; bizalom: %s):" % (
+        by or "ismeretlen (a szerver vagy nem azonositott hivo)", m.get("resultTrust") or "nincs megadva"))
     print(r)
 '
     ;;
