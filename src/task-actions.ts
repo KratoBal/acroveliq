@@ -32,6 +32,7 @@ import type Database from 'better-sqlite3'
 import { createAgentMessage } from './db.js'
 import { CLOSED_KINDS } from './open-matters.js'
 import { listProjects, projectResolver } from './projects.js'
+import { SESSION_WRITER } from './stored-text-trust.js'
 import {
   NON_STATE_SQL,
   TASK_PRIORITIES,
@@ -193,7 +194,9 @@ export function createOwnerTask(
   const who = (assignee as { value: string | null }).value
   const made = db.transaction((): { messageId: number | null } | null => {
     if (db.prepare('SELECT 1 FROM tasks WHERE id = ?').get(id)) return null
-    upsertTask(db, { id, project: projectId!, type: null, parent_task: null, variant: null, brief_ref: briefRef, title, goal, assignee: who, priority }, now)
+    // B45: the owner's own session writes the text (stored-writer.ts SESSION_WRITER)
+    upsertTask(db, { id, project: projectId!, type: null, parent_task: null, variant: null, brief_ref: briefRef, title, goal, assignee: who, priority,
+      writer: { by: SESSION_WRITER, verified: true } }, now)
     const added = addTaskEvent(db, {
       task_id: id,
       kind: 'owner_action',

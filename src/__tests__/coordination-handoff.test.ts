@@ -169,7 +169,8 @@ describe('POST /api/tasks names the keys it does not store', () => {
     POST does not actually store.
   */
   it('TASK-BODY-KEYS: every column the caller may set is a body key, and every body key is stored', async () => {
-    const SERVER_SET = ['created_at', 'updated_at']
+    // the text's writer is the server's, from the credential (B45, task-provenance.ts): never a body key
+    const SERVER_SET = ['created_at', 'updated_at', 'text_written_by', 'text_written_verified']
     const columns = (getDb().prepare('PRAGMA table_info(tasks)').all() as { name: string }[]).map((c) => c.name)
     const body: Record<string, unknown> = {
       id: 'bk-1', project: 'acropora', type: 'experiment', parent_task: 'bk-parent', variant: 'v1', brief_ref: 'brief.md',
