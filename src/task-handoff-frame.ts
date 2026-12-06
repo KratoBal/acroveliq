@@ -11,7 +11,7 @@
 //     framed): it comes back as `extra_field_<n>`, its name and value together in one framed string.
 // A field added to the record tomorrow is therefore framed from the day it exists.
 //
-// STRUCTURAL, left as they are, on purpose: the task id, the status, the project, the kind, the phase, and the
+// STRUCTURAL, left as they are, on purpose (while the value looks structural, see STRUCTURAL_VALUE): the task id, the status, the project, the kind, the phase, and the
 // code state's repo, branch, head and deployed.branch/head. They are the fields a reader acts on mechanically
 // and the code state is re-measured on them (`verifyCodeState`, which runs on the RAW record before this is
 // applied), and the validator holds each to a character set that cannot carry a sentence: a repo and a branch
@@ -68,6 +68,13 @@ const RECORD: Level = {
   },
 }
 
+/**
+ * A structural string stays unframed only while it LOOKS structural: word characters, dot, colon, slash and dash, no
+ * space, a bounded length (barracuda, #456: `project` is stored as it came, so a task-less record could carry a sentence
+ * there). Anything else is framed like any other text.
+ */
+const STRUCTURAL_VALUE = /^[\w./:-]{1,200}$/
+
 const asText = (value: unknown): string => (typeof value === 'string' ? value : JSON.stringify(value) ?? String(value))
 
 function frameValue(value: unknown, level: Level | undefined, frame: Frame): unknown {
@@ -88,7 +95,7 @@ function frameObject(obj: Record<string, unknown>, level: Level, frame: Frame): 
       out[`extra_field_${extra}`] = frame(`${key}: ${asText(value)}`)
       continue
     }
-    if (level.structural?.includes(key) && typeof value === 'string') {
+    if (level.structural?.includes(key) && typeof value === 'string' && STRUCTURAL_VALUE.test(value)) {
       out[key] = value
       continue
     }
