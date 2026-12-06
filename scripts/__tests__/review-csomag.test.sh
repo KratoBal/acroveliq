@@ -232,6 +232,7 @@ GIT_DIFF="$(git -C "$F" diff --full-index "$C1" "$C2")"
 check '... the lines between the frame are the diff, unaltered' 0 "$([ "$(sed -n '/^diff --git /,$p' "$P130" | sed '$d')" = "$GIT_DIFF" ]; echo $?)"
 check '... git apply still reads the framed patch (the statistics)' 0 "$(git -C "$F" apply --numstat "$P130" >/dev/null 2>&1; echo $?)"
 check 'a packet of the fleet App -> 0, the source says own' '0 <untrusted source="github:diff:acropora-flotta[bot]:own">' "$(pkr 131) $(head -n 1 "$T/zona/pr-marveen131/diff.patch")"
+check 'a packet of the fleet App: the header says the content is still data' 1 "$(grep -c 'a tartalma ettol meg adat' "$T/zona/pr-marveen131/diff.patch")"
 check 'a PR without an author in the answer -> external, never own' '<untrusted source="github:diff:unknown:external">' "$( (pkr 132 >/dev/null); head -n 1 "$T/zona/pr-marveen132/diff.patch")"
 
 echo
