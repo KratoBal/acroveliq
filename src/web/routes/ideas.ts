@@ -7,6 +7,7 @@ import { readBody, json } from '../http-helpers.js'
 import { getEffectiveSettingValue } from '../../settings-store.js'
 import type { RouteContext } from './types.js'
 import { writerOf } from '../stored-writer.js'
+import { cardFramingReason, presentCardRow, countFramed } from '../../card-provenance.js'
 import { storedTrust } from '../stored-trust.js'
 import { presentComment } from '../../comment-provenance.js'
 
@@ -17,6 +18,15 @@ function getIdea(id: string): IdeaRow | undefined {
 }
 
 const VALID_PRIORITIES = new Set(['low', 'normal', 'high', 'urgent'])
+
+/**
+ * The writer a card made FROM an idea carries: the idea's own recorded writer (B45). A card promoted from a web reader's idea is
+ * the web reader's text, whoever clicks "promote"; an idea with no recorded writer (before the column) gives a card with none,
+ * the same limit as the card.
+ */
+function ideaWriter(idea: { text_written_by?: string | null; text_written_verified?: number }): { by: string; verified: boolean } | undefined {
+  return idea.text_written_by ? { by: idea.text_written_by, verified: idea.text_written_verified === 1 } : undefined
+}
 
 export async function tryHandleIdeas(ctx: RouteContext): Promise<boolean> {
   const { req, res, path, method, url } = ctx
@@ -32,7 +42,14 @@ export async function tryHandleIdeas(ctx: RouteContext): Promise<boolean> {
     const category = url.searchParams.get('category') || undefined
     const ideas = listIdeas({ status, category })
     const staleCutoff = Math.floor(Date.now() / 1000) - IDEA_STALE_DAYS * 86400
-    json(res, ideas.map(i => ({ ...i, stale: i.status === 'new' && i.updated_at < staleCutoff })))
+    // B45: a token reader gets an idea's title and description framed when its recorded writer is not trusted
+    // (card-provenance.ts, the card decision); the owner's dashboard session gets every idea as it is
+    const trust = storedTrust.make()
+    const frame = ctx.auth?.kind === 'token'
+    const out = ideas.map(i => ({ ...presentCardRow(i, trust, frame, 'idea'), stale: i.status === 'new' && i.updated_at < staleCutoff }))
+    const framedIdeas = countFramed(out)
+    if (framedIdeas > 0) res.setHeader('X-Stored-Text-Framed', String(framedIdeas))
+    json(res, out)
     return true
   }
 
@@ -76,7 +93,7 @@ export async function tryHandleIdeas(ctx: RouteContext): Promise<boolean> {
       kanban_id: null,
       impact,
       effort,
-    })
+    }, writerOf(ctx, null, 'ideas.written_by'))
     json(res, { ok: true, id })
     return true
   }
@@ -108,7 +125,7 @@ export async function tryHandleIdeas(ctx: RouteContext): Promise<boolean> {
     }
     const current = getIdea(id)
     if (!current) { json(res, { error: 'Ötlet nem található' }, 404); return true }
-    if (updateIdea(id, data)) {
+    if (updateIdea(id, data, writerOf(ctx, null, 'ideas.written_by'))) {
       if (data.status && data.status !== current.status) {
         logIdeaStatusChange(id, current.status, data.status, MAIN_AGENT_ID)
       }
@@ -178,7 +195,7 @@ export async function tryHandleIdeas(ctx: RouteContext): Promise<boolean> {
       priority: 'normal',
       assignee: BOT_NAME,
       project: 'Fejlesztési ötletek',
-    })
+    }, ideaWriter(idea))
     logIdeaStatusChange(ideaId, idea.status, 'kanban', MAIN_AGENT_ID, `promote:${phase}`)
     updateIdea(ideaId, { status: 'kanban', kanban_id: cardId })
     json(res, { ok: true, kanban_id: cardId })
@@ -231,7 +248,10 @@ export async function tryHandleIdeas(ctx: RouteContext): Promise<boolean> {
       priority: 'normal',
       assignee: BOT_NAME,
       project: 'Fejlesztési ötletek',
-    })
+    }, ideaWriter(idea))
+    // the children are derived from the idea's text by a model (the breakdown step): an UNTRUSTED idea's writer goes on to
+    // them (as in the card breakdown accept); otherwise they are the caller's, like any card it writes
+    const childWriter = cardFramingReason(idea, storedTrust.make()) !== null ? ideaWriter(idea) : writerOf(ctx, null, 'ideas.written_by')
     const childIds: string[] = []
     for (const st of subtasks) {
       if (!st.title) continue
@@ -245,7 +265,7 @@ export async function tryHandleIdeas(ctx: RouteContext): Promise<boolean> {
         assignee: st.assignee || BOT_NAME,
         project: 'Fejlesztési ötletek',
         parent_id: parentId,
-      })
+      }, childWriter)
       childIds.push(childId)
     }
     logIdeaStatusChange(ideaId, idea.status, 'kanban', MAIN_AGENT_ID, `promote-breakdown:${childIds.length} subtasks`)
