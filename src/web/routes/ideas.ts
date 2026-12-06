@@ -6,6 +6,9 @@ import { logger } from '../../logger.js'
 import { readBody, json } from '../http-helpers.js'
 import { getEffectiveSettingValue } from '../../settings-store.js'
 import type { RouteContext } from './types.js'
+import { writerOf } from '../stored-writer.js'
+import { storedTrust } from '../stored-trust.js'
+import { presentComment } from '../../comment-provenance.js'
 
 type IdeaRow = import('../../db.js').IdeaBoxRow
 
@@ -128,7 +131,13 @@ export async function tryHandleIdeas(ctx: RouteContext): Promise<boolean> {
 
   if (commentsMatch && method === 'GET') {
     const ideaId = decodeURIComponent(commentsMatch[1])
-    json(res, { comments: getIdeaComments(ideaId) })
+    // B45: as the kanban comments (comment-provenance.ts)
+    const trust = storedTrust.make()
+    const frame = ctx.auth?.kind === 'token'
+    const comments = getIdeaComments(ideaId).map((c) => presentComment(c, 'idea-comment', trust, frame))
+    const framedCount = comments.filter((c) => c.provenance.framed).length
+    if (framedCount > 0) res.setHeader('X-Stored-Text-Framed', String(framedCount))
+    json(res, { comments })
     return true
   }
 
@@ -139,7 +148,10 @@ export async function tryHandleIdeas(ctx: RouteContext): Promise<boolean> {
     if (!content || typeof content !== 'string' || !content.trim()) {
       json(res, { error: 'content required' }, 400); return true
     }
-    const comment = addIdeaComment(ideaId, author?.trim() || MAIN_AGENT_ID, content.trim())
+    const writer = writerOf(ctx, author, 'ideas.comment.author')
+    const bodyAuthor = author?.trim() || MAIN_AGENT_ID
+    const shownAuthor = writer.verified && writer.by && writer.by !== 'session' ? writer.by : bodyAuthor
+    const comment = addIdeaComment(ideaId, shownAuthor, content.trim(), writer)
     json(res, { ok: true, comment })
     return true
   }

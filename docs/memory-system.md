@@ -65,6 +65,23 @@ Mielőtt a Claude Code kontextusablaka tömörítődik, a `PreCompact` hook átn
 
 A dashboard memória-oldalán force-directed (HTML5 Canvas) gráf: zoom/pan, keresés-highlight, kattintásra kibontható panel, a kulcsszó-kapcsolatokat mutatja ágensek közt. A régi, embedding nélküli emlékek automatikusan (és `POST /api/memories/backfill`-lel manuálisan) kapnak vektort.
 
+### Ki írta, és hogyan jön vissza (Security Baseline B45)
+
+Egy emléknek két neve van, és nem ugyanaz: az `agent_id` a HATÓKÖR (kié az emlék; a kérés törzse nevezi meg, és az ágensek `shared`-be
+vagy másik ágens listájába is írnak), a `written_by` pedig az ÍRÓ, amit a szerver a hitelesítő adatból rögzít a mentéskor és a
+szerkesztéskor (`written_verified`: 1, ha a token nevezte meg). Az ágens saját tokenje az ágens nevét adja, akármit mond a törzs;
+a tulajdonos dashboard-munkamenete `session`; a közös token a törzs állítását viszi, hitelesítetlenül. Egy szerkesztés az írót a
+szerkesztőre cseréli (különben egy webet olvasó ágens egy megbízható emlék szövegét átírhatná a megbízható neve alatt). A
+`written_by` előtti sor írója NULL: az olvasó az `agent_id`-re esik vissza, és ezt `basis: "agent_id"`-val jelzi.
+
+Olvasáskor (`GET /api/memories`, `GET /api/memories/<id>`) minden sor kap egy `provenance`-t: `{author, verified, basis, framed, reason}`.
+Tokennel olvasó kapja a keretet: ha az író nem ismert ágens, vagy a megbízható biztonsági profilja szerint webet olvas, vagy a keresés
+elhasal (zár), a `content` és a `keywords` `<untrusted source="memory:<író>">` keretben jön (ugyanaz a szabály, mint az ágensüzenetnél,
+`team-trust.ts`, B52, és az átadó rekordnál, `docs/task-handoff.md`). A keretezett sorok számát az `X-Stored-Text-Framed` fejléc adja; a
+`fleet-api.sh memory-search` és a `fleet.py mem-search` ezt STDERR-re írja ki figyelmeztetésként (a stdout a JSON-tömb marad). A `GET /api/recall` (`?q=` és `?date=` ág) ugyanezeket a memóriasorokat adja, ezért ugyanígy keretez, ugyanazzal a fejléccel (barracuda, #458). NEM keretezett még, következő szelet: a recall `logs` (a napi napló sorai, szerzőjük a törzsből jön) és `comments`/`cards` részei. A
+tulajdonos saját dashboard-munkamenete a sort keret nélkül kapja, a `provenance`-szel (ott az `reason` megmondja, mi lett volna). A többi
+mező (azonosítók, kategória, idők, hatókör) érintetlen.
+
 ### API
 
 ```bash

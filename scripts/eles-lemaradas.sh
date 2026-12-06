@@ -48,11 +48,22 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 . "$(dirname "${BASH_SOURCE[0]}")/lib/github-token.sh"   # github_token <owner/repo> <role> (FLEET_GITHUB_APP)
 GH_TOK="$(github_token KratoBal/acropora-os olvas)" || exit 1
 
-GH_TOK="$GH_TOK" python3 - <<'PYEOF'
-import json, os, subprocess, urllib.error, urllib.request
+GH_TOK="$GH_TOK" ENVELOPE_LIB="$(dirname "${BASH_SOURCE[0]}")/lib/untrusted_envelope.py" python3 - <<'PYEOF'
+import importlib.util, json, os, re, subprocess, sys, urllib.error, urllib.request
 
 REPO = "KratoBal/acropora-os"
 TOK = os.environ.pop("GH_TOK", "").strip()
+# A commit's subject is its AUTHOR's text (for a squash merge: the PR's title), and the repository is public: it goes out
+# in the GitHub envelope that names the author (B44, task b44-github-bemenet), like pr-allas.sh's head subject.
+_espec = importlib.util.spec_from_file_location("untrusted_envelope", os.environ["ENVELOPE_LIB"])
+_envelope = importlib.util.module_from_spec(_espec)
+_espec.loader.exec_module(_envelope)
+# The API base can be pointed at a local stand-in for the tests (GITHUB_API_URL), but only api.github.com or a loopback
+# address: the token goes with the request (the same rule as gepi-review-ellenor.py).
+API = os.environ.get("GITHUB_API_URL", "https://api.github.com").rstrip("/")
+if not re.match(r"^(https://api\.github\.com|http://(127\.0\.0\.1|localhost)(:\d+)?)$", API):
+    print("HIBA: a GITHUB_API_URL csak api.github.com vagy helyi cim lehet, ez all benne: %s" % API)
+    sys.exit(2)
 
 # name, health url  (a commerce szandekosan itt all, hogy a hianya LATSZODJON)
 TARGETS = [
@@ -73,7 +84,7 @@ def health(url):
 
 def compare(base, head="main"):
     req = urllib.request.Request(
-        "https://api.github.com/repos/%s/compare/%s...%s" % (REPO, base, head),
+        "%s/repos/%s/compare/%s...%s" % (API, REPO, base, head),
         headers={"Authorization": "Bearer " + TOK, "Accept": "application/vnd.github+json"},
     )
     try:
@@ -106,7 +117,8 @@ for name, url in TARGETS:
         # latszik a zonaja, rosszabb, mint egy megjelolt UTC ertek (a zonafajl mar
         # hazudott egyszer ezen a gepen, 2026-08-20).
         when = (c.get("commit", {}).get("committer") or {}).get("date", "")[:16].replace("T", " ")
-        print("      %s  %s UTC  %s" % (c["sha"][:8], when, msg[:70]))
+        author = (c.get("author") or {}).get("login")
+        print("      %s  %s UTC  %s" % (c["sha"][:8], when, _envelope.untrusted_github(msg[:70], "commit-subject", author)))
     if ahead > 5:
         print("      (csak az utolso ot latszik a %d-bol)" % ahead)
 print()

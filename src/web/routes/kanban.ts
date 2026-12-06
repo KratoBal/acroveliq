@@ -29,6 +29,9 @@ import { logger } from '../../logger.js'
 import { readBody, json, jsonMaybeGzip } from '../http-helpers.js'
 import { getEffectiveSettingValue } from '../../settings-store.js'
 import type { RouteContext } from './types.js'
+import { writerOf } from '../stored-writer.js'
+import { storedTrust } from '../stored-trust.js'
+import { presentComment } from '../../comment-provenance.js'
 
 // A headless agent cannot "drag" a card to done, so the dispatch hands it the
 // exact fleet-api.sh commands to (1) post a short, human-readable result summary as a
@@ -442,7 +445,14 @@ export async function tryHandleKanban(ctx: RouteContext): Promise<boolean> {
   const kanbanCommentsMatch = path.match(/^\/api\/kanban\/([^/]+)\/comments$/)
   if (kanbanCommentsMatch && method === 'GET') {
     const cardId = decodeURIComponent(kanbanCommentsMatch[1])
-    json(res, getKanbanComments(cardId))
+    // B45: a token reader gets a comment framed when its recorded WRITER is not trusted (comment-provenance.ts);
+    // the owner's dashboard session gets it bare, with the provenance next to it
+    const trust = storedTrust.make()
+    const frame = ctx.auth?.kind === 'token'
+    const presented = getKanbanComments(cardId).map((c) => presentComment(c, 'kanban-comment', trust, frame))
+    const framedCount = presented.filter((c) => c.provenance.framed).length
+    if (framedCount > 0) res.setHeader('X-Stored-Text-Framed', String(framedCount))
+    json(res, presented)
     return true
   }
   if (kanbanCommentsMatch && method === 'POST') {
@@ -461,7 +471,11 @@ export async function tryHandleKanban(ctx: RouteContext): Promise<boolean> {
     // to a real card into the human-facing `#<seq>` form before persistence
     // (#75 Cuzcoo dispatch). Random hex / non-matching tokens pass through.
     const normalizedContent = normalizeKanbanRefs(content, getKanbanSeqByIdPrefix)
-    json(res, addKanbanComment(cardId, author, normalizedContent))
+    // B45: the server records the WRITER from the credential; the display name is the credential's too when it names
+    // an agent (an agent's token overrides a different `author` in the body), the body's for the owner's session
+    const writer = writerOf(ctx, author, 'kanban.comment.author')
+    const shownAuthor = writer.verified && writer.by && writer.by !== 'session' ? writer.by : author
+    json(res, addKanbanComment(cardId, shownAuthor, normalizedContent, writer))
     return true
   }
 

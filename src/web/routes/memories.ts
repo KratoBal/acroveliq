@@ -8,6 +8,9 @@ import { MAIN_AGENT_ID, ALLOWED_CHAT_ID, OLLAMA_URL, APP_TZ } from '../../config
 import { logger } from '../../logger.js'
 import { readBody, json, jsonMaybeGzip } from '../http-helpers.js'
 import type { RouteContext } from './types.js'
+import { writerOf } from '../stored-writer.js'
+import { storedTrust } from '../stored-trust.js'
+import { presentMemory } from '../../memory-provenance.js'
 
 // Canonical memory categories. Kept in sync with the DB CHECK constraint in
 // src/db.ts so the API rejects bad values before they even reach SQLite.
@@ -65,6 +68,9 @@ export function parseMemoryLimit(raw: string | null): { limit: number; capped: b
   return n > MEMORY_LIST_MAX ? { limit: MEMORY_LIST_MAX, capped: true } : { limit: n, capped: false }
 }
 
+/** The memory reads' trust context (src/web/stored-trust.ts), under the name the tests set. */
+export const memoryTrust = storedTrust
+
 export async function tryHandleMemories(ctx: RouteContext): Promise<boolean> {
   const { req, res, path, method, url } = ctx
 
@@ -95,7 +101,8 @@ export async function tryHandleMemories(ctx: RouteContext): Promise<boolean> {
       data.content.trim(),
       category,
       data.keywords || undefined,
-      true
+      true,
+      writerOf(ctx, data.agent_id),
     )
     json(res, { ok: true, id: result.id })
     return true
@@ -153,7 +160,14 @@ export async function tryHandleMemories(ctx: RouteContext): Promise<boolean> {
     // and defeat staleness detection.
     if (q && results.length) touchMemoriesAccessed(results.map(m => m.id))
 
-    const formatted = results.map(m => ({
+    // B45: a token reader (an agent, or the shared token) gets the writer's text framed when the writer is not
+    // trusted; the owner's own dashboard session gets the rows as they are, with the provenance next to them.
+    const frame = ctx.auth?.kind === 'token'
+    const trust = memoryTrust.make()
+    const presented = results.map(m => presentMemory(m, trust, frame))
+    const framedCount = presented.filter(m => m.provenance.framed).length
+    if (framedCount > 0) res.setHeader('X-Stored-Text-Framed', String(framedCount))
+    const formatted = presented.map(m => ({
       ...m,
       embedding: undefined,
       created_label: new Date(m.created_at * 1000).toLocaleString('hu-HU', { timeZone: APP_TZ }),
@@ -173,6 +187,7 @@ export async function tryHandleMemories(ctx: RouteContext): Promise<boolean> {
     }
 
     const agentId = agent_id || MAIN_AGENT_ID
+    const writer = writerOf(ctx, agent_id)
     const stats = { hot: 0, warm: 0, cold: 0, shared: 0 }
     let imported = 0
 
@@ -197,7 +212,7 @@ export async function tryHandleMemories(ctx: RouteContext): Promise<boolean> {
       const chunk = chunks[i]
 
       if (!categorizeModel) {
-        saveAgentMemory(agentId, chunk, 'warm', '', true)
+        saveAgentMemory(agentId, chunk, 'warm', '', true, writer)
         stats.warm++
         imported++
         continue
@@ -245,7 +260,7 @@ Respond ONLY with JSON, nothing else:
           // Default to warm if parsing fails
         }
 
-        saveAgentMemory(agentId, chunk, tier, keywords, true)
+        saveAgentMemory(agentId, chunk, tier, keywords, true, writer)
         stats[tier as keyof typeof stats]++
         imported++
 
@@ -253,7 +268,7 @@ Respond ONLY with JSON, nothing else:
           await new Promise(r => setTimeout(r, 200))
         }
       } catch {
-        saveAgentMemory(agentId, chunk, 'warm', '', true)
+        saveAgentMemory(agentId, chunk, 'warm', '', true, writer)
         stats.warm++
         imported++
       }
@@ -287,8 +302,10 @@ Respond ONLY with JSON, nothing else:
     const id = parseInt(memUpdateMatch[1], 10)
     const m = getDb().prepare('SELECT * FROM memories WHERE id = ?').get(id) as Memory | undefined
     if (!m) { json(res, { error: 'Not found' }, 404); return true }
+    const presented = presentMemory(m, memoryTrust.make(), ctx.auth?.kind === 'token')
+    if (presented.provenance.framed) res.setHeader('X-Stored-Text-Framed', '1')
     json(res, {
-      ...m,
+      ...presented,
       embedding: undefined,
       created_label: new Date(m.created_at * 1000).toLocaleString('hu-HU', { timeZone: APP_TZ }),
       accessed_label: new Date(m.accessed_at * 1000).toLocaleString('hu-HU', { timeZone: APP_TZ }),
@@ -299,7 +316,7 @@ Respond ONLY with JSON, nothing else:
     const id = parseInt(memUpdateMatch[1], 10)
     const body = await readBody(req)
     const { content, category, tier, agent_id, keywords } = JSON.parse(body.toString()) as { content: string; category?: string; tier?: string; agent_id?: string; keywords?: string }
-    if (updateMemory(id, content, tier || category, agent_id, keywords)) { json(res, { ok: true }); return true }
+    if (updateMemory(id, content, tier || category, agent_id, keywords, writerOf(ctx, agent_id))) { json(res, { ok: true }); return true }
     json(res, { error: 'Memory not found' }, 404)
     return true
   }
