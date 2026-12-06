@@ -59,6 +59,7 @@ import {
   logConfigChange,
 } from '../../db.js'
 import { notifySecurityEvent } from '../../notify.js'
+import { breakGlassNotice } from '../break-glass-throttle.js'
 import { tokenAgent } from '../actor-claims.js'
 import type { RouteContext } from './types.js'
 
@@ -267,7 +268,14 @@ export async function tryHandleAuth(ctx: RouteContext): Promise<boolean> {
       logger.warn({ caller: caller ?? auth.actor ?? null }, 'password reset by bearer token refused: the HTTP break-glass is off')
       // the target name is the caller's text: only name characters reach the owner's channel
       const shown = target.replace(/[^\w.@-]/g, '?') || '?'
-      void notifySecurityEvent(`🔑 Elutasított jelszó-reset a dashboardon: a(z) "${caller ?? 'közös token'}" token a(z) "${shown}" felhasználó jelszavát próbálta átállítani. A jelszó NEM változott: tokennel HTTP-n nem állítható. Elfelejtett jelszónál, shellből: npm run dashboard-user -- reset-password <felhasználó>`)
+      // at most one notice per caller per 10 minutes; the ones refused in between come as one count when the window ends
+      // (break-glass-throttle.ts). The config log line above is written for EVERY attempt.
+      const who = caller ?? 'közös token'
+      breakGlassNotice(
+        who,
+        () => void notifySecurityEvent(`🔑 Elutasított jelszó-reset a dashboardon: a(z) "${who}" token a(z) "${shown}" felhasználó jelszavát próbálta átállítani. A jelszó NEM változott: tokennel HTTP-n nem állítható. Elfelejtett jelszónál, shellből: npm run dashboard-user -- reset-password <felhasználó>`),
+        (c, n) => void notifySecurityEvent(`🔑 Az utolsó 10 percben a(z) "${c}" token további ${n} jelszó-reset kísérletét utasította el a dashboard (egyenként a config naplóban: security.break_glass_password_reset_denied). A jelszó egyiknél sem változott.`),
+      )
       json(res, FORBIDDEN_KIND, 403)
       return true
     } else {
