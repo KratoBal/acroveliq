@@ -14,6 +14,11 @@ import { projectResolver, repoFits } from '../../projects.js'
 import { json, readBody } from '../http-helpers.js'
 import { taskCoreSettings } from './task-usage.js'
 import { claimActor } from '../actor-claims.js'
+import { presentHandoff } from '../../task-handoff-frame.js'
+import type { StoredTextTrustContext } from '../../stored-text-trust.js'
+import { MAIN_AGENT_ID } from '../../config.js'
+import { isKnownAgent } from '../agent-config.js'
+import { agentReadsWeb } from '../agent-team.js'
 import type { RouteContext } from './types.js'
 
 // Structured task handoff (acrovelIQ token brief, item 3). See
@@ -35,6 +40,14 @@ function fleetProbe(): CodeStateProbe {
 
 /** Replaceable in tests; the route never talks to GitHub in a unit test. */
 export const handoffProbe = { make: fleetProbe }
+
+/**
+ * Who counts as a trusted author when a record is read back (B45, stored-text-trust.ts): the same
+ * decision the message router makes for a sender, from the TRUSTED security profile. Replaceable in tests.
+ */
+export const handoffTrust = {
+  make: (): StoredTextTrustContext => ({ mainAgentId: MAIN_AGENT_ID, isKnownAgent, readsWeb: agentReadsWeb }),
+}
 
 export async function tryHandleTaskHandoffs(ctx: RouteContext): Promise<boolean> {
   const { req, res, path, method, url } = ctx
@@ -101,12 +114,13 @@ export async function tryHandleTaskHandoffs(ctx: RouteContext): Promise<boolean>
       json(res, { error: `no handoff for task ${taskId}` }, 404)
       return true
     }
+    // The code state is measured on the RAW record; the frame (B45) is applied to what the reader gets.
     if (url.searchParams.get('verify') !== '1') {
-      json(res, stored)
+      json(res, presentHandoff(stored, handoffTrust.make()))
       return true
     }
     const check = await verifyCodeState(stored.record.code, handoffProbe.make())
-    json(res, { ...stored, check })
+    json(res, { ...presentHandoff(stored, handoffTrust.make()), check })
     return true
   }
 

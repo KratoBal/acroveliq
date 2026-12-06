@@ -64,5 +64,19 @@ bash /home/marveen/marveen/scripts/fleet-api.sh handoff-read <task_id>
 | `GET /api/tasks/<task>/handoffs/latest` | a legutolsó rekord |
 | `GET /api/tasks/<task>/handoffs/latest?verify=1` | a rekord és a `check`: `ok`, `mismatches`, `measured` |
 
+## Olvasáskor: a szerző szerinti keretezés (Security Baseline B45)
+
+Az olvasó út (`GET .../handoffs/latest`, `?verify=1`) minden válaszban `provenance`-t ad: `{author, framed, reason}`.
+A `author` a TOKENBŐL jön (nem a kérés törzséből). Ha a szerző nem ismert ágens, vagy a megbízható biztonsági profilja
+szerint webet olvas, vagy a keresés, ami ezt eldönti, elhasal (zár), a rekord SZÖVEGES mezői `<untrusted source="handoff:<szerző>">`
+keretben jönnek, és a válasz kap egy `untrusted_notice` mezőt (a keret jelentése, ugyanaz a szöveg, mint az üzenetútnál).
+Ugyanaz a szabály, mint az ágensüzeneteknél (`team-trust.ts`, B52): a címke a szerző PROFILJÁBÓL jön.
+
+Keretezve vannak: `task.goal`, `task.brief`, `state.summary`, `next_steps[].what/who`, `decisions[].what/who/where/quote`,
+`prohibitions[].what/source`, `next_step`, `files[]`, `open_questions`. Érintetlenek: `task.id`, `status`, `project`, `state.phase`
+és a teljes `code` (a kód-állapotot a szerver a keretezés ELŐTT, a nyers rekordon méri vissza). Egy megbízható szerző rekordja
+változatlan alakban jön (csak a `provenance` kerül mellé). A `fleet-api.sh handoff-read` a figyelmeztetést a rekord elé írja,
+és a szerző sorát megjelöli.
+
 A tábla `task_handoffs`, `task_id` kulccsal, idegen kulcs nélkül. Ha a feladat-tábla (a brief
 1. pontja) beolvad, a kulcs egy sorban hozzáköthető.

@@ -1,0 +1,62 @@
+// Trust decision and framing for STORED text read back into an agent's session (Security Baseline B45).
+//
+// An inter-agent message is framed on delivery (agent-message-wrap.ts, team-trust.ts): a sender whose
+// trusted security profile lets it read the web is <untrusted>, whoever the receiver is (B52). Text that
+// is STORED and read back later (a task handoff, and in the following slices the memory, the kanban
+// comments) went around that rule: it came back as plain JSON, so what a web-reading agent had written
+// into it reached the next session with no frame, the very text the message path would have framed.
+//
+// The rule here is the same one, applied to the AUTHOR of the stored text (the identity the server wrote
+// from the token, not a name the body declared):
+//
+//   frame it <untrusted>  when the author is not a known agent,
+//                         or its trusted profile reads the web,
+//                         or the lookup that decides it fails (closed);
+//   leave it as it is     otherwise (a text from a trusted author keeps its shape, so no consumer changes).
+//
+// The main agent as an author is not asked (as in team-trust.ts): its own profile denies the web tools, and
+// its handoffs must not hang on a profile lookup.
+//
+// Like team-trust.ts, this takes its dependencies as a context argument, so the decision is a pure function
+// that a test drives with plain data.
+
+import { wrapUntrusted, UNTRUSTED_PREAMBLE, sanitizeAgentIdent } from './prompt-safety.js'
+
+export interface StoredTextTrustContext {
+  mainAgentId: string
+  isKnownAgent(name: string): boolean
+  /** Does this agent's TRUSTED security profile let it read the web? */
+  readsWeb(name: string): boolean
+}
+
+/** Why a stored text is framed; null when it is left as it is. */
+export type FramingReason = 'unknown-author' | 'web-reader' | 'lookup-failed'
+
+/**
+ * Should text written by `author` be framed <untrusted> when it is read back? Returns the reason, or null
+ * when the author is a trusted one. A throw in the context closes: 'lookup-failed', never "trusted".
+ */
+export function framingReason(author: string, ctx: StoredTextTrustContext): FramingReason | null {
+  try {
+    if (!author) return 'unknown-author'
+    if (!ctx.isKnownAgent(author)) return 'unknown-author'
+    if (author === ctx.mainAgentId) return null
+    return ctx.readsWeb(author) ? 'web-reader' : null
+  } catch {
+    return 'lookup-failed'
+  }
+}
+
+/** What the reader gets next to the stored row: who wrote it, and whether (and why) it was framed. */
+export interface StoredTextProvenance {
+  author: string
+  framed: boolean
+  reason: FramingReason | null
+}
+
+/** One text, framed with its source (`handoff:<author>`); the tag scrub of wrapUntrusted applies. */
+export function frameStoredText(kind: string, author: string, text: string): string {
+  return wrapUntrusted(`${kind}:${sanitizeAgentIdent(author) || 'unknown'}`, text)
+}
+
+export { UNTRUSTED_PREAMBLE }
