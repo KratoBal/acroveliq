@@ -12,7 +12,9 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
   these red: a DIVERGED card issued anyway; --akkor-is-ki with no reason accepted, or the reason not recorded on the card;
   a card issued when the check could not look WITHOUT saying so; a card with no basis stamped or held up; a stamp written for
   a result the check did not produce; the stamp carrying a time (the server's clock is the only one); an OK card refused;
-  an ambiguous or unknown card id issued; the old assignment (the PUT) changed for a card with no basis.
+  an ambiguous or unknown card id issued; the old assignment (the PUT) changed for a card with no basis; a hand-back to the main
+  agent or to the owner measured or blocked (it used to be exempt only for the hard-coded name "acrobot": barracuda, review of
+  #450; acrobot 67345); a sub-agent's card no longer measured.
 */
 
 const root = mkdtempSync(join(tmpdir(), 'fleet-api-visszameres-'))
@@ -45,6 +47,9 @@ beforeAll(async () => {
   for (const f of ['fleet-api.sh', 'kartya-visszameres.py']) copyFileSync(join(process.cwd(), 'scripts', f), join(root, 'scripts', f))
   for (const f of ['kartya_visszameres.py', 'github_token.py']) copyFileSync(join(process.cwd(), 'scripts', 'lib', f), join(root, 'scripts', 'lib', f))
   writeFileSync(join(root, 'store', '.dashboard-token'), 'test-token')
+  // the measurement is for handing WORK to a sub-agent: only an agents/<name>/agent-config.json makes a name one
+  mkdirSync(join(root, 'agents', 'murena'), { recursive: true })
+  writeFileSync(join(root, 'agents', 'murena', 'agent-config.json'), '{}')
   writeFileSync(join(root, 'store', 'github-owner-token'), 'gh-test-token')
 
   github = createServer((req, res) => {
@@ -224,12 +229,27 @@ describe('the follow-up to #347 (barracuda 46012, acrobot 46015)', () => {
     expect(posted('/comments')).toEqual([])
   })
 
-  it('handing a card back to the main agent: no measurement, no stamp, no block, even on a diverged card', async () => {
-    const r = await run(['kanban-assign', 'bbbb2222', 'acrobot'])
-    expect(r.code).toBe(0)
-    expect(puts()).toEqual([{ method: 'PUT', path: '/api/kanban/bbbb2222', body: { assignee: 'acrobot' } }])
-    expect(posted('/measure')).toEqual([])
+  it('handing a card back to the main agent or to the owner: no measurement, no stamp, no block, even on a diverged card', async () => {
+    // acrobot here; another install's main agent; the owner (the kanban message escalates a main agent's own card to him)
+    for (const who of ['acrobot', 'marveen', 'Balázs']) {
+      requests = []
+      const r = await run(['kanban-assign', 'bbbb2222', who])
+      expect(r.code, who).toBe(0)
+      expect(puts(), who).toEqual([{ method: 'PUT', path: '/api/kanban/bbbb2222', body: { assignee: who } }])
+      expect(posted('/measure'), who).toEqual([])
+      expect(requests.filter((q) => q.method === 'GET'), who).toEqual([])
+    }
+  })
+
+  it('a name that only looks like a path is no sub-agent, and a sub-agent is measured whatever its case on the board', async () => {
+    requests = []
+    expect((await run(['kanban-assign', 'bbbb2222', '../agents/murena'])).code).toBe(0)
     expect(requests.filter((q) => q.method === 'GET')).toEqual([])
+    for (const who of ['murena', 'Murena']) {
+      requests = []
+      expect((await run(['kanban-assign', 'bbbb2222', who])).code, who).toBe(4)
+      expect(puts(), who).toEqual([])
+    }
   })
 
   it('only GitHub itself or a loopback address may receive the token: any other base is UNKNOWN and said', async () => {
