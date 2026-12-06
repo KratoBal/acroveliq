@@ -8,10 +8,9 @@ import { MAIN_AGENT_ID, ALLOWED_CHAT_ID, OLLAMA_URL, APP_TZ } from '../../config
 import { logger } from '../../logger.js'
 import { readBody, json, jsonMaybeGzip } from '../http-helpers.js'
 import type { RouteContext } from './types.js'
-import { claimActor } from '../actor-claims.js'
+import { writerOf } from '../stored-writer.js'
 import { storedTrust } from '../stored-trust.js'
-import { presentMemory, SESSION_WRITER } from '../../memory-provenance.js'
-import type { MemoryWriter } from '../../db.js'
+import { presentMemory } from '../../memory-provenance.js'
 
 // Canonical memory categories. Kept in sync with the DB CHECK constraint in
 // src/db.ts so the API rejects bad values before they even reach SQLite.
@@ -71,18 +70,6 @@ export function parseMemoryLimit(raw: string | null): { limit: number; capped: b
 
 /** The memory reads' trust context (src/web/stored-trust.ts), under the name the tests set. */
 export const memoryTrust = storedTrust
-
-/**
- * The writer the server records for a save or an edit (B45): the owner's dashboard session is `session`; an agent's
- * own token names the agent (a different body value is ignored and logged); the shared token in the logging
- * position keeps the body's claim, unverified; in an enforcing position the server writes `legacy-ismeretlen`.
- * `claimed` is the body's `agent_id`, the only name a body gives.
- */
-export function writerOf(ctx: Pick<RouteContext, 'auth' | 'accessMode'>, claimed: unknown): MemoryWriter {
-  if (ctx.auth?.kind === 'session') return { by: SESSION_WRITER, verified: true }
-  const claim = claimActor(ctx.auth, ctx.accessMode ?? 'naplo', claimed, 'memories.written_by')
-  return { by: claim.value, verified: claim.verified }
-}
 
 export async function tryHandleMemories(ctx: RouteContext): Promise<boolean> {
   const { req, res, path, method, url } = ctx

@@ -8,7 +8,8 @@
 //   - the frame leaving content or keywords bare, or the header that counts framed rows missing.
 import { describe, it, expect, vi, beforeAll, afterEach } from 'vitest'
 import { initDatabase, getDb } from '../db.js'
-import { memoryTrust, tryHandleMemories, writerOf } from '../web/routes/memories.js'
+import { memoryTrust, tryHandleMemories } from '../web/routes/memories.js'
+import { writerOf } from '../web/stored-writer.js'
 import { tryHandleRecall } from '../web/routes/recall.js'
 import { presentMemory, memoryAuthor } from '../memory-provenance.js'
 import type { StoredTextTrustContext } from '../stored-text-trust.js'

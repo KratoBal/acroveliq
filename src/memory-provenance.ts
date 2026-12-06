@@ -20,7 +20,9 @@
 
 import {
   frameStoredText,
-  framingReason,
+  SESSION_WRITER,
+  writerAuthor,
+  writerFramingReason,
   type FramingReason,
   type StoredTextTrustContext,
 } from './stored-text-trust.js'
@@ -36,17 +38,17 @@ export interface MemoryProvenance {
   reason: FramingReason | null
 }
 
-export const SESSION_WRITER = 'session'
+export { SESSION_WRITER }
 
 /** The author name and its basis for a row. */
 export function memoryAuthor(row: Pick<Memory, 'agent_id' | 'written_by'>): { author: string; basis: MemoryProvenance['basis'] } {
-  return row.written_by ? { author: row.written_by, basis: 'written_by' } : { author: row.agent_id, basis: 'agent_id' }
+  const { author, basis } = writerAuthor(row, row.agent_id)
+  return { author, basis: basis === 'written_by' ? 'written_by' : 'agent_id' }
 }
 
 /** Why this row's text should be framed, or null when it should not (the owner's own writing, a trusted agent). */
 export function memoryFramingReason(row: Pick<Memory, 'agent_id' | 'written_by' | 'written_verified'>, ctx: StoredTextTrustContext): FramingReason | null {
-  if (row.written_by === SESSION_WRITER && row.written_verified === 1) return null
-  return framingReason(memoryAuthor(row).author, ctx)
+  return writerFramingReason(row, row.agent_id, ctx)
 }
 
 /**
