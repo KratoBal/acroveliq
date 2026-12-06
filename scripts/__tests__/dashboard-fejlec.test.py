@@ -88,12 +88,11 @@ check('the error says the shared token is not used', 'NOT used for an agent' in 
 check('no token on stderr', 'PROBA-TOKEN' not in err, err)
 shutil.rmtree(root)
 
-print('2b. a caller that is no agent (root, cron, an unknown user): the shared one, loudly')
+print('2b. a caller that is no agent (root, an unknown user): an error naming what to give, NOT the shared one')
 root = fake_root(own=None, mapped=False)
 rc, out, err = run_as_stranger(root)
-check('exit 0', rc == 0, err)
-check('the shared token', out == 'Authorization: Bearer KOZOS-PROBA-TOKEN\n', repr(out))
-check('the fallback is said on stderr', 'using the shared token' in err, err)
+check('exit 1, no header', rc == 1 and out == '', f'rc={rc} out={out!r}')
+check('the error names MARVEEN_TOKEN_FILE', 'MARVEEN_TOKEN_FILE' in err, err)
 check('no token on stderr', 'PROBA-TOKEN' not in err, err)
 shutil.rmtree(root)
 
@@ -154,8 +153,8 @@ check('python: the install\'s owner without MAIN_AGENT_ID raises', r.returncode 
 shutil.rmtree(root)
 root = fake_root(own=None, mapped=False)
 r = py_resolver(root, 'stranger')
-check('python: a stranger (not an agent, not the owner) gets the shared path, loudly',
-      os.path.join(root, 'store', '.dashboard-token') in r.stdout and 'using the shared token' in r.stderr, r.stdout + r.stderr)
+check('python: a stranger (not an agent, not the owner) gets an error naming MARVEEN_TOKEN_FILE, not the shared path',
+      r.returncode != 0 and 'MARVEEN_TOKEN_FILE' in r.stderr and os.path.join(root, 'store', '.dashboard-token') not in r.stdout, r.stdout + r.stderr)
 shutil.rmtree(root)
 
 print('4. the fleet-helper (seed-skills/fleet-helper/scripts/fleet.py) presents the same own token')

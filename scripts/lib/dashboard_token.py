@@ -11,8 +11,9 @@ THREE CASES, and they are not the same (P0-1, task p01-legacy-uzenet-hivo, acrob
     token only hid it (the call then went out as "legacy" and, once the shared token is narrowed, was refused);
   - the install's owner while .env is unreadable or has no MAIN_AGENT_ID: DashboardTokenError. The old
     default "marveen" has no token file, so such a process silently used the shared token;
-  - a caller that is no agent at all (root, cron, an unknown user): the shared store/.dashboard-token with one
-    line on stderr, as before, until the scripts that legitimately use it (docs/b28-titok-kivetel.md) are moved.
+  - a caller that is no agent at all (root, an unknown user; cron runs as the install's owner, so it is the first
+    case): DashboardTokenError naming what to give, unless MARVEEN_TOKEN_FILE names a readable, non-empty token
+    file, which is then used. The shared store/.dashboard-token is NOT handed out any more (B3).
 The error message is also written to stderr before it is raised. That leaves a trace for a caller that swallows
 the exception (thirteen callers do, `except Exception`, and take the shared path: eight hooks, fleet-doctor.py,
 fleet-state.py, heartbeat-metrics.sh, pr-beolvaszt.sh, task-last-run.sh), but for a HOOK that trace is only in its
@@ -100,11 +101,17 @@ def token_file(root, user=None):
             "used for an agent; ask the main agent to issue it (scripts/issue-agent-token.ts)"
             % (agent, user or "?", path)
         )
-    print(
-        "dashboard-token: no agent for user %s, using the shared token" % (user or "?"),
-        file=sys.stderr,
+    # a caller that is no agent at all (root, an unknown user) has NO identity to present: it names the token
+    # file itself, explicitly (acrobot, B3)
+    explicit = os.environ.get("MARVEEN_TOKEN_FILE", "")
+    if explicit:
+        if os.access(explicit, os.R_OK) and os.path.isfile(explicit) and os.path.getsize(explicit) > 0:
+            return explicit
+        _fail("MARVEEN_TOKEN_FILE (%s) is missing, unreadable or empty" % explicit)
+    _fail(
+        "user %s is no agent, so there is no token to present for it: name one explicitly with "
+        "MARVEEN_TOKEN_FILE=<path of a token file> (the shared token is not handed out)" % (user or "?")
     )
-    return os.path.join(root, "store", ".dashboard-token")
 
 
 def own_token_path(root, user=None):
@@ -112,8 +119,9 @@ def own_token_path(root, user=None):
 
     For callers that must carry on without a token (a hook must not stop the agent): they get the reason to
     report and decide what to do. token_file() raises DashboardTokenError for an agent whose own token is
-    missing; for a caller that is no agent at all it still returns the shared path (loudly), which is refused
-    here by its location, because the own tokens live in store/tokens/."""
+    missing, and for a caller that is no agent at all unless MARVEEN_TOKEN_FILE names a file; such a named file is
+    refused here by its location (an explicit file is not the caller's OWN token: the own tokens live in
+    store/tokens/)."""
     try:
         path = token_file(root, user)
     except OSError:
@@ -121,7 +129,7 @@ def own_token_path(root, user=None):
     except Exception as e:
         return None, "the token resolver failed (%s)" % type(e).__name__
     if os.path.basename(os.path.dirname(path)) != "tokens":
-        return None, "no own dashboard token (only the shared one exists, and it is not used)"
+        return None, "no own dashboard token (the token file named by MARVEEN_TOKEN_FILE is not an own token, and it is not used here)"
     return path, None
 
 

@@ -50,14 +50,14 @@ function viaPython(root: string, env: NodeJS.ProcessEnv = process.env) {
 }
 
 /** The same two resolvers as a process that is neither an agent's user nor the install's owner. */
-function strangerBash(root: string) {
+function strangerBash(root: string, env: Record<string, string> = {}) {
   const probe = `. "${REPO}/scripts/lib/dashboard-token.sh"; _dashboard_token_owns() { return 1; }; dashboard_token_file "$1"`
-  const r = spawnSync('bash', ['-c', probe, '_', root], { encoding: 'utf8' })
+  const r = spawnSync('bash', ['-c', probe, '_', root], { encoding: 'utf8', env: { ...process.env, MARVEEN_TOKEN_FILE: '', ...env } })
   return { file: r.stdout.trim(), err: r.stderr.trim(), code: r.status }
 }
-function strangerPython(root: string) {
+function strangerPython(root: string, env: Record<string, string> = {}) {
   const probe = `import sys, os; sys.path.insert(0, "${REPO}/scripts/lib"); import dashboard_token as d; d.os.geteuid = lambda: 424242; print(d.token_file(sys.argv[1]))`
-  const r = spawnSync('python3', ['-c', probe, root], { encoding: 'utf8' })
+  const r = spawnSync('python3', ['-c', probe, root], { encoding: 'utf8', env: { ...process.env, MARVEEN_TOKEN_FILE: '', ...env } })
   return { file: r.stdout.trim(), err: r.stderr.trim(), code: r.status }
 }
 
@@ -93,13 +93,29 @@ describe.each([['bash', viaBash, strangerBash], ['python', viaPython, strangerPy
     }
   })
 
-  it('TOK-STRANGER: a caller that is no agent and not the owner (root, cron) still gets the shared one, loudly', () => {
+  it('TOK-STRANGER: a caller that is no agent and not the owner (root) gets an ERROR naming what to give, never the shared token', () => {
     const root = tree({ runAsUser: 'someone-else', mainAgent: 'boss' })
+    writeFileSync(join(root, 'store', '.dashboard-token'), 'KOZOS\n')
     const r = stranger(root)
-    expect(r.code).toBe(0)
-    expect(r.file).toBe(join(root, 'store', '.dashboard-token'))
-    expect(r.err.split('\n')).toHaveLength(1)
-    expect(r.err).toMatch(/no agent for user .*, using the shared token/)
+    expect(r.code).not.toBe(0)
+    expect(r.file).toBe('')
+    expect(r.err).toContain('MARVEEN_TOKEN_FILE')
+    expect(r.err).toContain('is no agent')
+    expect(r.err).not.toContain('KOZOS')
+  })
+
+  it('TOK-STRANGER-EXPLICIT: the same caller that NAMES a token file gets that file, and only that', () => {
+    const root = tree({ runAsUser: 'someone-else', mainAgent: 'boss' })
+    writeFileSync(join(root, 'store', '.dashboard-token'), 'KOZOS\n')
+    const named = join(root, 'eszkoz.token')
+    writeFileSync(named, 'ESZKOZ\n')
+    const r = stranger(root, { MARVEEN_TOKEN_FILE: named })
+    expect([r.code, r.file, r.err]).toEqual([0, named, ''])
+    // a named file that is not there is an error as well, not a fall back to the shared one
+    const missing = stranger(root, { MARVEEN_TOKEN_FILE: join(root, 'nincs.token') })
+    expect(missing.code).not.toBe(0)
+    expect(missing.file).toBe('')
+    expect(missing.err).toContain('MARVEEN_TOKEN_FILE')
   })
 
   it('TOK-MAIN-ENV: the install\'s owner whose .env names no main agent is an error (the old default "marveen" had no token file)', () => {

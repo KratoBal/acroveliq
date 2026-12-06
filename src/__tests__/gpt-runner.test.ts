@@ -921,7 +921,8 @@ describe('gpt-runner controller channel on the host (host/csatorna.sh) against f
     mkdirSync(join(dir, 'opt', 'src', 'gpt-runner', 'host'), { recursive: true })
     mkdirSync(join(dir, 'store'))
     mkdirSync(join(dir, 'allapot'))
-    writeFileSync(join(dir, 'store', '.dashboard-token'), 'x', { mode: 0o600 })
+    // NO shared dashboard token in the store, on purpose (B3): the runner token's owner comes from the store
+    // directory, so the script does not depend on a file that is being withdrawn
     writeFileSync(join(dir, 'opt', '.env'), 'GPT_FUTTATO_NODE_IMAGE=node@sha256:x\n', { mode: 0o600 })
     writeFileSync(join(dir, 'forras'), o.forras ?? '10.0.2.4')
     writeFileSync(join(dir, 'nyitott'), (o.nyitott ?? ['10.0.2.4:3420']).join('\n') + '\n')
