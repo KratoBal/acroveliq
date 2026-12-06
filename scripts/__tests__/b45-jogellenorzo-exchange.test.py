@@ -42,6 +42,7 @@ def check(name, ok, extra=''):
 
 FLEET = 60000
 USERS = {'agent-alfa': 60001, 'agent-beta': 60002, 'agent-gamma': 60003}
+ROUTER_UID = 60099
 
 
 class FakePwd:
@@ -53,6 +54,8 @@ class FakePwd:
     def getpwnam(name):
         if name in USERS:
             return types.SimpleNamespace(pw_name=name, pw_uid=USERS[name], pw_gid=FLEET)
+        if name == 'marveen':   # the router principal main() builds; the CI runner has no such user
+            return types.SimpleNamespace(pw_name=name, pw_uid=ROUTER_UID, pw_gid=ROUTER_UID)
         return real_pwd.getpwnam(name)
 
     @staticmethod
