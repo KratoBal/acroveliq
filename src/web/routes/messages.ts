@@ -19,6 +19,8 @@ import { normalizeKanbanRefs } from '../kanban-ref-normalize.js'
 import { parseQualifiedId, formatQualifiedId } from '../federation/address.js'
 import { getFederationConfig } from '../federation/config.js'
 import { LEGACY_ACTOR, claimActor, isServerSetSender } from '../actor-claims.js'
+import { writerOf } from '../stored-writer.js'
+import { SESSION_WRITER } from '../../stored-text-trust.js'
 import { frameMessageForReader } from '../agent-message-wrap.js'
 import type { RouteContext } from './types.js'
 
@@ -272,9 +274,10 @@ export async function tryHandleMessages(ctx: RouteContext): Promise<boolean> {
     const body = await readBody(req)
     const { status: newStatus, result, by: claimedBy } = JSON.parse(body.toString()) as { status: string; result?: string; by?: unknown }
     // Who closes it, from the credential (barracuda, #459): any token may close any message, so the
-    // result is stored with its author and read back framed by it, not by the receiver's trust.
-    const closer = claimActor(ctx.auth, ctx.accessMode ?? 'naplo', claimedBy, 'messages.result_by')
-    const closerName = closer.verified && closer.value ? closer.value : null
+    // result is stored with its author and read back framed by it, not by the receiver's trust. The
+    // writer is recorded like every stored text (stored-writer.ts): the owner's session is `session`.
+    const closer = writerOf(ctx, claimedBy, 'messages.result_by')
+    const closerName = !closer.verified || !closer.by ? null : closer.by === SESSION_WRITER ? OWNER_NAME : closer.by
 
     let ok = false
     if (newStatus === 'done') ok = markMessageDone(id, result, closer)
@@ -292,7 +295,8 @@ export async function tryHandleMessages(ctx: RouteContext): Promise<boolean> {
       // The notice goes in the CLOSER's name, so delivery frames the result by its real author: in the
       // receiver's name a third party's text arrived as the receiver's (<trusted-peer>; barracuda,
       // #459). A sender closing its own message gets no notice of its own words; a closer no
-      // credential names writes as LEGACY_ACTOR, which delivery frames <untrusted>.
+      // credential names writes as LEGACY_ACTOR, which delivery frames <untrusted>; the owner's
+      // session writes as OWNER_NAME, the name the dashboard composes its own messages with.
       if (done && closerName !== done.from_agent && shouldNotifyDelegator(done.from_agent, done.to_agent, done.content)) {
         const summary = result ? result.slice(0, 500) : '(nincs eredmény)'
         createAgentMessage(
