@@ -78,7 +78,7 @@ Olvasáskor (`GET /api/memories`, `GET /api/memories/<id>`) minden sor kap egy `
 Tokennel olvasó kapja a keretet: ha az író nem ismert ágens, vagy a megbízható biztonsági profilja szerint webet olvas, vagy a keresés
 elhasal (zár), a `content` és a `keywords` `<untrusted source="memory:<író>">` keretben jön (ugyanaz a szabály, mint az ágensüzenetnél,
 `team-trust.ts`, B52, és az átadó rekordnál, `docs/task-handoff.md`). A keretezett sorok számát az `X-Stored-Text-Framed` fejléc adja; a
-`fleet-api.sh memory-search` és a `fleet.py mem-search` ezt STDERR-re írja ki figyelmeztetésként (a stdout a JSON-tömb marad). A
+`fleet-api.sh memory-search` és a `fleet.py mem-search` ezt STDERR-re írja ki figyelmeztetésként (a stdout a JSON-tömb marad). A `GET /api/recall` (`?q=` és `?date=` ág) ugyanezeket a memóriasorokat adja, ezért ugyanígy keretez, ugyanazzal a fejléccel (barracuda, #458). NEM keretezett még, következő szelet: a recall `logs` (a napi napló sorai, szerzőjük a törzsből jön) és `comments`/`cards` részei. A
 tulajdonos saját dashboard-munkamenete a sort keret nélkül kapja, a `provenance`-szel (ott az `reason` megmondja, mi lett volna). A többi
 mező (azonosítók, kategória, idők, hatókör) érintetlen.
 

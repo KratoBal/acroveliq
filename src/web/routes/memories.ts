@@ -9,11 +9,9 @@ import { logger } from '../../logger.js'
 import { readBody, json, jsonMaybeGzip } from '../http-helpers.js'
 import type { RouteContext } from './types.js'
 import { claimActor } from '../actor-claims.js'
-import { isKnownAgent } from '../agent-config.js'
-import { agentReadsWeb } from '../agent-team.js'
+import { storedTrust } from '../stored-trust.js'
 import { presentMemory, SESSION_WRITER } from '../../memory-provenance.js'
 import type { MemoryWriter } from '../../db.js'
-import type { StoredTextTrustContext } from '../../stored-text-trust.js'
 
 // Canonical memory categories. Kept in sync with the DB CHECK constraint in
 // src/db.ts so the API rejects bad values before they even reach SQLite.
@@ -71,13 +69,8 @@ export function parseMemoryLimit(raw: string | null): { limit: number; capped: b
   return n > MEMORY_LIST_MAX ? { limit: MEMORY_LIST_MAX, capped: true } : { limit: n, capped: false }
 }
 
-/**
- * Who counts as a trusted writer when a memory is read back (B45, memory-provenance.ts): the same decision the
- * message router and the handoff read make, from the TRUSTED security profile. Replaceable in tests.
- */
-export const memoryTrust = {
-  make: (): StoredTextTrustContext => ({ mainAgentId: MAIN_AGENT_ID, isKnownAgent, readsWeb: agentReadsWeb }),
-}
+/** The memory reads' trust context (src/web/stored-trust.ts), under the name the tests set. */
+export const memoryTrust = storedTrust
 
 /**
  * The writer the server records for a save or an edit (B45): the owner's dashboard session is `session`; an agent's
