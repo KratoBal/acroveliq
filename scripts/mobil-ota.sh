@@ -244,6 +244,44 @@ if [ "$FEJ" != "$TAVOLI" ]; then
   exit 3
 fi
 
+# === A PRODUCTION KIADAS KERELEM, NEM PARANCS (B49, kartya 1b7759d6 mellett: task b49-kiadasi-ut-elokeszites) ===
+#
+# A production agra a flotta MAR NEM `eas update`-et hiv. Egy production kiadast egyetlen FAJL kezd:
+# apps/mobile/release/kerelem.json a main-re kerulve. Ezt a workflow (mobile-release.yml) kiveszi, a
+# `mobile-production` Environment a TULAJDONOS jovahagyasat keri, es csak azutan fut le, a kiado robot tokenjevel,
+# ami sehol maskor nem letezik. Itt a szkript a kerelem fajlt IRJA (ugyanaz az ellenorzo, amit a workflow hasznal),
+# es kiirja a PR-lepeseket. A preview ag valtozatlan: a fejleszto token (DEVELOPER) elo kiadasra nem kell.
+# A klonbol hiany eseten megallunk, es nem esunk vissza a kozvetlen kiadasra: a regi ut CSAK a 6. lepes elott el
+# (docs/MOBILE-RELEASE.md), es azt a kapcsolo valtasa (ennek a valtozasnak a beolvasztasa) vezeti ki.
+if [ "$MIT" = "kiadas" ] && [ "$AG_NEV" = "production" ]; then
+  KERELEM_MOD="$KLON/apps/mobile/release/kerelem.mjs"
+  KERELEM_FAJL="$KLON/apps/mobile/release/kerelem.json"
+  echo
+  if [ "$PLATFORM" != "all" ]; then
+    echo "MEGALLOK: a production kerelem mindig mindket platformra szol (OTA_PLATFORM=all). A '$PLATFORM' nem kerheto."
+    exit 5
+  fi
+  if [ ! -f "$KERELEM_MOD" ]; then
+    echo "MEGALLOK: a kiadasi kerelem-ut nincs a klonban ($KERELEM_MOD)."
+    echo "   A production kiadas kerelem fajlon megy (B49); huzd ra a main-t, vagy kerd Balazst a kezi utra:"
+    echo "     cd acropora-os && git pull --ff-only origin main && cd apps/mobile && npx eas-cli@24.8.0 update --branch production \\"
+    echo "       --environment production --platform all --message $(egyes "${UZENET:-<uzenet>}")"
+    exit 5
+  fi
+  if [ -z "$UZENET" ]; then
+    echo "MEGALLOK: a kiadashoz uzenet kell (a masodik argumentum): ebbol derul ki ket het mulva, MIT kuldtunk ki." >&2
+    exit 2
+  fi
+  node "$KERELEM_MOD" ir --tipus ota --uzenet "$UZENET" "$KERELEM_FAJL" || exit 5
+  echo
+  echo "--- a kovetkezo lepesek (ez MEG NEM kiadas) ---"
+  echo "  cd $KLON && git switch -c kiadas-kerelem-\$(date +%Y%m%d%H%M%S)"
+  echo "  cd $KLON && git add apps/mobile/release/kerelem.json && git commit -m \"mobile: production OTA request\""
+  echo "  PR: a kerelem fajl a main-re (barracuda review, acrobot beolvaszt); utana a mobile-production Environment"
+  echo "  jovahagyasa (Balazs egy koppintasa) adja ki. A kiadas utan: python3 /home/marveen/marveen/agents/murena/scripts/eas-update-verify.py <group-elotag>"
+  exit 0
+fi
+
 # ES A MASODIK ORZO, AMIT A FEJ-EGYEZES NEM FED LE: a NEM COMMITOLT valtozas.
 # Az `eas update` a MUNKAFABOL csomagol (a Metro a fajlrendszerbol olvas), nem a
 # git-bol -- tehat egy felkesz szerkesztes ugyanugy kimegy a telefonokra, mint

@@ -15,7 +15,8 @@
 #   - a klonnak a FRISS mainen kell allnia, kulonben a telefonra regi kod megy ki
 #
 # A KET PROFIL KULONBSEGE (eas.json), es ezt konnyu osszekeverni:
-#   production       iOS: TestFlightre megy. autoIncrement, eles API.
+#   production       iOS: autoIncrement, eles API. A TestFlightre KULDEST ez a szkript 2026-12-06 (B49) ota NEM vegzi
+#                    (nincs --auto-submit): az a kiadasi kerelem utjan megy, a tulajdonos jovahagyasaval.
 #   production-apk   Android: eles API ES kozvetlenul telepitheto APK.
 #   preview          a TESZT szerverre nez (api-staging). NEM ez kell, ha eles adat kell.
 #
@@ -31,7 +32,7 @@
 set -uo pipefail
 
 KLON="${MOBIL_KLON:-/home/marveen/work/acropora-os}"
-TOKEN_FILE="/home/marveen/marveen/store/.expo-token"
+TOKEN_FILE="${MOBIL_TOKEN_FILE:-/home/marveen/marveen/store/.expo-token}"   # a MOBIL_TOKEN_FILE csak a tesztnek kell (B49)
 MIT="${1:-}"
 
 if [ ! -f "$TOKEN_FILE" ]; then
@@ -78,7 +79,7 @@ inditas() {
   shift 2
   echo
   echo "=== $platform ($profil) ==="
-  npx --yes eas-cli@latest build \
+  npx --yes eas-cli@24.8.0 build \
     --platform "$platform" \
     --profile "$profil" \
     --non-interactive \
@@ -87,8 +88,9 @@ inditas() {
 
 allapot=0
 if [ "$MIT" = "ios" ] || [ "$MIT" = "mindketto" ]; then
-  # --auto-submit: a TestFlight feltoltes is utemezodik, kulon parancs nelkul.
-  inditas ios production --auto-submit || allapot=1
+  # B49: a fejlesztoi ut NEM kuld TestFlightre: nincs --auto-submit. A bekuldes a kiadasi kerelem utjan megy
+  # (`kerelem.mjs ir --tipus build-ios`, PR, a tulajdonos jovahagyasa a mobile-production Environmentben).
+  inditas ios production || allapot=1
 fi
 
 if [ "$MIT" = "android" ] || [ "$MIT" = "mindketto" ]; then
@@ -97,6 +99,9 @@ fi
 
 echo
 echo "--- utana ---"
+echo "  TestFlight:          ez a szkript NEM kuld be (B49); a bekuldes a kerelem fajlon megy:"
+echo "                       node $KLON/apps/mobile/release/kerelem.mjs ir --tipus build-ios $KLON/apps/mobile/release/kerelem.json"
+echo "                       (utana PR, review, beolvasztas, a tulajdonos jovahagyasa: docs/MOBILE-RELEASE.md)"
 echo "  a build UTJA:        bash /home/marveen/marveen/scripts/eas-feltoltes.sh"
 echo "  az Apple oldala:     bash /home/marveen/marveen/scripts/apple-build.sh"
 echo "  a maradek keret:     bash /home/marveen/marveen/scripts/eas-keret.sh"
