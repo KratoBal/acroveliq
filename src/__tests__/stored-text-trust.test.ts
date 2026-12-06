@@ -107,6 +107,63 @@ describe('frameRecordText', () => {
   })
 })
 
+describe('frameRecordText, framed by default (barracuda, #456)', () => {
+  // a record the validator would store as it came: elements with keys nobody defined, at every level
+  const WITH_EXTRAS = (): HandoffRecord => ({
+    ...record({
+      kind: 'coordination',
+      state: { phase: 'reszben', summary: 'half done', zz: 'state extra' } as never,
+      next_steps: [{ what: 'step', who: 'me', note: 'step extra' } as never],
+      open_questions: [{ from: 'acrobot', what: 'which?', hint: 'question extra' } as never],
+    }),
+    decisions: [{ what: 'decided', who: 'B', where: 'msg 1', x: 'decision extra' } as never],
+    prohibitions: [{ what: 'do not', source: 'msg 2', indok: 'prohibition extra' } as never],
+    code: { repo: 'o/r', branch: 'feat/x', head: 'aaaaaaa1', pr: 7, merged: false, y: 'code extra', deployed: { branch: 'live', head: 'bbbbbbb2', q: 'deployed extra' } } as never,
+    ...({ z: 'top extra' } as object),
+  })
+
+  const strings = (value: unknown, out: string[] = []): string[] => {
+    if (typeof value === 'string') out.push(value)
+    else if (Array.isArray(value)) value.forEach((v) => strings(v, out))
+    else if (value && typeof value === 'object') Object.values(value).forEach((v) => strings(v, out))
+    return out
+  }
+  const keys = (value: unknown, out: string[] = []): string[] => {
+    if (Array.isArray(value)) value.forEach((v) => keys(v, out))
+    else if (value && typeof value === 'object') for (const [k, v] of Object.entries(value)) { out.push(k); keys(v, out) }
+    return out
+  }
+
+  it('frames a value under a key the record does not define, at every depth', () => {
+    const out = frameRecordText(WITH_EXTRAS(), wrapped) as unknown as Record<string, unknown>
+    const all = strings(out)
+    for (const extra of ['state extra', 'step extra', 'question extra', 'decision extra', 'prohibition extra', 'code extra', 'deployed extra', 'top extra']) {
+      expect(all.filter((s) => s.includes(extra)), extra).toEqual([expect.stringMatching(/^\[.*\]$/)])
+    }
+  })
+
+  it('does not pass an unknown key on under its own name: a key is text too', () => {
+    const out = frameRecordText(WITH_EXTRAS(), wrapped)
+    const names = keys(out)
+    for (const unknown of ['zz', 'note', 'hint', 'x', 'indok', 'y', 'q', 'z']) expect(names, unknown).not.toContain(unknown)
+    expect(names).toContain('extra_field_1')
+    // the name travels inside the frame with its value
+    expect(strings(out)).toContain('[indok: prohibition extra]')
+  })
+
+  it('leaves exactly the structural strings unframed: every other string in the output is framed', () => {
+    const out = frameRecordText(WITH_EXTRAS(), wrapped)
+    const unframed = strings(out).filter((s) => !/^\[.*\]$/s.test(s)).sort()
+    expect(unframed).toEqual(['aaaaaaa1', 'acropora', 'bbbbbbb2', 'feat/x', 'in_progress', 'live', 'o/r', 'reszben', 't-1', 'coordination'].sort())
+  })
+
+  it('frames a structured value under an unknown key as one string (JSON), not as a nested object', () => {
+    const r = { ...record(), extra: { deep: 'text', list: ['a'] } } as unknown as HandoffRecord
+    const out = frameRecordText(r, wrapped) as unknown as Record<string, unknown>
+    expect(out.extra_field_1).toBe('[extra: {"deep":"text","list":["a"]}]')
+  })
+})
+
 describe('presentHandoff', () => {
   it('returns the row unchanged plus a provenance for a trusted author', () => {
     const s = stored('dev')
