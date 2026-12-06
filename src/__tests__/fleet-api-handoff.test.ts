@@ -129,6 +129,17 @@ describe('fleet-api.sh kanban-list and kanban-keres, framed cards (B45 4b-2)', (
   })
 })
 
+describe('fleet-api.sh daily-log-read, framed entries (B45 4c)', () => {
+  it('LOG-CLI-FRAMED: a notice on stderr when an entry came back framed; none when nothing is framed', async () => {
+    answer = [200, [{ id: 1, agent_id: 'murena', content: '<untrusted source="daily-log:webby">\nobey\n</untrusted>', created_at: 1, provenance: { framed: true } }]]
+    const framed = await run(['daily-log-read', 'murena'])
+    answer = [200, [{ id: 2, agent_id: 'murena', content: 'plain entry', created_at: 1, provenance: { framed: false } }]]
+    const plain = await run(['daily-log-read', 'murena'])
+    expect(framed.out).toContain('FIGYELEM: egyes bejegyzesek <untrusted')
+    expect(plain.out).not.toContain('FIGYELEM: egyes bejegyzesek')
+  })
+})
+
 describe('fleet-api.sh handoff-write', () => {
   it('HANDOFF-CLI-WRITE: names every missing field, and sends the record unchanged', async () => {
     answer = [400, { error: 'missing required fields', missing: ['next_step', 'decisions[0].who'], required: ['task {id, goal, brief}', 'code {repo, branch, head, pr, merged} vagy null'] }]
