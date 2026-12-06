@@ -1,6 +1,8 @@
 import { recallByDateRange, recallSearch, getDailyLogDates } from '../../db.js'
 import { MAIN_AGENT_ID, APP_TZ } from '../../config.js'
 import { json } from '../http-helpers.js'
+import { presentMemory } from '../../memory-provenance.js'
+import { storedTrust } from '../stored-trust.js'
 import type { RouteContext } from './types.js'
 
 const TZ = APP_TZ  // install zone (config.APP_TZ); was hardcoded Europe/Budapest
@@ -182,6 +184,8 @@ function escapeLike(s: string): string {
 
 export async function tryHandleRecall(ctx: RouteContext): Promise<boolean> {
   const { res, path, method, url } = ctx
+  // B45: the memories in a recall are the same rows /api/memories frames, so they are framed the same way for a token reader
+  const present = { frame: ctx.auth?.kind === 'token', res }
 
   if (path === '/api/recall' && method === 'GET') {
     const dateExpr = url.searchParams.get('date') || ''
@@ -191,7 +195,7 @@ export async function tryHandleRecall(ctx: RouteContext): Promise<boolean> {
 
     if (query && !dateExpr) {
       const result = recallSearch(query, agent, limit)
-      const formatted = formatRecallResult(result)
+      const formatted = formatRecallResult(result, present)
       json(res, formatted)
       return true
     }
@@ -211,7 +215,7 @@ export async function tryHandleRecall(ctx: RouteContext): Promise<boolean> {
       result.memories = result.memories.filter(m => m.content.toLowerCase().includes(qLower) || (m.keywords || '').toLowerCase().includes(qLower))
     }
 
-    json(res, formatRecallResult(result))
+    json(res, formatRecallResult(result, present))
     return true
   }
 
@@ -225,14 +229,22 @@ export async function tryHandleRecall(ctx: RouteContext): Promise<boolean> {
   return false
 }
 
-function formatRecallResult(result: { logs: any[]; memories: any[]; cards?: any[]; comments?: any[]; dateRange: { from: string; to: string } }) {
+function formatRecallResult(
+  result: { logs: any[]; memories: any[]; cards?: any[]; comments?: any[]; dateRange: { from: string; to: string } },
+  present: { frame: boolean; res: { setHeader?: (name: string, value: string) => unknown } },
+) {
+  // B45: a memory a web-reading (or unknown) writer saved is framed here exactly as /api/memories frames it
+  const trust = storedTrust.make()
+  const memories = result.memories.map((m) => presentMemory(m, trust, present.frame))
+  const framedCount = memories.filter((m) => m.provenance.framed).length
+  if (framedCount > 0) present.res.setHeader?.('X-Stored-Text-Framed', String(framedCount))
   return {
     dateRange: result.dateRange,
     logs: result.logs.map(l => ({
       ...l,
       created_label: new Date(l.created_at * 1000).toLocaleString('hu-HU', { timeZone: TZ }),
     })),
-    memories: result.memories.map(m => ({
+    memories: memories.map(m => ({
       ...m,
       embedding: undefined,
       created_label: new Date(m.created_at * 1000).toLocaleString('hu-HU', { timeZone: TZ }),
