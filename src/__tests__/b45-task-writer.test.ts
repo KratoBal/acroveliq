@@ -54,8 +54,9 @@ async function call(handler: (ctx: RouteContext) => Promise<boolean>, method: st
 
 const newTask = (id: string, auth: Auth, extra: Record<string, unknown> = {}) =>
   call(tryHandleTaskUsage, 'POST', '/api/tasks', { id, project: 'acropora', verification_profile: 'docs', assignee: 'fejleszto', reviewer: 'acrobot', ...extra }, auth)
-const event = (id: string, auth: Auth, kind: string, ref: string, actor?: string) =>
-  call(tryHandleTaskUsage, 'POST', `/api/tasks/${id}/events`, { kind, ref, at: Math.floor(Date.now() / 1000), ...(actor ? { actor } : {}) }, auth)
+const event = (id: string, auth: Auth, kind: string, ref: string, actor?: string, data?: Record<string, unknown>) =>
+  call(tryHandleTaskUsage, 'POST', `/api/tasks/${id}/events`, { kind, ref, at: Math.floor(Date.now() / 1000), ...(actor ? { actor } : {}), ...(data ? { data } : {}) }, auth)
+const SHA = 'a'.repeat(40)
 const writerOf = (id: string) => getDb().prepare('SELECT text_written_by AS by, text_written_verified AS v FROM tasks WHERE id = ?').get(id) as { by: string | null; v: number }
 
 beforeEach(() => { process.env.NODE_ENV = 'test'; initDatabase(':memory:') })
@@ -127,9 +128,14 @@ describe('the read paths frame for a token reader, not for the owner\'s session'
   beforeEach(async () => {
     await newTask('web', token('webolvaso'), { title: `web cim ${EVIL}`, goal: `web cel ${EVIL}`, reviewer: 'webolvaso' })
     await newTask('dev', token('fejleszto'), { title: 'dev cim', goal: 'dev cel' })
+    // barracuda, #472: `data` is a free-text channel next to the ref
+    expect((await event('web', token('webolvaso'), 'started', 'adat', undefined, {
+      x: EVIL, merge_sha: SHA, repo: 'KratoBal/acroveliq', pr: 5, agent: 'murena mondata szokozzel',
+      [`kulcs ${EVIL}`]: 'ertek', nested: { agent: 'murena', note: EVIL, list: [EVIL, 7] },
+    })).status).toBe(201)
     // the verdict is the reviewer's, and a reviewer that reads the web is the live case (barracuda)
     expect((await event('web', token('webolvaso'), 'verdict', `APPROVE ${EVIL}`)).status).toBe(201)
-    await event('dev', token('fejleszto'), 'started', 'dev ref')
+    await event('dev', token('fejleszto'), 'started', 'dev ref', undefined, { x: 'fejleszto szabad szovege' })
     const rec = validateHandoffRecord({
       task: { id: 'web', goal: 'cel', brief: 'b' }, status: 'in_progress', state: { phase: 'reszben', summary: 'a review fut, a javitas kesz' },
       decisions: [], prohibitions: [], code: null, files: [], next_steps: [{ what: 'review', who: 'acrobot' }], open_questions: [],
@@ -158,6 +164,20 @@ describe('the read paths frame for a token reader, not for the owner\'s session'
     expect(tl.fields.goal.startsWith('<untrusted source="task:webolvaso">\n')).toBe(true)
     const ev = tl.items.find((i: { source: string }) => i.source === 'event')
     expect(ev.ref.startsWith('<untrusted source="task-event:webolvaso">\n')).toBe(true)
+    const dataEv = tl.items.find((i: { source: string; ref: string }) => i.source === 'event' && i.ref.includes('\nadat\n'))
+    const F = '<untrusted source="task-event:webolvaso">\n'
+    expect(dataEv.data.x.startsWith(F)).toBe(true)
+    expect(dataEv.data).toMatchObject({ merge_sha: SHA, repo: 'KratoBal/acroveliq', pr: 5 })
+    expect(dataEv.data.agent.startsWith(F)).toBe(true)                 // a structural key with a sentence in it
+    expect(dataEv.data.nested.agent).toBe('murena')
+    expect(dataEv.data.nested.note.startsWith(F)).toBe(true)
+    expect(dataEv.data.nested.list[0].startsWith(F)).toBe(true)
+    expect(dataEv.data.nested.list[1]).toBe(7)
+    expect(Object.keys(dataEv.data).some((k) => k.startsWith('kulcs'))).toBe(false)
+    expect(dataEv.data.extra_field_1.startsWith(F)).toBe(true)          // a key that is text goes into the frame
+    if (dataEv.data.would_reject_reason) expect(dataEv.data.would_reject_reason.startsWith(F)).toBe(true)
+    const devTl = (await call(tryHandleTaskUsage, 'GET', '/api/tasks/dev/timeline', undefined, token('fejleszto'))).body
+    expect(devTl.items.find((i: { source: string }) => i.source === 'event').data.x).toBe('fejleszto szabad szovege')
     const ho = tl.items.find((i: { source: string }) => i.source === 'handoff')
     expect(ho.next_step.startsWith('<untrusted source="handoff:webolvaso">\n')).toBe(true)
     expect(JSON.stringify(tl)).not.toContain('<trusted-peer')

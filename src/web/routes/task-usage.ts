@@ -41,7 +41,7 @@ import { json, readBody } from '../http-helpers.js'
 import { claimActor, tokenAgent } from '../actor-claims.js'
 import { writerOf } from '../stored-writer.js'
 import { storedTrust } from '../stored-trust.js'
-import { frameEventRef, frameTaskText } from '../../task-provenance.js'
+import { frameEventData, frameEventRef, frameTaskText } from '../../task-provenance.js'
 import { framingReason, frameStoredText } from '../../stored-text-trust.js'
 import { basename } from 'node:path'
 import { MAIN_AGENT_ID } from '../../config.js'
@@ -348,7 +348,7 @@ export async function tryHandleTaskUsage(ctx: RouteContext): Promise<boolean> {
       .get(taskId) as Record<string, unknown> & { title: string | null; goal: string | null; text_written_by: string | null; text_written_verified: number | null }
     const { text_written_by: textBy, text_written_verified: textVerified, ...fields } = row
     fields.project_id = projectResolver(getDb())(fields.project as string)
-    // B45: a token reader gets the task's text, every event ref and every handoff next step framed by their writer
+    // B45: a token reader gets the task's text, every event ref and data, and every handoff next step framed by their writer
     // (task-provenance.ts; a handoff by its author, as task-handoff-frame.ts). The hand-out (fleet-api.sh kiadas) reads
     // only whether the fields are there, which a frame does not change.
     const trust = ctx.auth?.kind === 'token' ? storedTrust.make() : null
@@ -360,7 +360,7 @@ export async function tryHandleTaskUsage(ctx: RouteContext): Promise<boolean> {
       text_written_by: textBy,
       paused: isTaskPaused(getDb(), taskId),
       items: !trust ? items : items.map((it) =>
-        it.source === 'event' ? { ...it, ref: frameEventRef(it, it.ref, trust) }
+        it.source === 'event' ? { ...it, ref: frameEventRef(it, it.ref, trust), data: frameEventData(it, it.data, trust) }
         : it.source === 'handoff' && it.next_step && framingReason(it.agent, trust) !== null ? { ...it, next_step: frameStoredText('handoff', it.agent, it.next_step) }
         : it),
     })
