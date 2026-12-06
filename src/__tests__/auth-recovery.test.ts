@@ -118,14 +118,15 @@ describe('securityReset', () => {
 })
 
 describe('HTTP break-glass password reset audit', () => {
-  it('writes an audit row with the target username on the token path', async () => {
+  it('B61: the main agent\'s token is refused too (the break-glass is off), and the attempt is audited with the caller', async () => {
     const mk = await call('POST', '/api/auth/users', { auth: { kind: 'token' }, body: { username: 'alice', password: GOOD_PW } })
     expect(mk.statusCode).toBe(201)
     const r = await call('POST', '/api/auth/password', { auth: MAIN_TOKEN, body: { username: 'alice', new_password: GOOD_PW + 'x' } })
-    expect(r.statusCode).toBe(200)
-    const rows = auditRows('security.break_glass_password_reset')
-    expect(rows).toHaveLength(1)
-    expect(rows[0]!).toEqual({ key: 'security.break_glass_password_reset', new_value: 'alice', actor: 'token' })
+    expect(r.statusCode).toBe(403)
+    expect(auditRows('security.break_glass_password_reset')).toHaveLength(0)
+    expect(auditRows('security.break_glass_password_reset_denied')).toEqual([
+      { key: 'security.break_glass_password_reset_denied', new_value: 'alice', actor: MAIN_AGENT_ID },
+    ])
     // Never credential material in the trail.
     const all = JSON.stringify(getDb().prepare('SELECT * FROM config_change_log').all())
     expect(all).not.toContain(GOOD_PW)

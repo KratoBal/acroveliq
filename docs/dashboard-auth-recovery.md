@@ -62,16 +62,23 @@ párosított kulcsokat is visszavonja, de az SSH-sorokat nem bántja -- azok a
 kulcs nélkül csak egy zárt alagutat adnak, és a következő párosítás
 install-id alapján felülírja őket.
 
-## HTTP break-glass (token birtokában)
+## HTTP break-glass: KIKAPCSOLVA (B61, 2026-12-06)
 
-A FŐ ÁGENS tokenjének birtokosa a `POST /api/auth/password` végponton
-`current_password` nélkül, `username` megadásával állíthat át jelszót. Ez is
-auditált (`security.break_glass_password_reset`) és csatorna-értesítést küld.
-Csak a fő ágens saját tokenjével érhető el (B61, 2026-12-06): egy másik ágens
-tokenje és a közös token 403-at kap, és a próbálkozás a hívó nevével a
-`security.break_glass_password_reset_denied` sorba kerül; session, eszközkulcs
-vagy federation principal szintén 403. Korábban bármely token elég volt, és
-naplózó (`naplo`) hozzáférési módban az útvonal-szabály ezt nem állította meg.
+A `POST /api/auth/password` tokennel már SEMMILYEN token birtokában nem állít
+jelszót: a fő ágensé sem. Balázs elve (#478): tulajdonosi művelet csak a
+tulajdonos session-jéből; a fő ágens külső szöveget olvas (Discord, Telegram,
+levél, B29), tehát a tokenje injekcióval elérhető. Egy tokenes kísérlet 403-at
+kap, a jelszó nem változik, a kísérlet a `security.break_glass_password_reset_denied`
+sorba kerül a hívó nevével, és a tulajdonos csatornája értesítést kap.
+
+A helyreállítás a gépen marad, shellből:
+
+```
+npm run dashboard-user -- reset-password <felhasznalo>   # elfelejtett jelszó
+npm run dashboard-user -- security:reset                 # vészhelyzeti reset (fent)
+```
+
+A session-ből a saját jelszó cseréje változatlan (a jelenlegi jelszóval).
 
 ## Audit
 

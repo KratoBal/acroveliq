@@ -59,7 +59,6 @@ import {
   logConfigChange,
 } from '../../db.js'
 import { notifySecurityEvent } from '../../notify.js'
-import { MAIN_AGENT_ID } from '../../config.js'
 import { tokenAgent } from '../actor-claims.js'
 import type { RouteContext } from './types.js'
 
@@ -256,27 +255,21 @@ export async function tryHandleAuth(ctx: RouteContext): Promise<boolean> {
         return true
       }
     } else if (auth?.kind === 'token') {
-      // Bearer break-glass: may omit current_password but must name the target.
-      // EXPLICITLY token-only -- a reset without the current password is the
-      // strongest action here and must never leak to weaker credential kinds.
-      // B61 (measured 2026-12-06, ACCESS_MODE=naplo): "token-only" let EVERY agent's token, the web-reading ones too,
-      // reset the owner's password and so take over the owner's session (and the decisions it makes). The KRITIKUS
-      // route rule stops that only in an enforcing mode. So the handler itself allows the MAIN agent's own token only;
-      // any other token (another agent's, the shared one) is refused, and the attempt is written to the config log.
+      // THE HTTP BREAK-GLASS IS OFF (B61, task b61-break-glass-ki). It reset any dashboard user's password without the
+      // current one; #481 narrowed it to the main agent's token, and Balazs's principle in #478 (owner actions from the
+      // session only, not even the main agent's token) closes it: the main agent reads outside text (B29), so its token
+      // is reachable by injection. Every token is refused, the password is not touched, the attempt goes to the config
+      // log and to the owner's channel. Recovery stays on the host: `npm run dashboard-user -- reset-password <user>`
+      // (a forgotten password) or `npm run dashboard-user -- security:reset` (the panic button), from a shell.
       const caller = tokenAgent(auth)
-      if (caller !== MAIN_AGENT_ID) {
-        const target = (str(body.username) ?? '').slice(0, 64)
-        logConfigChange('security.break_glass_password_reset_denied', null, target || null, caller ?? `token:${auth.actor ?? 'ismeretlen'}`)
-        logger.warn({ caller: caller ?? auth.actor ?? null }, 'break-glass password reset refused: not the main agent token')
-        json(res, FORBIDDEN_KIND, 403)
-        return true
-      }
-      const username = str(body.username)
-      user = username ? getDashboardUser(username) : undefined
-      if (!user) {
-        json(res, { error: 'User not found' }, 404)
-        return true
-      }
+      const target = (str(body.username) ?? '').slice(0, 64)
+      logConfigChange('security.break_glass_password_reset_denied', null, target || null, caller ?? `token:${auth.actor ?? 'ismeretlen'}`)
+      logger.warn({ caller: caller ?? auth.actor ?? null }, 'password reset by bearer token refused: the HTTP break-glass is off')
+      // the target name is the caller's text: only name characters reach the owner's channel
+      const shown = target.replace(/[^\w.@-]/g, '?') || '?'
+      void notifySecurityEvent(`🔑 Elutasított jelszó-reset a dashboardon: a(z) "${caller ?? 'közös token'}" token a(z) "${shown}" felhasználó jelszavát próbálta átállítani. A jelszó NEM változott: tokennel HTTP-n nem állítható. Elfelejtett jelszónál, shellből: npm run dashboard-user -- reset-password <felhasználó>`)
+      json(res, FORBIDDEN_KIND, 403)
+      return true
     } else {
       json(res, FORBIDDEN_KIND, 403)
       return true
@@ -293,16 +286,6 @@ export async function tryHandleAuth(ctx: RouteContext): Promise<boolean> {
     // Revoke every other session of this user; keep the caller's own if present.
     const presented = parseCookies(req.headers.cookie)[SESSION_COOKIE_NAME]
     revokeAllForUser(user.id, presented ?? undefined)
-    if (auth?.kind === 'token') {
-      // Break-glass reset (no current_password proven): leave a durable audit
-      // row and ping the operator's channel. Only the username goes into the
-      // trail, never credential material. Fire-and-forget: the reset must
-      // succeed with or without a wired channel (notifySecurityEvent is
-      // silent when none is configured).
-      logConfigChange('security.break_glass_password_reset', null, user.username, 'token')
-      logger.warn({ username: user.username }, 'break-glass password reset via bearer token')
-      void notifySecurityEvent(`🔑 Break-glass jelszó-reset a dashboardon: "${user.username}" jelszavát a hozzáférési tokennel állították át. Ha nem te voltál, futtasd: npm run dashboard-user -- security:reset`)
-    }
     json(res, { ok: true })
     return true
   }

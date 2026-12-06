@@ -8,6 +8,7 @@ import { resolveSession, _clearSessionCacheForTest } from '../web/auth-sessions.
 import { _resetThrottleForTest } from '../web/login-throttle.js'
 import type { RouteContext } from '../web/routes/types.js'
 import { MAIN_AGENT_ID } from '../config.js'
+import { notifySecurityEvent } from '../notify.js'
 
 // Break-glass password resets in this suite hit the REAL notifier: auth.ts
 // fires notifySecurityEvent on a token-auth reset, and notify.ts reads the
@@ -243,15 +244,22 @@ describe('POST /api/auth/password', () => {
     expect(own.res.statusCode).toBe(200)
   })
 
-  it('does NOT require current_password on the token break-glass path', async () => {
+  it('B61: the HTTP break-glass is off: even the main agent\'s token is refused, the password unchanged, the owner told the shell path', async () => {
     await seedUser('alice')
-    const ok = await call('POST', '/api/auth/password', {
+    const notify = vi.mocked(notifySecurityEvent)
+    notify.mockClear()
+    const r = await call('POST', '/api/auth/password', {
       auth: MAIN_TOKEN_AUTH,
-      body: { username: 'alice', new_password: 'token-reset-pass' },
+      body: { username: 'alice<script>', new_password: 'token-reset-pass' },
     })
-    expect(ok.res.statusCode).toBe(200)
-    const login = await call('POST', '/api/auth/login', { body: { username: 'alice', password: 'token-reset-pass' } })
+    expect(r.res.statusCode).toBe(403)
+    const login = await call('POST', '/api/auth/login', { body: { username: 'alice', password: GOOD_PW } })
     expect(login.res.statusCode).toBe(200)
+    expect(notify).toHaveBeenCalledTimes(1)
+    const text = String(notify.mock.calls[0]![0])
+    expect(text).toContain('npm run dashboard-user -- reset-password')
+    expect(text).toContain('"alice?script?"')
+    expect(text).not.toContain('<script>')
   })
 
   it('revokes OTHER sessions on password change but keeps the caller', async () => {
@@ -272,8 +280,8 @@ describe('POST /api/auth/password', () => {
   it('enforces the password policy on the new password', async () => {
     await seedUser('alice')
     const short = await call('POST', '/api/auth/password', {
-      auth: MAIN_TOKEN_AUTH,
-      body: { username: 'alice', new_password: 'short' },
+      auth: { kind: 'session', user: 'alice' },
+      body: { current_password: GOOD_PW, new_password: 'short' },
     })
     expect(short.res.statusCode).toBe(400)
   })
@@ -359,9 +367,9 @@ describe('credential-kind allowlists (default-deny for future kinds)', () => {
     })
   }
 
-  it('keeps the token break-glass reset working (allowlist did not over-tighten)', async () => {
+  it('B61: no token resets a password over HTTP any more, the main agent\'s neither (the break-glass is off)', async () => {
     await seedUser('alice')
     const reset = await call('POST', '/api/auth/password', { auth: MAIN_TOKEN_AUTH, body: { username: 'alice', new_password: 'legit-reset-pw' } })
-    expect(reset.res.statusCode).toBe(200)
+    expect(reset.res.statusCode).toBe(403)
   })
 })
