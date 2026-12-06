@@ -446,14 +446,16 @@ export PATH="/opt/homebrew/bin:$HOME/.bun/bin:/home/linuxbrew/.linuxbrew/bin:$HO
 # documented sandbox escape hatch. Harmless for non-root (guarded by uid check).
 [ "$(id -u)" = "0" ] && export IS_SANDBOX=1
 
-# AVX-less x86 host: the install pinned a Node-based claude (cli.js entrypoint,
-# see install-linux.sh CLAUDE_PIN) because the Bun standalone binary SIGILLs
-# without AVX. The auto-updater would swap the pin for the latest Bun binary on
-# first run, killing every session -- disable it here so all agent sessions
-# inherit the guard via tmux. No-op on AVX-capable and ARM hosts.
-if grep -qE '^flags[[:space:]]*:' /proc/cpuinfo 2>/dev/null && ! grep -qiw avx /proc/cpuinfo 2>/dev/null; then
-  export DISABLE_AUTOUPDATER=1
-fi
+# The auto-updater is off for the main agent too, on every host (B53, acrobot 67922), as agent-process.ts already
+# does for every other agent. Two reasons:
+# - AVX-less x86 host: the install pinned a Node-based claude (cli.js entrypoint, see install-linux.sh CLAUDE_PIN)
+#   because the Bun standalone binary SIGILLs without AVX; the updater would swap the pin and kill every session.
+# - The managed MCP allowlist (/etc/claude-code/managed-settings.json) names each channel plugin by its versioned
+#   path. Claude Code 2.1.301 skips the plugin auto-update only under DISABLE_AUTOUPDATER (its Zae()); an update at
+#   start would move the path inside the very start the policy checks, and the channel would not come up.
+# Updates are manual and ordered: scripts/claude-frissites.sh (update, then the allowlist guard, then a restart).
+# Takes effect at the main agent's NEXT start (the variable is read when the session starts).
+export DISABLE_AUTOUPDATER=1
 
 # Disable Claude Code's "Prompt Suggestions" (the grayed-out/DIM suggested command
 # shown in the input box, picked from git history / conversation). For headless

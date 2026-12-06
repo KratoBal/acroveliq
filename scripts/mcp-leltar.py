@@ -176,11 +176,16 @@ def main(argv=None):
     if want('acrobot'):
         lines += agent_lines('acrobot', a.router_config, os.path.join(a.gyoker, '.mcp.json'),
                          os.path.join(router_dir, '.claude', 'plugins', 'installed_plugins.json'),
-                             [os.path.join(router_dir, '.claude', 'settings.json'), os.path.join(a.gyoker, '.claude', 'settings.json')])
+                             [os.path.join(router_dir, '.claude', 'settings.json'), os.path.join(a.gyoker, '.claude', 'settings.json'),
+                              os.path.join(a.gyoker, '.claude', 'settings.local.json')])
     w = a.worker_config
     if want('acrobot-worker') and os.path.isdir(w):
         lines += agent_lines('acrobot-worker', os.path.join(w, '.claude.json'), os.path.join(os.path.dirname(w), '.mcp.json'),
-                             os.path.join(w, 'plugins', 'installed_plugins.json'), [os.path.join(w, 'settings.json')])
+                             os.path.join(w, 'plugins', 'installed_plugins.json'),
+                             # user, then the worker's own project level (its working directory is the config's parent):
+                             # a higher level that turns a plugin on must not be missed (barracuda, #492 review)
+                             [os.path.join(w, 'settings.json'), os.path.join(os.path.dirname(w), '.claude', 'settings.json'),
+                              os.path.join(os.path.dirname(w), '.claude', 'settings.local.json')])
     agents = os.path.join(a.gyoker, 'agents')
     for name in sorted(os.listdir(agents)):
         d = os.path.join(agents, name)

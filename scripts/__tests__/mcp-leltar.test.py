@@ -154,5 +154,30 @@ with tempfile.TemporaryDirectory(dir='/tmp') as root:
     r = guard(exp, ['--csak', 'acrobot'])
     check('--csak acrobot leaves the agents out (the router checks its own without root)', 'proba' not in r[1] and r[0] == 0, r)
 
+# barracuda, #492 review: a plugin switched off at the user level but on at a project or local level still starts
+with tempfile.TemporaryDirectory(dir='/tmp') as root:
+    g = os.path.join(root, 'marveen')
+    router = os.path.join(root, 'home', '.claude.json')
+    put(router, {})
+    os.makedirs(os.path.join(g, 'agents'))
+    w = os.path.join(root, 'worker', '.claude-config')
+    plug = os.path.join(root, 'plugcache', 'discord')
+    put(os.path.join(plug, '.mcp.json'), {'mcpServers': {'discord': {'command': 'bun', 'args': ['--cwd', '${CLAUDE_PLUGIN_ROOT}']}}})
+    put(os.path.join(w, '.claude.json'), {})
+    put(os.path.join(w, 'settings.json'), {'enabledPlugins': {'discord@x': False}})
+    put(os.path.join(w, 'plugins', 'installed_plugins.json'), {'plugins': {'discord@x': [{'installPath': plug}]}})
+    put(os.path.join(root, 'worker', '.claude', 'settings.local.json'), {'enabledPlugins': {'discord@x': True}})
+    put(os.path.join(g, '.claude', 'settings.local.json'), {'enabledPlugins': {'masik@x': True}})
+    pol = os.path.join(root, 'managed.json')
+    put(pol, {'allowedMcpServers': []})
+    buf = io.StringIO()
+    with redirect_stdout(buf):
+        code = leltar.main(['--gyoker', g, '--router-config', router, '--worker-config', w, '--ellenoriz', pol])
+    check("the worker's project-level local settings turn the plugin back on: it is checked, NOT covered -> 3", code == 3 and 'acrobot-worker plugin:discord@x' in buf.getvalue(), buf.getvalue())
+    buf = io.StringIO()
+    with redirect_stdout(buf):
+        leltar.main(['--gyoker', g, '--router-config', router, '--worker-config', w, '--csak', 'acrobot'])
+    check("the main agent's project settings.local.json is read", 'settings.local.json enabledPlugins' in buf.getvalue(), buf.getvalue())
+
 print(f'{len(failed)} failed')
 sys.exit(1 if failed else 0)
