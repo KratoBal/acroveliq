@@ -196,10 +196,13 @@ export async function tryHandleMessages(ctx: RouteContext): Promise<boolean> {
 
   // Sidebar threads: one row per conversation peer (system agents excluded),
   // each with its count + most-recent message, recency computed per-peer.
+  // The owner's own dashboard session reads the text as written; the page marks the source from `trust` (task
+  // b45-emberi-kimenet: the frame put raw before a human). Every other reader gets it framed.
+  const forReader = { frame: ctx.auth?.kind !== 'session' }
   // Every read of a message's TEXT goes through frameMessageForReader (B45): the router's classification, so a web reader's
   // or an unknown sender's text comes back framed <untrusted> here too, not only at delivery.
   if (path === '/api/messages/threads' && method === 'GET') {
-    json(res, getAgentConversationThreads().map((t) => ({ ...t, lastMessage: t.lastMessage ? frameMessageForReader(t.lastMessage) : t.lastMessage })))
+    json(res, getAgentConversationThreads().map((t) => ({ ...t, lastMessage: t.lastMessage ? frameMessageForReader(t.lastMessage, forReader) : t.lastMessage })))
     return true
   }
 
@@ -248,7 +251,7 @@ export async function tryHandleMessages(ctx: RouteContext): Promise<boolean> {
       messages = listAgentMessages(limit)
     }
 
-    jsonMaybeGzip(req, res, messages.map(frameMessageForReader))
+    jsonMaybeGzip(req, res, messages.map((m) => frameMessageForReader(m, forReader)))
     return true
   }
 
@@ -264,7 +267,7 @@ export async function tryHandleMessages(ctx: RouteContext): Promise<boolean> {
     const id = parseInt(msgGetMatch[1], 10)
     const msg = getAgentMessage(id)
     if (!msg) { json(res, { error: 'message not found', id }, 404); return true }
-    json(res, frameMessageForReader(msg))
+    json(res, frameMessageForReader(msg, forReader))
     return true
   }
 
