@@ -38,6 +38,7 @@ import { DISCORD_GUILD_ID } from './config.js'
 import { createAgentMessage, saveAgentMemory, type Approval } from './db.js'
 import { addTaskEvent } from './task-usage.js'
 import { latestTaskHandoff } from './task-handoff.js'
+import { framingReason, frameStoredText, writerFramingReason, type StoredTextTrustContext } from './stored-text-trust.js'
 
 export const DECISION_CATEGORY = 'dontes'
 
@@ -313,15 +314,29 @@ export function discordMessageUrl(guild: string | null | undefined, channel: str
     : null
 }
 
-export function decisionItems(db: Database.Database, now: number, openTaskIds: readonly string[], guild: string = DISCORD_GUILD_ID): DecisionItems {
+/**
+ * The decision rows and the owner's recent Discord decisions. With `trust` (a token reader; Security Baseline B45) the
+ * texts come back framed by who wrote them: a row's summary, reason and consequence by its requester (`agent_id`, with
+ * `agent_verified`; a row from before the column is judged by the name alone), a handoff decision's what and quote by
+ * the handoff's author (task-handoff-frame.ts). Ids, states, times and Discord references stay as they are.
+ */
+export function decisionItems(db: Database.Database, now: number, openTaskIds: readonly string[], guild: string = DISCORD_GUILD_ID,
+  trust?: StoredTextTrustContext): DecisionItems {
   const rows = db
     .prepare(`SELECT * FROM approvals WHERE category = ? AND (status = 'pending' OR resolved_at >= ?)
               ORDER BY requested_at DESC, id`)
     .all(DECISION_CATEGORY, now - RECENT_SECONDS) as Approval[]
+  const requesterText = (r: Approval) => {
+    const framed = !!trust && (r.agent_verified === null || r.agent_verified === undefined
+      ? framingReason(r.agent_id, trust)
+      : writerFramingReason({ written_by: r.agent_id, written_verified: r.agent_verified }, r.agent_id, trust)) !== null
+    return <T extends string | null>(text: T): T => (framed && text ? frameStoredText('decision', r.agent_id, text) as T : text)
+  }
   const view = (r: Approval): DecisionView => {
     const p = readDecisionPayload(r.action_payload)
+    const t = requesterText(r)
     return {
-      id: r.id, requested_by: r.agent_id, task_id: p.task_id, summary: p.summary ?? r.action_description, reason: p.reason, consequence: p.consequence,
+      id: r.id, requested_by: r.agent_id, task_id: p.task_id, summary: t(p.summary ?? r.action_description), reason: t(p.reason), consequence: t(p.consequence),
       status: r.status, requested_at: r.requested_at, timeout_at: r.timeout_at, resolved_at: r.resolved_at,
       resolved_by: r.resolved_by, discuss_requested_at: r.discuss_requested_at ?? null,
       discord_message: r.discord_reply_ref ?? r.decision_ref ?? null,
@@ -357,7 +372,9 @@ export function decisionItems(db: Database.Database, now: number, openTaskIds: r
         const msgs = discordMessageIds(isText(o.where) ? o.where : '')
         if (!msgs.length || msgs.some((m) => seen.has(m))) continue
         for (const m of msgs) seen.add(m)
-        out.recent_discord.push({ task, handoff: h.id, what: o.what.trim(), quote: isText(o.quote) ? o.quote.trim() : null, discord_messages: msgs, at: h.created_at })
+        const byAuthor = trust && framingReason(h.agent, trust) !== null
+          ? (text: string) => frameStoredText('handoff', h.agent, text) : (text: string) => text
+        out.recent_discord.push({ task, handoff: h.id, what: byAuthor(o.what.trim()), quote: isText(o.quote) ? byAuthor(o.quote.trim()) : null, discord_messages: msgs, at: h.created_at })
       }
     }
     out.recent_discord.sort((a, b) => b.at - a.at)
