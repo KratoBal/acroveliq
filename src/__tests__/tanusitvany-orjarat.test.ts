@@ -6,7 +6,8 @@
 // unreadable or refusing Coolify not reported (a silently shorter list); a certificate inside the alert window not flagged or
 // one outside it flagged (the threshold switch decides); a long-lived certificate older than the stale limit not flagged; a
 // certificate for another name passing; a name without a TLS answer passing; a clean run sending anything; a problem run not
-// sending one message with every problem; the Coolify or Discord token appearing in the output; the cron line missing.
+// sending one message with every problem; the Coolify or Discord token appearing in the output; the cron line missing; a UNAS
+// name's problem without the note that UNAS fixes it; a crash that only the cron log sees.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { execFile, execFileSync } from 'node:child_process'
 import { createServer, type Server } from 'node:http'
@@ -202,6 +203,30 @@ describe('tanusitvany-orjarat.py: the alert', () => {
     expect(r.code).toBe(1)
     expect(r.out).toMatch(/a riasztas NEM ment el/)
     expect(r.out).not.toContain(DISCORD_TOKEN)
+  })
+})
+
+describe('tanusitvany-orjarat.py: the follow-ups of the #445 review (barracuda 67258)', () => {
+  it('a problem on a UNAS name says in the alert line that the certificate is UNAS\'s', async () => {
+    const r = await run(['--nem-kuld'], { TANUSITVANY_EXTRA: 'acropora.hu', TANUSITVANY_CONNECT: 'acropora.hu=127.0.0.1:1' })
+    expect(r.out).toMatch(/acropora\.hu: NEM VÁLASZOL, nincs TLS válasz a 443 porton \(a UNAS bolt neve, a tanúsítványt a UNAS adja: náluk kell jelezni\)/)
+  })
+
+  it('a crash sends one fixed-text alert (only the exception type), exit 2; with --nem-kuld nothing is sent', async () => {
+    posts.length = 0
+    discordFails = false
+    // a malformed source list makes the run fail before any measurement
+    const r = await run([], { TANUSITVANY_COOLIFY: 'hibas-forras', ALERT_DISCORD_CHANNEL_ID: '1541513491700252764' })
+    expect(r.code).toBe(2)
+    expect(r.out).toMatch(/HIBA: a szkript nem futott le: ValueError/)
+    expect(r.out).toMatch(/a leallas jelzese elkuldve \(message id 5551234\)/)
+    expect(posts).toHaveLength(1)
+    expect(JSON.parse(posts[0].body).content).toBe(
+      '🔴 A tanúsítvány őrjárat ma nem futott le (ValueError). Ma tehát egyetlen nevet sem mért. A részlet a store/tanusitvany-orjarat.log naplóban.',
+    )
+    posts.length = 0
+    expect((await run(['--nem-kuld'], { TANUSITVANY_COOLIFY: 'hibas-forras', ALERT_DISCORD_CHANNEL_ID: '1541513491700252764' })).code).toBe(2)
+    expect(posts).toHaveLength(0)
   })
 })
 

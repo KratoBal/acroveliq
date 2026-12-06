@@ -63,6 +63,13 @@ COOLIFY_SOURCES = [
 #   coolify, coolify2  the two Coolify panels themselves (Traefik's own router, not an application)
 #   acropora.hu, www   the live UNAS webshop (UNAS issues its certificate; an expiry there is still our shop down)
 EXTRA_NAMES = ["coolify.acropora.hu", "coolify2.acropora.hu", "acropora.hu", "www.acropora.hu"]
+# Who fixes it, said in the alert line, where it is not us (barracuda, review of #445): the UNAS names are ours to watch
+# because our shop goes down, but the certificate is UNAS's.
+OWNER_NOTES = {
+    "acropora.hu": "a UNAS bolt neve, a tanúsítványt a UNAS adja: náluk kell jelezni",
+    "www.acropora.hu": "a UNAS bolt neve, a tanúsítványt a UNAS adja: náluk kell jelezni",
+}
+CRASH_TEXT = "🔴 A tanúsítvány őrjárat ma nem futott le ({kind}). Ma tehát egyetlen nevet sem mért. A részlet a store/tanusitvany-orjarat.log naplóban."
 
 DOMAIN_KEYS = ("fqdn", "domain", "domains")
 
@@ -257,7 +264,8 @@ def main(argv: list[str]) -> int:
     names, plain_only, problems = collect()
     if "--lista" in argv:
         for name in sorted(names):
-            print(f"{name}  ({', '.join(names[name])})")
+            note = f"; {OWNER_NOTES[name]}" if name in OWNER_NOTES else ""
+            print(f"{name}  ({', '.join(names[name])}{note})")
         for name in plain_only:
             print(f"{name}  (csak http, nincs tanusitvany)")
         for problem in problems:
@@ -268,7 +276,8 @@ def main(argv: list[str]) -> int:
     nearest = None
     for name in sorted(names):
         m = measure(name)
-        problems.extend(judge(name, m, now))
+        found = judge(name, m, now)
+        problems.extend(f"{p} ({OWNER_NOTES[name]})" if name in OWNER_NOTES else p for p in found)
         if m["ok"] and (nearest is None or m["end"] < nearest[1]):
             nearest = (name, m["end"])
     stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -295,4 +304,12 @@ if __name__ == "__main__":
         sys.exit(main(sys.argv[1:]))
     except Exception as e:  # a crash must say so in the cron log, not vanish
         print(f"{datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')} HIBA: a szkript nem futott le: {type(e).__name__}: {e}")
+        # ... and in the fleet thread too (barracuda, review of #445): a watch that stops in silence is the failure B59
+        # removes. A fixed text, only the exception's type: its message may quote anything.
+        if "--nem-kuld" not in sys.argv and "--lista" not in sys.argv:
+            try:
+                sent, detail = send(CRASH_TEXT.format(kind=type(e).__name__))
+                print(f"  a leallas jelzese {'elkuldve (message id ' + detail + ')' if sent else 'NEM ment el (' + detail + ')'}")
+            except Exception as e2:
+                print(f"  a leallas jelzese NEM ment el ({type(e2).__name__})")
         sys.exit(2)
