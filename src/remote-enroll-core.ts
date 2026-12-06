@@ -43,19 +43,6 @@ const HOSTNAME_RE = new RegExp(`^${HOSTNAME_LABEL}(?:\\.${HOSTNAME_LABEL})*\\.?$
 
 export type HostCheck = { ok: true; host: string } | { ok: false; reason: string }
 
-/** An agent name as the token files use it (the same pattern as scripts/lib/dashboard-token.sh). */
-const TOKEN_AGENT_NAME = /^[a-z0-9][a-z0-9_-]{0,63}$/
-
-/**
- * The file of the dashboard token a bundle carries: the install owner's OWN token (store/tokens/<main agent>.token),
- * never the shared store/.dashboard-token, which is being withdrawn (B3). null when the main agent's name is not a
- * token-file name, so a name that cannot be an agent never builds a path (no `..`, no slash).
- */
-export function ownDashboardTokenFile(root: string, mainAgentId: string): string | null {
-  if (!TOKEN_AGENT_NAME.test(mainAgentId)) return null
-  return `${root.replace(/\/+$/, '')}/store/tokens/${mainAgentId}.token`
-}
-
 export type DashboardTokenDecision =
   | { include: false }
   | { include: true; token: string }
@@ -69,8 +56,8 @@ export type DashboardTokenDecision =
  * gets the dashboard URL out of band) -- fine.
  *
  * But `includeToken=true` with NO token present is NOT fine: it means the
- * main agent has no token file (store/tokens/<agent>.token), which in practice means the
- * token was not issued or the dashboard service is not running. A token-free bundle emitted here is unusable
+ * caller named no token for the device (DASHBOARD_TOKEN): the bundle never carries an agent's token or the
+ * shared one, so there is nothing to fall back to. A token-free bundle emitted here is unusable
  * -- the device cannot reach the dashboard -- so this FAILS HARD rather than
  * degrading silently. This mirrors the host-key check, which already fails hard
  * for the same "unusable, don't emit it silently" reason; the token is simply
@@ -87,11 +74,10 @@ export function dashboardTokenDecision(
     return {
       ok: false,
       reason:
-        'no dashboard access token found (the main agent\'s own store/tokens/<agent>.token is missing or empty, and DASHBOARD_TOKEN is unset). ' +
-        'The token has not been issued (scripts/issue-agent-token.ts) or the dashboard service is not running yet, so a usable ' +
-        'bundle cannot be built. Start the service and confirm the dashboard answers on its web port, then ' +
-        're-run. To deliberately emit a token-free bundle (the device gets the dashboard URL out of band), ' +
-        'pass --no-dashboard-token.',
+        'no dashboard access token was given for the device (DASHBOARD_TOKEN is unset). A bundle never carries an ' +
+        'agent\'s token, nor the shared one: the device needs a token issued under its OWN name, with a role of its own, ' +
+        'and that one is named explicitly here with DASHBOARD_TOKEN. To deliberately emit a token-free bundle (the ' +
+        'device gets the dashboard URL out of band), pass --no-dashboard-token.',
     }
   }
   return { include: true, token }

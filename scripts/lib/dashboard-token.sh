@@ -15,9 +15,10 @@
 #     fault; falling back to the shared token only hid it;
 #   - the install's owner while .env is unreadable or has no MAIN_AGENT_ID: an ERROR. The old default
 #     "marveen" has no token file, so such a process silently used the shared token;
-#   - a caller that is no agent at all (root, cron, an unknown user): the shared store/.dashboard-token with
-#     ONE line on stderr, as before, until the scripts that legitimately use it (docs/b28-titok-kivetel.md)
-#     are moved.
+#   - a caller that is no agent at all (root, an unknown user; cron runs as the install's owner, so it is the first
+#     case): an ERROR naming what to give, unless MARVEEN_TOKEN_FILE names a readable, non-empty token file, which
+#     is then used. The shared store/.dashboard-token is NOT handed out any more (B3): a root caller must not get an
+#     agent's identity, or the shared one, without saying so.
 
 DASHBOARD_TOKEN_AGENT_NAME='^[a-z0-9][a-z0-9_-]{0,63}$'
 
@@ -70,6 +71,17 @@ dashboard_token_file() {
       "$agent" "${user:-?}" "$file" >&2
     return 1
   fi
-  printf 'dashboard-token: no agent for user %s, using the shared token\n' "${user:-?}" >&2
-  printf '%s\n' "$root/store/.dashboard-token"
+  # a caller that is no agent at all (root, an unknown user) has NO identity to present: it names the token file
+  # itself, explicitly, so a root caller never gets an agent's identity silently (acrobot, B3)
+  file="${MARVEEN_TOKEN_FILE:-}"
+  if [ -n "$file" ]; then
+    if [ -r "$file" ] && [ -s "$file" ]; then
+      printf '%s\n' "$file"
+      return 0
+    fi
+    printf 'dashboard-token: MARVEEN_TOKEN_FILE (%s) is missing, unreadable or empty\n' "$file" >&2
+    return 1
+  fi
+  printf 'dashboard-token: user %s is no agent, so there is no token to present for it: name one explicitly with MARVEEN_TOKEN_FILE=<path of a token file> (the shared token is not handed out)\n' "${user:-?}" >&2
+  return 1
 }

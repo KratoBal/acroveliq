@@ -17,7 +17,7 @@
 // (INSTUX1): the tunnel opens a dead port and the app reports "dashboard not
 // running" forever.
 //
-// The bundle includes the dashboard bearer token (the owner's own store/tokens/<main>.token) by
+// The bundle includes the dashboard bearer token (named in DASHBOARD_TOKEN, a token issued for the device) by
 // default so the connecting app can authenticate against the dashboard. Such a
 // bundle is a SECRET: hand it over on a private channel only, never by email.
 // Pass --no-dashboard-token to emit a token-free bundle (the device user must
@@ -26,8 +26,7 @@
 import { readFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { homedir, hostname, userInfo, networkInterfaces } from 'node:os'
-import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { join } from 'node:path'
 import { isIP } from 'node:net'
 import {
   validatePublicKeyLine,
@@ -35,7 +34,6 @@ import {
   buildBundle,
   checkEnrollHost,
   dashboardTokenDecision,
-  ownDashboardTokenFile,
   encodeBundle,
   resolveHostKey,
   HOST_KEY_PUB_CANDIDATES,
@@ -44,7 +42,7 @@ import {
   type ConnectionBundleInput,
 } from '../src/remote-enroll-core.js'
 import { enrollAuthorizedKey } from '../src/remote-enroll-fs.js'
-import { MAIN_AGENT_ID, WEB_PORT as ENV_WEB_PORT } from '../src/config.js'
+import { WEB_PORT as ENV_WEB_PORT } from '../src/config.js'
 
 interface Args {
   keyLine?: string
@@ -150,24 +148,16 @@ function obtainHostKey(): { body: string; source: string } | null {
 }
 
 /**
- * Read the dashboard bearer token a bundle carries: DASHBOARD_TOKEN env first, then the install owner's OWN token
- * (store/tokens/<MAIN_AGENT_ID>.token, relative to the repo root; this script lives in scripts/). The shared
- * store/.dashboard-token is not read any more (B3: it is being withdrawn, and a bundle that carried it would
- * stop working the day it goes). Returns null when neither exists; the caller then fails hard unless
- * --no-dashboard-token was given.
+ * The dashboard bearer token a bundle carries: ONLY what the caller names explicitly, in DASHBOARD_TOKEN. The
+ * bundle goes to another device, so it must never carry an agent's token (it would write as that agent, with its
+ * trusted identity, and revoking the device would mean rotating the agent's token) and never the shared
+ * store/.dashboard-token (B3, acrobot and barracuda on #473). The device needs a token issued under its own name,
+ * with a role of its own; until that exists, the caller gives one here, or passes --no-dashboard-token.
+ * Returns null when none is given; the caller then fails hard.
  */
 function readDashboardToken(): string | null {
   const fromEnv = process.env.DASHBOARD_TOKEN?.trim()
-  if (fromEnv) return fromEnv
-  const scriptDir = dirname(fileURLToPath(import.meta.url))
-  const tokenPath = ownDashboardTokenFile(join(scriptDir, '..'), MAIN_AGENT_ID)
-  if (!tokenPath) return null
-  try {
-    const cached = readFileSync(tokenPath, 'utf8').trim()
-    return cached.length > 0 ? cached : null
-  } catch {
-    return null
-  }
+  return fromEnv ? fromEnv : null
 }
 
 async function main(): Promise<void> {

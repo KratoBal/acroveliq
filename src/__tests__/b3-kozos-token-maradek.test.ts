@@ -5,7 +5,7 @@ import { join } from 'node:path'
 
 import { afterEach, describe, expect, it } from 'vitest'
 
-import { dashboardTokenDecision, ownDashboardTokenFile } from '../remote-enroll-core.js'
+import { dashboardTokenDecision } from '../remote-enroll-core.js'
 import { renderFederationBlock, renderSubAgentFederationBlock } from '../web/federation/onboarding.js'
 import { renderHeartbeatClaudeMd, type HeartbeatIdentity } from '../web/heartbeat-agent-scaffold.js'
 import type { FederationConfig } from '../web/federation/config.js'
@@ -38,6 +38,8 @@ const MIGRATED = [
   'src/remote-enroll-core.ts',
   'src/web/federation/onboarding.ts',
   'src/web/heartbeat-agent-scaffold.ts',
+  // the resolvers themselves: no caller, not even a root one, is handed the shared file any more
+  'scripts/lib/dashboard-token.sh',
 ]
 
 describe('no migrated file reads the shared dashboard token', () => {
@@ -47,26 +49,34 @@ describe('no migrated file reads the shared dashboard token', () => {
     })
   }
 
+  it('scripts/lib/dashboard_token.py: no string names the shared file (its docstring may)', () => {
+    expect(read('scripts/lib/dashboard_token.py').split('\n').filter((l) => /["']\.dashboard-token["']/.test(l))).toEqual([])
+  })
+
   it('the guard itself sees a planted read (calibration)', () => {
     expect(codeLines('echo hi\nTOKEN=$(cat "$ROOT/store/.dashboard-token")\n# store/.dashboard-token in a comment').filter((l) => l.includes('.dashboard-token'))).toHaveLength(1)
   })
 })
 
-describe('ownDashboardTokenFile (the enrollment bundle)', () => {
-  it('is the main agent\'s own token file under store/tokens', () => {
-    expect(ownDashboardTokenFile('/srv/app', 'helios')).toBe('/srv/app/store/tokens/helios.token')
-    expect(ownDashboardTokenFile('/srv/app/', 'helios')).toBe('/srv/app/store/tokens/helios.token')
+describe('the enrollment bundle never carries an agent\'s token or the shared one (acrobot and barracuda on #473)', () => {
+  it('a token the caller names (DASHBOARD_TOKEN, one issued for the device) is carried', () => {
+    expect(dashboardTokenDecision(true, 'tok_eszkoz')).toEqual({ include: true, token: 'tok_eszkoz' })
   })
 
-  it('refuses a name that cannot be a token-file name (no path built from it)', () => {
-    for (const bad of ['', '../x', 'a/b', 'A', '.hidden', '-x', 'a b', 'x'.repeat(65)]) expect(ownDashboardTokenFile('/srv/app', bad)).toBeNull()
-  })
-
-  it('the hard failure names the own token, not the shared file', () => {
+  it('without one the bundle FAILS, and the reason asks for a token of the device\'s own, naming the escape hatch', () => {
     const d = dashboardTokenDecision(true, null) as { ok: false; reason: string }
-    expect(d.reason).toContain('store/tokens/')
-    expect(d.reason).not.toContain('.dashboard-token')
+    expect(d.ok).toBe(false)
+    expect(d.reason).toContain('DASHBOARD_TOKEN')
+    expect(d.reason).toContain('OWN name')
     expect(d.reason).toContain('--no-dashboard-token')
+    expect(d.reason).not.toContain('.dashboard-token')
+    expect(d.reason).not.toContain('store/tokens')
+  })
+
+  it('the script reads no token file at all: only DASHBOARD_TOKEN', () => {
+    const code = codeLines(read('scripts/remote-access-enroll.ts')).join('\n')
+    expect(code).not.toMatch(/store['"/,\s]+tokens|MAIN_AGENT_ID|\.dashboard-token/)
+    expect(code).toContain('process.env.DASHBOARD_TOKEN')
   })
 })
 

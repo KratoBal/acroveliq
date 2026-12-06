@@ -154,12 +154,17 @@ describe('dashboard_token.own_token', () => {
     rmSync(root, { recursive: true, force: true })
   })
 
-  it('own_token_path refuses the shared path by its location even when the resolver returns it', () => {
-    // a non-agent, non-owner caller: the resolver hands out the shared file (loudly); the helper must refuse it
+  it('own_token_path has no token for a non-agent caller, and refuses a file it names by its location', () => {
+    // a non-agent, non-owner caller: the resolver raises (B3: the shared file is not handed out)
     install('own-token\n')
     const code = `import sys; sys.path.insert(0, ${JSON.stringify(join(root, 'scripts', 'lib'))}); import dashboard_token as d; d.os.geteuid = lambda: 424242; print(repr(d.own_token_path(${JSON.stringify(root)})))`
     const r = spawnSync('python3', ['-B', '-c', code], { encoding: 'utf8' })
-    expect(r.stdout.trim()).toMatch(/^\(None, 'no own dashboard token/)
+    expect(r.stdout.trim()).toMatch(/^\(None, 'the own dashboard token is missing/)
+    // the same caller NAMING a file: the resolver accepts it, but it is not an OWN token (its place is not store/tokens/)
+    const named = join(root, 'eszkoz.token')
+    writeFileSync(named, 'eszkoz\n')
+    const r2 = spawnSync('python3', ['-B', '-c', code], { encoding: 'utf8', env: { ...process.env, MARVEEN_TOKEN_FILE: named } })
+    expect(r2.stdout.trim()).toMatch(/^\(None, 'no own dashboard token/)
     rmSync(root, { recursive: true, force: true })
   })
 })
