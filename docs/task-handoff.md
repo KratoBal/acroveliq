@@ -64,5 +64,24 @@ bash /home/marveen/marveen/scripts/fleet-api.sh handoff-read <task_id>
 | `GET /api/tasks/<task>/handoffs/latest` | a legutolsó rekord |
 | `GET /api/tasks/<task>/handoffs/latest?verify=1` | a rekord és a `check`: `ok`, `mismatches`, `measured` |
 
+## Olvasáskor: a szerző szerinti keretezés (Security Baseline B45)
+
+Az olvasó út (`GET .../handoffs/latest`, `?verify=1`) minden válaszban `provenance`-t ad: `{author, framed, reason}`.
+A `author` a TOKENBŐL jön (nem a kérés törzséből). Ha a szerző nem ismert ágens, vagy a megbízható biztonsági profilja
+szerint webet olvas, vagy a keresés, ami ezt eldönti, elhasal (zár), a rekord SZÖVEGES mezői `<untrusted source="handoff:<szerző>">`
+keretben jönnek, és a válasz kap egy `untrusted_notice` mezőt (a keret jelentése, ugyanaz a szöveg, mint az üzenetútnál).
+Ugyanaz a szabály, mint az ágensüzeneteknél (`team-trust.ts`, B52): a címke a szerző PROFILJÁBÓL jön.
+
+ALAPBÓL KERETEZETT, NEVEZETT KIVÉTELEKKEL (barracuda, #456): a rekord minden szöveges értéke keretben jön, bármilyen mélyen,
+KIVÉVE a szerkezeti mezőket: `task.id`, `status`, `project`, `kind`, `state.phase` és a `code` `repo`, `branch`, `head`,
+`deployed.branch`, `deployed.head` mezője (a számok és a logikai értékek, `code.pr`, `code.merged`, nem szövegek). A szerkezetiek
+keretét szándékosan elhagyjuk: azokra az olvasó gépiesen támaszkodik, a kód-állapot visszamérése rajtuk fut, és a validátor
+mindegyiket olyan karakterkészletre köti, ami mondatot nem bír el (repo és ág: szókarakter, pont, per, kötőjel; fej: hexa).
+A rekord egy kulcsa, amit a séma nem definiál (a validátor a `decisions`, `prohibitions`, `next_steps`, `open_questions` elemeit és
+a `code`-ot úgy tárolja, ahogy jött), NEM jön vissza a saját nevén: a kulcs is szöveg, és nem keretezhető, ezért a neve és az
+értéke együtt EGY keretezett szövegként érkezik `extra_field_<n>` név alatt. Egy holnap bevezetett új mező így a bevezetése napjától
+keretezett, nem nyitott. Egy megbízható szerző rekordja változatlan alakban jön (csak a `provenance` kerül mellé). A
+`fleet-api.sh handoff-read` a figyelmeztetést a rekord elé írja, és a szerző sorát megjelöli.
+
 A tábla `task_handoffs`, `task_id` kulccsal, idegen kulcs nélkül. Ha a feladat-tábla (a brief
 1. pontja) beolvad, a kulcs egy sorban hozzáköthető.

@@ -436,8 +436,15 @@ if body.get("required"):
     printf '%s' "$JSON" | python3 -c '
 import json,sys
 d=json.load(sys.stdin); r=d["record"]; c=d["check"]
+# B45: egy webet olvaso (vagy ismeretlen) szerzo rekordjanak szoveges mezoi <untrusted> keretben jonnek;
+# a keret jelenteset a szerver adja (untrusted_notice), ezt a rekord ELOTT kiirjuk, hogy az olvaso tudja
+if d.get("untrusted_notice"):
+    print(d["untrusted_notice"])
+    print()
 print(json.dumps(r, ensure_ascii=False, indent=2))
-print("-- irta: %s, %s (rekord %s)" % (d["agent"], d["created_at"], d["id"]))
+prov = d.get("provenance") or {}
+mark = "" if not prov.get("framed") else "; JELOLVE <untrusted> (%s)" % prov.get("reason")
+print("-- irta: %s, %s (rekord %s)%s" % (d["agent"], d["created_at"], d["id"], mark))
 if c["ok"]:
     print("KODALLAPOT RENDBEN: a rekord a mai allapotrol szol. Kovetkezo lepes: %s" % r["next_step"])
     sys.exit(0)
