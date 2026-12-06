@@ -10,6 +10,7 @@ import { deviceKeyAdminAllowed } from '../web/device-key-admin.js'
 import { ROUTE_RULES } from '../web/route-rules.js'
 import { accessOf } from '../web/route-access.js'
 import { tryHandleAuth } from '../web/routes/auth.js'
+import { tryHandleBridgeServicePorts } from '../web/routes/bridge-service-ports.js'
 import { tryHandleSecurity } from '../web/routes/security.js'
 import type { RouteContext } from '../web/routes/types.js'
 
@@ -153,6 +154,35 @@ describe('POST /api/security/bridge-enroll (the pairing: a device key AND an aut
   }
 })
 
+describe('PUT /api/bridge/service-ports (a paired device\'s permitopen list)', () => {
+  const TOKEN_KIND_DENIED = DENIED.filter(([, auth]) => auth?.kind === 'token')
+
+  for (const [name, auth] of TOKEN_KIND_DENIED) {
+    it(`403 for ${name}`, async () => {
+      const r = await call(tryHandleBridgeServicePorts, 'PUT', '/api/bridge/service-ports', auth, { install_id: 'x', ports: [] })
+      expect(r.status).toBe(403)
+    })
+  }
+  for (const [name, auth] of ALLOWED) {
+    // past the gate: the missing install_id is then a 400 (not a 403)
+    it(`gets past the gate for ${name} (400: install_id is required)`, async () => {
+      const r = await call(tryHandleBridgeServicePorts, 'PUT', '/api/bridge/service-ports', auth, { ports: [] })
+      expect(r.status).toBe(400)
+    })
+  }
+
+  it('READING the list stays open to an agent token (past the gate: 400, install_id is required)', async () => {
+    const r = await call(tryHandleBridgeServicePorts, 'GET', '/api/bridge/service-ports', OTHER_AGENT)
+    expect(r.status).toBe(400)
+  })
+
+  it('a device key keeps its own scope (an unbound one is told to re-pair: 403 with its own reason, not the credential one)', async () => {
+    const r = await call(tryHandleBridgeServicePorts, 'PUT', '/api/bridge/service-ports', { kind: 'device', device: 'telefon', deviceId: 424242 }, { ports: [] })
+    expect(r.status).toBe(403)
+    expect(String(r.json().error)).toContain('not bound to a Bridge enrollment')
+  })
+})
+
 describe('what stays open', () => {
   it('listing the keys (names and times, no secret) is still open to an agent token', async () => {
     createDeviceKey('telefon')
@@ -164,6 +194,7 @@ describe('what stays open', () => {
 
 describe('the access matrix says what the handler holds', () => {
   const routes: Array<[string, string]> = [
+    ['PUT', '/api/bridge/service-ports'],
     ['POST', '/api/auth/device-keys'],
     ['DELETE', '/api/auth/device-keys/:id'],
     ['POST', '/api/security/bridge-enroll'],
@@ -185,6 +216,7 @@ describe('the access matrix says what the handler holds', () => {
     expect(auth).toContain('deviceKeyAdminAllowed(auth)')
     expect(security).toContain('deviceKeyAdminAllowed(auth)')
     expect(security).not.toContain('ENROLL_KINDS')
+    expect(readFileSync('src/web/routes/bridge-service-ports.ts', 'utf8')).toContain('deviceKeyAdminAllowed(auth)')
     expect(auth).not.toContain('DEVICE_KEY_ADMIN_KINDS')
   })
 })

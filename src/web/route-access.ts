@@ -244,9 +244,14 @@ const GROUPS: Group[] = [
   },
   {
     name: 'device-key-admin',
-    match: any(is('POST', '/api/auth/device-keys'), is('DELETE', '/api/auth/device-keys/:id'), is('POST', '/api/security/bridge-enroll')),
+    match: any(
+      is('POST', '/api/auth/device-keys'),
+      is('DELETE', '/api/auth/device-keys/:id'),
+      is('POST', '/api/security/bridge-enroll'),
+      is('PUT', '/api/bridge/service-ports'),
+    ),
     grants: g('yes', 'yes', 'no', 'no', 'no'),
-    why: 'issuing and revoking a device key (and the pairing that adds an SSH line): the session and the main agent only, never another agent\'s token, the shared token or a device (B3, device-key-admin.ts holds it in the handler in every access mode)',
+    why: 'issuing and revoking a device key, the pairing that adds an SSH line, and changing a paired device\'s permitopen list: the session and the main agent only, never another agent\'s token, the shared token or a device (B3, device-key-admin.ts holds it in the handler in every access mode)',
   },
   {
     name: 'administration',
