@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeAll, beforeEach } from 'vitest'
 import type http from 'node:http'
 import { Readable } from 'node:stream'
+import { MAIN_AGENT_ID } from '../config.js'
 import { initDatabase, getDb } from '../db.js'
 import { resolveAuth } from '../web/auth-gate.js'
 import { tryHandleAuth } from '../web/routes/auth.js'
@@ -85,6 +86,8 @@ async function call(
 }
 
 const TOKEN_AUTH: RouteContext['auth'] = { kind: 'token' }
+// issuing and revoking a key is the session's and the MAIN AGENT's (B3, device-key-admin.ts): the shared token no longer is
+const MAIN_AUTH: RouteContext['auth'] = { kind: 'token', actor: MAIN_AGENT_ID, project: 'acropora' }
 
 beforeAll(() => {
   process.env.NODE_ENV = 'test'
@@ -210,7 +213,7 @@ describe('revocation + expiry', () => {
 
 describe('management endpoints (mint/list/revoke)', () => {
   it('token mints a key; the raw value appears in the response ONCE and never in list', async () => {
-    const r = await call('POST', '/api/auth/device-keys', { auth: TOKEN_AUTH, body: { name: 'MacBook Bridge' } })
+    const r = await call('POST', '/api/auth/device-keys', { auth: MAIN_AUTH, body: { name: 'MacBook Bridge' } })
     expect(r.res.statusCode).toBe(201)
     const body = r.json()
     expect(String(body.key).startsWith('mvdk_')).toBe(true)
@@ -223,23 +226,23 @@ describe('management endpoints (mint/list/revoke)', () => {
     expect(r.res.statusCode).toBe(201)
   })
   it('mint validates the name', async () => {
-    const r = await call('POST', '/api/auth/device-keys', { auth: TOKEN_AUTH, body: { name: '' } })
+    const r = await call('POST', '/api/auth/device-keys', { auth: MAIN_AUTH, body: { name: '' } })
     expect(r.res.statusCode).toBe(400)
   })
   it('mint validates expires_in_days', async () => {
-    const r = await call('POST', '/api/auth/device-keys', { auth: TOKEN_AUTH, body: { name: 'x', expires_in_days: -5 } })
+    const r = await call('POST', '/api/auth/device-keys', { auth: MAIN_AUTH, body: { name: 'x', expires_in_days: -5 } })
     expect(r.res.statusCode).toBe(400)
-    const r2 = await call('POST', '/api/auth/device-keys', { auth: TOKEN_AUTH, body: { name: 'x', expires_in_days: 30 } })
+    const r2 = await call('POST', '/api/auth/device-keys', { auth: MAIN_AUTH, body: { name: 'x', expires_in_days: 30 } })
     expect(r2.res.statusCode).toBe(201)
     expect(r2.json().expires_at).toBeGreaterThan(Math.floor(Date.now() / 1000))
   })
   it('DELETE revokes by id; the key stops resolving', async () => {
-    const minted = await call('POST', '/api/auth/device-keys', { auth: TOKEN_AUTH, body: { name: 'phone' } })
+    const minted = await call('POST', '/api/auth/device-keys', { auth: MAIN_AUTH, body: { name: 'phone' } })
     const { id, key } = minted.json() as { id: number; key: string }
-    const del = await call('DELETE', `/api/auth/device-keys/${id}`, { auth: TOKEN_AUTH })
+    const del = await call('DELETE', `/api/auth/device-keys/${id}`, { auth: MAIN_AUTH })
     expect(del.res.statusCode).toBe(200)
     expect(resolveDeviceKey(key)).toBeNull()
-    const again = await call('DELETE', `/api/auth/device-keys/${id}`, { auth: TOKEN_AUTH })
+    const again = await call('DELETE', `/api/auth/device-keys/${id}`, { auth: MAIN_AUTH })
     expect(again.res.statusCode).toBe(404)
   })
 })

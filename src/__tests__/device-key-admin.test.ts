@@ -1,0 +1,191 @@
+import type http from 'node:http'
+import { Readable } from 'node:stream'
+
+import { beforeAll, beforeEach, describe, expect, it } from 'vitest'
+
+import { MAIN_AGENT_ID } from '../config.js'
+import { initDatabase } from '../db.js'
+import { _clearDeviceKeyCacheForTest, createDeviceKey, listDeviceKeys, resolveDeviceKey } from '../web/auth-device-keys.js'
+import { deviceKeyAdminAllowed } from '../web/device-key-admin.js'
+import { ROUTE_RULES } from '../web/route-rules.js'
+import { accessOf } from '../web/route-access.js'
+import { tryHandleAuth } from '../web/routes/auth.js'
+import { tryHandleSecurity } from '../web/routes/security.js'
+import type { RouteContext } from '../web/routes/types.js'
+
+/*
+  Security Baseline B3, task b3-eszkoz-kulcs-kiado: issuing and revoking a device key (and the pairing that adds an
+  SSH line) is the owner's session and the MAIN agent's own token. Before, the whole `token` kind could do it: any
+  agent's token, a web-reading agent's included, could issue a key that writes as `device:<name>`, an identity
+  outside the agent's trust profile and outside the stored-text framing (B45).
+  What turns these red: any other agent's token, the shared token, a device or a federation peer getting through
+  the gate; a refused call that still changed something; the main agent or the session refused; the matrix and the
+  handler disagreeing.
+*/
+
+const WEB_READER: RouteContext['auth'] = { kind: 'token', actor: 'kutato-web', project: 'acropora' }
+const OTHER_AGENT: RouteContext['auth'] = { kind: 'token', actor: 'nautilus', project: 'acropora' }
+const MAIN: RouteContext['auth'] = { kind: 'token', actor: MAIN_AGENT_ID, project: 'acropora' }
+const SESSION: RouteContext['auth'] = { kind: 'session', user: 'op' }
+const SHARED: RouteContext['auth'] = { kind: 'token' }
+const SHARED_NAMED: RouteContext['auth'] = { kind: 'token', actor: 'legacy', project: 'acropora' }
+const DEVICE: RouteContext['auth'] = { kind: 'device', device: 'telefon', deviceId: 1 }
+const FEDERATION: RouteContext['auth'] = { kind: 'federation', peer: 'p' }
+const OTHER_PROJECT_MAIN: RouteContext['auth'] = { kind: 'token', actor: MAIN_AGENT_ID, project: 'masik-projekt' }
+
+const DENIED = [
+  ['a web-reading agent\'s token', WEB_READER],
+  ['another agent\'s token', OTHER_AGENT],
+  ['the shared token', SHARED],
+  ['the shared token with its name', SHARED_NAMED],
+  ['a device key', DEVICE],
+  ['a federation peer', FEDERATION],
+  ['the main agent\'s name in ANOTHER project', OTHER_PROJECT_MAIN],
+  ['no credential', undefined],
+] as const
+const ALLOWED = [
+  ['the owner\'s session', SESSION],
+  ['the main agent\'s own token', MAIN],
+] as const
+
+function mkRes() {
+  return {
+    statusCode: 0,
+    body: '',
+    headers: {} as Record<string, string | string[]>,
+    writeHead(status: number, headers?: Record<string, string | string[]>) {
+      this.statusCode = status
+      if (headers) Object.assign(this.headers, headers)
+      return this
+    },
+    setHeader(k: string, v: string) {
+      this.headers[k] = v
+    },
+    end(data?: string) {
+      if (data !== undefined) this.body += data
+    },
+  }
+}
+
+async function call(
+  handler: (ctx: RouteContext) => Promise<boolean>,
+  method: string,
+  path: string,
+  auth: RouteContext['auth'],
+  body?: unknown,
+) {
+  const req = Readable.from(body === undefined ? [] : [Buffer.from(JSON.stringify(body))]) as unknown as http.IncomingMessage & Record<string, unknown>
+  req.headers = {}
+  const res = mkRes()
+  await handler({ req: req as http.IncomingMessage, res: res as unknown as http.ServerResponse, path, method, url: new URL(`http://127.0.0.1:3420${path}`), auth })
+  return { status: res.statusCode, json: () => JSON.parse(res.body || '{}') as Record<string, unknown> }
+}
+
+beforeAll(() => {
+  process.env.NODE_ENV = 'test'
+})
+beforeEach(() => {
+  initDatabase(':memory:')
+  _clearDeviceKeyCacheForTest()
+})
+
+describe('deviceKeyAdminAllowed', () => {
+  for (const [name, auth] of ALLOWED) it(`allows ${name}`, () => expect(deviceKeyAdminAllowed(auth)).toBe(true))
+  for (const [name, auth] of DENIED) it(`refuses ${name}`, () => expect(deviceKeyAdminAllowed(auth)).toBe(false))
+
+  it('the main agent is the one named by the argument (no name hard-wired)', () => {
+    expect(deviceKeyAdminAllowed({ kind: 'token', actor: 'masik-fo', project: 'acropora' }, 'masik-fo')).toBe(true)
+    expect(deviceKeyAdminAllowed(MAIN, 'masik-fo')).toBe(false)
+  })
+})
+
+describe('POST /api/auth/device-keys', () => {
+  for (const [name, auth] of DENIED) {
+    it(`403 for ${name}, and no key is made`, async () => {
+      const r = await call(tryHandleAuth, 'POST', '/api/auth/device-keys', auth, { name: 'telefon' })
+      expect(r.status).toBe(403)
+      expect(listDeviceKeys()).toHaveLength(0)
+    })
+  }
+  for (const [name, auth] of ALLOWED) {
+    it(`201 for ${name}`, async () => {
+      const r = await call(tryHandleAuth, 'POST', '/api/auth/device-keys', auth, { name: 'telefon' })
+      expect(r.status).toBe(201)
+      expect(listDeviceKeys()).toHaveLength(1)
+    })
+  }
+})
+
+describe('DELETE /api/auth/device-keys/:id', () => {
+  for (const [name, auth] of DENIED) {
+    it(`403 for ${name}, and the key still works`, async () => {
+      const k = createDeviceKey('telefon')
+      const r = await call(tryHandleAuth, 'DELETE', `/api/auth/device-keys/${k.id}`, auth)
+      expect(r.status).toBe(403)
+      _clearDeviceKeyCacheForTest()
+      expect(resolveDeviceKey(k.key)).not.toBeNull()
+    })
+  }
+  for (const [name, auth] of ALLOWED) {
+    it(`200 for ${name}, and the key stops working`, async () => {
+      const k = createDeviceKey('telefon')
+      const r = await call(tryHandleAuth, 'DELETE', `/api/auth/device-keys/${k.id}`, auth)
+      expect(r.status).toBe(200)
+      expect(resolveDeviceKey(k.key)).toBeNull()
+    })
+  }
+})
+
+describe('POST /api/security/bridge-enroll (the pairing: a device key AND an authorized_keys line)', () => {
+  for (const [name, auth] of DENIED) {
+    it(`403 for ${name}`, async () => {
+      const r = await call(tryHandleSecurity, 'POST', '/api/security/bridge-enroll', auth, { key_line: 'x', name: 'telefon' })
+      expect(r.status).toBe(403)
+    })
+  }
+  for (const [name, auth] of ALLOWED) {
+    // past the gate: the body is then checked (a bad key line is a 400 with no side effect), so 400, never 403
+    it(`gets past the gate for ${name} (400 on a bad key line, no side effect)`, async () => {
+      const r = await call(tryHandleSecurity, 'POST', '/api/security/bridge-enroll', auth, { key_line: 'nem kulcs', name: 'telefon' })
+      expect(r.status).toBe(400)
+      expect(listDeviceKeys()).toHaveLength(0)
+    })
+  }
+})
+
+describe('what stays open', () => {
+  it('listing the keys (names and times, no secret) is still open to an agent token', async () => {
+    createDeviceKey('telefon')
+    const r = await call(tryHandleAuth, 'GET', '/api/auth/device-keys', OTHER_AGENT)
+    expect(r.status).toBe(200)
+    expect(JSON.stringify(r.json())).not.toContain('mvdk_')
+  })
+})
+
+describe('the access matrix says what the handler holds', () => {
+  const routes: Array<[string, string]> = [
+    ['POST', '/api/auth/device-keys'],
+    ['DELETE', '/api/auth/device-keys/:id'],
+    ['POST', '/api/security/bridge-enroll'],
+  ]
+  for (const [method, path] of routes) {
+    it(`${method} ${path}: session and main agent yes, another agent, the shared token and a device no`, () => {
+      const rule = ROUTE_RULES.find((r) => r.method === method && r.path === path)
+      expect(rule).toBeDefined()
+      const { grants, group } = accessOf(rule!)
+      expect({ S: grants.S, A: grants.A, G: grants.G, L: grants.L, D: grants.D }).toEqual({ S: 'yes', A: 'yes', G: 'no', L: 'no', D: 'no' })
+      expect(group).toBe('device-key-admin')
+    })
+  }
+
+  it('the handlers import the one predicate (no handler-local kind list for issuing or revoking)', async () => {
+    const { readFileSync } = await import('node:fs')
+    const auth = readFileSync('src/web/routes/auth.ts', 'utf8')
+    const security = readFileSync('src/web/routes/security.ts', 'utf8')
+    expect(auth).toContain('deviceKeyAdminAllowed(auth)')
+    expect(security).toContain('deviceKeyAdminAllowed(auth)')
+    expect(security).not.toContain('ENROLL_KINDS')
+    expect(auth).not.toContain('DEVICE_KEY_ADMIN_KINDS')
+  })
+})
+

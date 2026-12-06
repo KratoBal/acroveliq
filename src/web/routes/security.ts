@@ -19,10 +19,10 @@ import { bridgeEnroll, sshDirOverride, RemoteEnrollError } from '../bridge-enrol
 import { checkEnrollHost } from '../../remote-enroll-core.js'
 import { isIP } from 'node:net'
 import type { RouteContext } from './types.js'
+import { deviceKeyAdminAllowed } from '../device-key-admin.js'
 
 const BODY_MAX_BYTES = 8 * 1024
 const NAME_RE = /^[\p{L}\p{N} ._-]{1,64}$/u
-const ENROLL_KINDS = ['token', 'session'] as const
 
 function str(v: unknown): string {
   return typeof v === 'string' ? v : ''
@@ -33,7 +33,8 @@ export async function tryHandleSecurity(ctx: RouteContext): Promise<boolean> {
 
   if (path !== '/api/security/bridge-enroll' || method !== 'POST') return false
 
-  if (auth === undefined || !ENROLL_KINDS.includes(auth.kind as (typeof ENROLL_KINDS)[number])) {
+  // pairing issues a device key AND writes an authorized_keys line: the session and the main agent only (B3)
+  if (!deviceKeyAdminAllowed(auth)) {
     json(res, { error: 'Forbidden for this credential type' }, 403)
     return true
   }
