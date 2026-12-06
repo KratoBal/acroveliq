@@ -109,6 +109,40 @@ mérése erre is kiterjed (egy átadó rekord `?verify=1` olvasása után a bró
 összevetni; a bróker tokenjeit a `ghs_` alakra illeszkedő titok-minta fogja meg. A `src/__tests__/github-token.test.ts`
 őre méri, hogy a vezérlőpult forrásában ezen a kettőn kívül senki nem nevezi meg a fájlt.
 
+## A mért állapot (B26, 2026-12-06 18:23-18:28 UTC, murena; a teljes lap: `agents/murena/atadas/b26-github-jogkor-2026-12-06.md`)
+
+Csak olvasó próbák a bróker egyórás tokenjeivel (`olvas`, `push`, `pr`; a `beolvaszt` murenának elutasítva, a mintával egyezően), a négy
+repón és az `acropora-ai-agent`-en; írás nem történt. A mérés tanulságai, amiket a lap többi része nem mond:
+
+- **Nyilvánosság.** Mind az öt repó NYILVÁNOS (`acropora-os`, `acropora-commerce`, `acroveliq`, `caparium-napplo`,
+  `acropora-ai-agent`), tokennel és token nélkül is mérve. A `caparium-napplo` nyilvánossága szándékos (Balázs, 2026-10-26). Ennek
+  következménye a mérésre: a közönséges olvasó végpontok (commitok, PR-ok, check-ek, futások) tokentől függetlenül 200-at adnak,
+  tehát egy 200 NEM bizonyítja, hogy egy szerepnek van olvasó joga; bizonyít a negatív (403).
+- **Az installáció** mind az öt repóra ad tokent (a bróker repónként egyet, egy repóra szűkítve: a token az `/installation/repositories`
+  szerint csak azt az egy repót látja).
+- **Ami egyik szerepnél sincs** (mérve, minden szerep és repó, 403 `Resource not accessible by integration`): administration
+  (ágvédelem, Actions-beállítás), webhook, secrets, Dependabot-riasztás. A flotta tokenjei nem adminisztrátorok.
+- **A `main` védelme repónként** (olvasható ruleset-lekéréssel; a megkerülő lista adminisztrátornak látszik csak, az App tokenje
+  `current_user_can_bypass: never`-t kap):
+
+  | repó | védelem | kötelező ellenőrzés | kötelező jóváhagyás |
+  | --- | --- | --- | --- |
+  | `acroveliq` | ruleset „main védelem (1. lépcső)”: deletion, non_fast_forward, pull_request, required_status_checks | `test`, `scan` | 0 |
+  | `acropora-os` | ruleset „Pull request” (deletion, non_fast_forward, pull_request) ÉS klasszikus ágvédelem | `verify`, de `enforcement_level: non_admins` (adminisztrátorra nem kötelező) | 0 |
+  | `acropora-commerce` | ruleset „Pull request” (deletion, non_fast_forward, pull_request) | nincs | 0 |
+  | `caparium-napplo` | **nincs** (nincs ruleset, 0 ág-szabály, `protected: false`) | nincs | nincs |
+  | `acropora-ai-agent` | `protected: true` (ruleset), részletei nincsenek mérve | nincs a klasszikus oldalon | nincs mérve |
+
+  A kötelező jóváhagyás 0 a 7. lépés tervéhez képest még-nem-kész állapot; a `caparium-napplo` védelem nélküli `main`-je és a
+  rulesetek módosítása (adminisztrátori jog) Balázs listáján áll.
+- **A használat nyoma** (nem jogmérés): 2026-12-06-án mind a négy repón az utolsó beolvadt PR-ok szerzője és beolvasztója is
+  `acropora-flotta[bot]`.
+- **A tulajdonosi token (`store/.github-token`)** 2026-12-06-án (acrobot mérése) már nincs a `store/`-ban: a 6. lépés
+  eredménye áll, a „fájl olvasói” lista mellett ez a sor a visszavonás bizonyítéka.
+- **Nem mérhető ügynök-oldalról** (és ki mérheti): az installáció `permissions` mezője és teljes repó-listája (App JWT, root-kulcs,
+  Balázs a GitHub Installed Apps oldalán), a ruleset megkerülő listája (Balázs), a munkafolyamat-fájl írása és minden írási
+  képesség (a bróker naplója és a kód: `ROLE_PERMISSIONS`, `NEVER`).
+
 ## Balázs lépései, sorrendben
 
 A parancsok a gazdagépről, a konténeren kívülről futnak (`cd` és `docker compose exec`).
@@ -116,8 +150,9 @@ A parancsok a gazdagépről, a konténeren kívülről futnak (`cd` és `docker 
 1. **Az App létrehozása** a GitHub fiókod alatt (Settings, Developer settings, GitHub Apps): név, webhook kikapcsolva,
    „Only on this account”. Jogok (Repository permissions): Contents: Read and write; Pull requests: Read and write; Checks:
    Read; Commit statuses: Read; Actions: Read; Metadata: Read. Más jog ne legyen.
-2. **Telepítés** a négy repóra („Only select repositories”): `acroveliq`, `acropora-os`, `acropora-commerce`,
-   `acropora-ai-agent`. Az App azonosítója (App ID) az App oldalán, a telepítés azonosítója (installation id) a telepítés
+2. **Telepítés** az öt repóra („Only select repositories”): `acroveliq`, `acropora-os`, `acropora-commerce`,
+   `acropora-ai-agent` és `caparium-napplo` (a mérés szerint mind az ötre ad a bróker tokent; a lap eredeti terve négyet nevezett,
+   a `caparium-napplo` utólag került be, 2026-12-06-án mért állapot: lásd „A mért állapot”). Az App azonosítója (App ID) az App oldalán, a telepítés azonosítója (installation id) a telepítés
    oldalának címében áll: mindkettő kell az `app.json`-ba.
 3. **A privát kulcs** előállítása (letöltődik a gépedre), és átadása root tulajdonba:
 
@@ -156,9 +191,12 @@ A parancsok a gazdagépről, a konténeren kívülről futnak (`cd` és `docker 
    agent-barracuda ALL=(root) NOPASSWD: /usr/local/sbin/fleet-github token KratoBal/caparium-napplo olvas
    ```
 
-   Az utolsó sor (2026-10-19, Balázs, Eldöntendő msg 1561692771733999658): a privát ügyfél-repón a reviewer saját
-   fej-diffje (`scripts/lib/review-fej-diff.py`) csak olvasó, egyórás tokennel. Hozzá az `app.json` `callers`
-   részébe: `"agent-barracuda": {"caparium-napplo": ["olvas"]}`.
+   Az utolsó sor (2026-10-19, Balázs, Eldöntendő msg 1561692771733999658): a (akkor még privát) ügyfél-repón a reviewer
+   saját fej-diffje (`scripts/lib/review-fej-diff.py`) csak olvasó, egyórás tokennel. Hozzá az `app.json` `callers`
+   részébe: `"agent-barracuda": {"caparium-napplo": ["olvas"]}`. **A `caparium-napplo` 2026-10-26 óta NYILVÁNOS** (Balázs
+   döntése, 2026-10-26 16:06:50 UTC, Eldöntendő szál, msg 1564309343674048584: „public lett. nem kell tisztitani semmit se”;
+   mérve 2026-12-06, lásd „A mért állapot”): a csak-olvasó token a diff olvasásához már nem szükséges, a sor és a `callers`
+   bejegyzés változatlanul marad, kényszer nélkül.
 9. **Az ügynökök gitje** (ügynökönként, a saját felhasználójával). A git a következő helperre lép, ha egy nem ad
    jelszót, tehát egy megmaradt régi helper (rendszer-, globális vagy repó-szinten; a mai klónokban repó-szinten áll, és a
    tulajdonosi tokent adja) csendben a régi tokennel pusholna, és a 10. lépés mérése zöld maradna (barracuda, #200).
@@ -239,7 +277,7 @@ A parancsok a gazdagépről, a konténeren kívülről futnak (`cd` és `docker 
   diffben, ma átmenne. A választott alak a (b): a reviewer nem a fejlesztő állítását olvassa, hanem a fejből előállított diffet.
   **Az eszköz (a lépéslista E3 (b), feladat `b25-e3`):** `review-olvas.sh --fej <csomag>`.
   - Kiolvassa a csomag legutolsó, 40 jegyű fejét és a PR-t (a csomag nevéből).
-  - A GitHubtól névtelenül megkérdezi, hogy a PR mai feje még ez-e. A flotta négy repója nyilvános, token nincs.
+  - A GitHubtól névtelenül megkérdezi, hogy a PR mai feje még ez-e. A flotta repói nyilvánosak (mind az öt, a `caparium-napplo` is, 2026-10-26 óta), token nincs.
   - A diffet a GitHub compare-jéből veszi, PONTOSAN annak a fejnek a sha-jára (`<alap>...<fej>`).
   - A diffet a reviewer saját `~/.review-fej/` mappájába írja (0700/0600), és fájlonként, SORRÓL SORRA összeveti a
     csomag legutolsó patch-ével: a változott sorokat a FEJ-fájlbeli sorszámukkal együtt (a @@ +c értékéből; egy másik
