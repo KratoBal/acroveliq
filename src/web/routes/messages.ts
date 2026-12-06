@@ -19,6 +19,7 @@ import { normalizeKanbanRefs } from '../kanban-ref-normalize.js'
 import { parseQualifiedId, formatQualifiedId } from '../federation/address.js'
 import { getFederationConfig } from '../federation/config.js'
 import { LEGACY_ACTOR, claimActor, isServerSetSender } from '../actor-claims.js'
+import { frameMessageForReader } from '../agent-message-wrap.js'
 import type { RouteContext } from './types.js'
 
 // Should closing a message produce a reverse "[Eredmény]" notification to its sender?
@@ -193,8 +194,10 @@ export async function tryHandleMessages(ctx: RouteContext): Promise<boolean> {
 
   // Sidebar threads: one row per conversation peer (system agents excluded),
   // each with its count + most-recent message, recency computed per-peer.
+  // Every read of a message's TEXT goes through frameMessageForReader (B45): the router's classification, so a web reader's
+  // or an unknown sender's text comes back framed <untrusted> here too, not only at delivery.
   if (path === '/api/messages/threads' && method === 'GET') {
-    json(res, getAgentConversationThreads())
+    json(res, getAgentConversationThreads().map((t) => ({ ...t, lastMessage: t.lastMessage ? frameMessageForReader(t.lastMessage) : t.lastMessage })))
     return true
   }
 
@@ -243,7 +246,7 @@ export async function tryHandleMessages(ctx: RouteContext): Promise<boolean> {
       messages = listAgentMessages(limit)
     }
 
-    jsonMaybeGzip(req, res, messages)
+    jsonMaybeGzip(req, res, messages.map(frameMessageForReader))
     return true
   }
 
@@ -259,7 +262,7 @@ export async function tryHandleMessages(ctx: RouteContext): Promise<boolean> {
     const id = parseInt(msgGetMatch[1], 10)
     const msg = getAgentMessage(id)
     if (!msg) { json(res, { error: 'message not found', id }, 404); return true }
-    json(res, msg)
+    json(res, frameMessageForReader(msg))
     return true
   }
 
@@ -267,11 +270,15 @@ export async function tryHandleMessages(ctx: RouteContext): Promise<boolean> {
   if (msgUpdateMatch && method === 'PUT') {
     const id = parseInt(msgUpdateMatch[1], 10)
     const body = await readBody(req)
-    const { status: newStatus, result } = JSON.parse(body.toString()) as { status: string; result?: string }
+    const { status: newStatus, result, by: claimedBy } = JSON.parse(body.toString()) as { status: string; result?: string; by?: unknown }
+    // Who closes it, from the credential (barracuda, #459): any token may close any message, so the
+    // result is stored with its author and read back framed by it, not by the receiver's trust.
+    const closer = claimActor(ctx.auth, ctx.accessMode ?? 'naplo', claimedBy, 'messages.result_by')
+    const closerName = closer.verified && closer.value ? closer.value : null
 
     let ok = false
-    if (newStatus === 'done') ok = markMessageDone(id, result)
-    else if (newStatus === 'failed') ok = markMessageFailed(id, result)
+    if (newStatus === 'done') ok = markMessageDone(id, result, closer)
+    else if (newStatus === 'failed') ok = markMessageFailed(id, result, closer)
 
     if (ok) {
       const done = getAgentMessage(id)
@@ -282,10 +289,14 @@ export async function tryHandleMessages(ctx: RouteContext): Promise<boolean> {
       // Notify the delegator: create a reverse message from executor → delegator so
       // they learn the result without polling. See shouldNotifyDelegator for which
       // senders are skipped and why.
-      if (done && shouldNotifyDelegator(done.from_agent, done.to_agent, done.content)) {
+      // The notice goes in the CLOSER's name, so delivery frames the result by its real author: in the
+      // receiver's name a third party's text arrived as the receiver's (<trusted-peer>; barracuda,
+      // #459). A sender closing its own message gets no notice of its own words; a closer no
+      // credential names writes as LEGACY_ACTOR, which delivery frames <untrusted>.
+      if (done && closerName !== done.from_agent && shouldNotifyDelegator(done.from_agent, done.to_agent, done.content)) {
         const summary = result ? result.slice(0, 500) : '(nincs eredmény)'
         createAgentMessage(
-          done.to_agent,
+          closerName ?? LEGACY_ACTOR,
           done.from_agent,
           `${COMPLETION_REPORT_PREFIX} msg_id:${id} status:${newStatus}\n\n${summary}`,
         )
