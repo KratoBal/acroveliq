@@ -438,6 +438,55 @@ describe('fleet-gate: what passes', () => {
     ).toEqual([1, 'BROKEN', 0, 'acropora 8 3', 'DUMPDATA', ''])
   })
 
+  /*
+    THE DAY'S SECOND POINT (D12, card 31f77220: RPO 12 hours). WHAT TURNS THIS RED: the midday run writing over, or standing
+    in for, the morning file (or the other way round); get/sum/put not reaching <date>-del.dump; a part word other than `del`
+    getting through; a second midday copy put over the first.
+  */
+  it('GATE-BACKUP-DEL: backup-db ... del writes <date>-del.dump beside the morning one; get, sum and put reach it with del', () => {
+    const p = world(PROD)
+    const s = world(STAGE)
+    const day = today()
+    const morningFile = join(p.backups, 'acropora', `${day}.dump`)
+    const midday = join(p.backups, 'acropora', `${day}-del.dump`)
+    const morning = p.run(`backup-db ${OS_DB} acropora acropora`)
+    writeFileSync(morningFile, 'DUMPDATA-REGGELI') // marks the morning file: the midday run must not touch it
+    const del = p.run(`backup-db ${OS_DB} acropora acropora del`)
+    const delAgain = p.run(`backup-db ${OS_DB} acropora acropora del`) // a second midday run: reported, not dumped
+    const dumpsAgain = delAgain.calls.filter((c) => c.includes('[pg_dump]')).length
+    const got = p.run(`backup-get dump acropora ${day} del`)
+    const sum = p.run(`backup-sum dump acropora ${day} del`)
+    const gotMorning = p.run(`backup-get dump acropora ${day}`)
+    const put = s.run(`backup-put dump acropora ${day} del ${sha(got.out)}`, got.out)
+    const putAgain = s.run(`backup-put dump acropora ${day} del ${sha(got.out)}`, got.out)
+    const stored = readFileSync(join(s.backups, 'tavoli', 'acropora', `${day}-del.dump`), 'utf-8')
+    // the audit line names the part, so the morning and the midday run are told apart in the log
+    const logged = del.calls.some((c) => c.startsWith('logger') && c.includes(`acropora del`))
+    expect(
+      [morning.code, del.code, del.out.trim(), readFileSync(midday, 'utf-8'), readFileSync(morningFile, 'utf-8'), delAgain.code, dumpsAgain,
+        got.out, sum.out.trim(), gotMorning.out, put.code, putAgain.code, stored, existsSync(join(s.backups, 'tavoli', 'acropora', `${day}.dump`))],
+      'GATE-BACKUP-DEL',
+    ).toEqual([0, 0, 'acropora 8 3', 'DUMPDATA', 'DUMPDATA-REGGELI', 0, 0,
+      'DUMPDATA', `${sha('DUMPDATA')} 8`, 'DUMPDATA-REGGELI', 0, 2, 'DUMPDATA', false])
+    expect(logged, 'GATE-BACKUP-DEL (audit line)').toBe(true)
+  })
+
+  it('GATE-BACKUP-DEL-SHAPE: only the word del is a second point; any other fourth word is refused before anything runs', () => {
+    const p = world(PROD)
+    const s = world(STAGE)
+    const day = today()
+    const r = [
+      p.run(`backup-db ${OS_DB} acropora acropora reggel`),
+      p.run(`backup-db ${OS_DB} acropora acropora del extra`),
+      p.run(`backup-get dump acropora ${day} ../x`),
+      p.run(`backup-sum dump acropora ${day} delx`),
+      s.run(`backup-put dump acropora ${day} este ${sha('x')}`, 'x'),
+    ]
+    expect(r.map((x) => [x.code, x.calls.filter((c) => c.includes('pg_dump')).length]), 'GATE-BACKUP-DEL-SHAPE').toEqual(
+      [[2, 0], [2, 0], [2, 0], [2, 0], [2, 0]])
+    expect(existsSync(join(p.backups, 'acropora')), 'GATE-BACKUP-DEL-SHAPE (no dir made)').toBe(false)
+  })
+
   it('GATE-BACKUP-DB-MODE: the dump file is not group- or world-readable (it holds password hashes)', () => {
     const p = world(PROD)
     p.run(`backup-db ${OS_DB} acropora acropora`)
