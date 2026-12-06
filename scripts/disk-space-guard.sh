@@ -1,5 +1,6 @@
 #!/bin/bash
-# Disk-space guard for the host (systemd --user timer, every minute).
+# Disk-space guard for the host (systemd --user timer, every minute; in the fleet container a
+# crontab line every 5 minutes, see scripts/crontab/marveen.cron).
 #
 # Incident it fixes (2026-06-03 dawn): the root filesystem filled to 100% from a
 # 2.2G orphaned /tmp/health_* Apple Health export (the apple-health skill's
@@ -14,7 +15,9 @@
 #   - Reaping is restricted to an explicit allowlist of scratch globs AND an age
 #     guard, so a CURRENTLY-RUNNING export (recent mtime) is never deleted -- only
 #     orphans are reaped. Never recurses outside the scratch dir.
-#   - Alerts go via direct Bot API (token from channels/.env), never via MCP.
+#   - Alerts go via direct Bot API (token from channels/.env), never via MCP. With
+#     ALERT_DISCORD_CHANNEL_ID set they go to that Discord channel over the bot REST API
+#     instead (scripts/lib/send-discord.sh, Security Baseline B59): the owner reads Discord.
 #   - Every stamp/log write is best-effort: under ENOSPC a failed write must not
 #     wedge or crash the guard (that is the whole point).
 #
@@ -120,6 +123,23 @@ alert_owner() {
   if [ "${DISK_GUARD_ALERT_DRYRUN:-}" = "1" ]; then
     echo "ALERT_DRYRUN: $msg"; return 0
   fi
+  if [ -n "${ALERT_DISCORD_CHANNEL_ID:-}" ]; then
+    # Discord route (B59): delivery is the message id in the API answer, nothing less.
+    . "$(cd "$(dirname "$0")" && pwd)/lib/send-discord.sh"
+    local dtoken out
+    dtoken="$(discord_bot_token)"
+    if [ -z "$dtoken" ]; then
+      log "ALERT (no DISCORD_BOT_TOKEN in the Discord channel env, could not send): $msg"; return 1
+    fi
+    # stderr into the same capture, not a file: under a full disk the redirect itself would fail
+    # and the send would never run. On success stderr is empty, so the capture is the id alone.
+    if out="$(send_discord_message "$dtoken" "$ALERT_DISCORD_CHANNEL_ID" "$msg" 2>&1)"; then
+      log "owner alerted via Discord bot REST (message id $out)"
+      return 0
+    fi
+    log "ALERT Discord send FAILED: ${out}"
+    return 1
+  fi
   # Token + owner chat id both come from config, never hardcoded: token from the
   # channels env, chat id from .env ALLOWED_CHAT_ID (or TELEGRAM_CHAT_ID in the
   # channels env). If either is missing, skip the alert silently.
@@ -173,7 +193,10 @@ main() {
       # Cooldown stamp ONLY on confirmed delivery: a stamp written after a
       # failed send suppressed the retry for an hour -- exactly when a full
       # disk was already wedging the primary channel (NOTIFYVAKSWEEP826).
-      if alert_owner "🔴 Disk space critical: ${DISK_PATH} is at ${usage}% after reaping ${removed} scratch item(s). Manual cleanup needed -- a full disk can wedge the channel session (deafness)."; then
+      local text="🔴 Disk space critical: ${DISK_PATH} is at ${usage}% after reaping ${removed} scratch item(s). Manual cleanup needed -- a full disk can wedge the channel session (deafness)."
+      # The Discord route speaks to the owner in Hungarian, without dashes (the fleet's outbound text rule).
+      [ -n "${ALERT_DISCORD_CHANNEL_ID:-}" ] && text="🔴 Lemez kritikus a flotta konténerében: a ${DISK_PATH} ${usage} százalékon áll, a takarítás ${removed} elemet törölt. Kézi takarítás kell, mert a tele lemez megállíthatja a fő munkamenetet, és akkor más riasztás sem jut el."
+      if alert_owner "$text"; then
         echo "$now" > "$ALERT_STAMP" 2>/dev/null || true
       else
         log "alert not delivered -- cooldown stamp NOT written, will retry next tick"

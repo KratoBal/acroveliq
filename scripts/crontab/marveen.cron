@@ -34,3 +34,10 @@
 # runs, only when the test web runs the same, the CI is green and every new migration is additive
 # (scripts/lib/migracio_kapu.py). Any gate that fails stops it and tells acrobot. Commerce is not part of it.
 30 5 * * * /home/marveen/marveen/scripts/eles-napi-felhozas.sh >>/home/marveen/marveen/store/eles-napi-felhozas-cron.log 2>&1
+# Alert paths that do not depend on the fleet (Security Baseline B59, task b59-orok-crontab, acrobot 67182): both
+# post straight to the Discord bot REST API (scripts/lib/send-discord.sh) into the fleet thread, no agent session,
+# no Claude. The disk guard: 90% reaps orphaned scratch, 95% alerts (it was a systemd timer, which never runs in
+# this container). The channel alert: the main session's keepalive is stale for 30 minutes AND the dashboard gives
+# no answer on two runs; it never respawns anything (the dashboard watchdog does that while it runs).
+*/5 * * * * ALERT_DISCORD_CHANNEL_ID=1541513491700252764 /home/marveen/marveen/scripts/disk-space-guard.sh >>/home/marveen/marveen/store/disk-space-guard.log 2>&1
+*/5 * * * * ALERT_DISCORD_CHANNEL_ID=1541513491700252764 /home/marveen/marveen/scripts/channel-dead-alert.sh >>/home/marveen/marveen/store/channel-dead-alert.log 2>&1
