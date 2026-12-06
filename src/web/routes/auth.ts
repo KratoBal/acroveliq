@@ -48,6 +48,7 @@ import {
   getDeviceKey,
 } from '../auth-device-keys.js'
 import { removeBridgeSshAccess, sshDirOverride } from '../bridge-enroll.js'
+import { deviceKeyAdminAllowed } from '../device-key-admin.js'
 import {
   createDashboardUser,
   getDashboardUser,
@@ -113,7 +114,9 @@ const USER_ADMIN_KINDS = ['token', 'session'] as const
 // Who may mint/list/revoke device keys. Deliberately the SAME operator set --
 // and deliberately NOT 'device': a device key that could mint further keys
 // would turn one leaked device into unlimited, unexpiring access.
-const DEVICE_KEY_ADMIN_KINDS = ['token', 'session'] as const
+// Listing the device keys (names and times, no secret) stays open to the token and the session; ISSUING and REVOKING
+// is deviceKeyAdminAllowed (device-key-admin.ts): the session and the main agent only.
+const DEVICE_KEY_LIST_KINDS = ['token', 'session'] as const
 
 const DEVICE_KEY_MAX_EXPIRY_DAYS = 3650
 
@@ -349,7 +352,7 @@ export async function tryHandleAuth(ctx: RouteContext): Promise<boolean> {
   }
 
   if (path === '/api/auth/device-keys' && method === 'GET') {
-    if (!kindAllowed(auth, DEVICE_KEY_ADMIN_KINDS)) {
+    if (!kindAllowed(auth, DEVICE_KEY_LIST_KINDS)) {
       json(res, FORBIDDEN_KIND, 403)
       return true
     }
@@ -358,7 +361,7 @@ export async function tryHandleAuth(ctx: RouteContext): Promise<boolean> {
   }
 
   if (path === '/api/auth/device-keys' && method === 'POST') {
-    if (!kindAllowed(auth, DEVICE_KEY_ADMIN_KINDS)) {
+    if (!deviceKeyAdminAllowed(auth)) {
       json(res, FORBIDDEN_KIND, 403)
       return true
     }
@@ -393,7 +396,7 @@ export async function tryHandleAuth(ctx: RouteContext): Promise<boolean> {
 
   const deviceKeyMatch = /^\/api\/auth\/device-keys\/(\d+)$/.exec(path)
   if (deviceKeyMatch && method === 'DELETE') {
-    if (!kindAllowed(auth, DEVICE_KEY_ADMIN_KINDS)) {
+    if (!deviceKeyAdminAllowed(auth)) {
       json(res, FORBIDDEN_KIND, 403)
       return true
     }
