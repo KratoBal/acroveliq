@@ -29,6 +29,10 @@ const summary = (over: Record<string, unknown> = {}) => ({
   },
   apple: {
     configured: true,
+    certificates: {
+      signer: { notAfter: '2027-11-30T09:00:00.000Z', daysLeft: 362 },
+      wwdr: { notAfter: '2030-02-20T00:00:00.000Z', daysLeft: 1175 },
+    } as Record<string, unknown> | null,
     registrations: { total: 7, devices: 5, createdLast24h: 2 },
     push: {
       last: { at: '2026-12-03T16:00:00.000Z', outcome: 'ok', code: null },
@@ -68,7 +72,8 @@ describe('the verdict', () => {
     expect(code).toBe(0)
     expect(out).toBe(
       'OK wallet: Apple push 24 oran 2 kor, 10 elkuldve, 0 hiba, 1 torolt regisztracio; regisztralt eszkoz 5 (24 oran +2); ' +
-        'Google osztaly exists, utolso: updated 2026-12-03T17:00:00.000Z; ujrakuldes elkuldve 4, fut 0; Wallet be',
+        'Google osztaly exists, utolso: updated 2026-12-03T17:00:00.000Z; ujrakuldes elkuldve 4, fut 0; Wallet be; ' +
+        'Apple tanusitvany 362 nap (alairo), 1175 nap (WWDR)',
     )
     expect(out.split('\n')).toHaveLength(1)
   })
@@ -216,8 +221,78 @@ describe('the verdict', () => {
     }
   })
 
+  // task wallet-tanusitvany-lejarat (card 63b460ec): the Apple certificates' expiry, from GET /health/wallet apple.certificates (acropora-os #3252).
+  const withCerts = (signer: unknown, wwdr: unknown = { notAfter: '2030-02-20T00:00:00.000Z', daysLeft: 1175 }) =>
+    summary({ apple: { ...summary().apple, certificates: { signer, wwdr } } })
+
+  it('an Apple certificate with fewer than 30 days left alerts, naming which one, the days and the date; 30 days is still OK', () => {
+    const near = judge(withCerts({ notAfter: '2027-01-02T09:00:00.000Z', daysLeft: 29 }))
+    expect(near.code).toBe(1)
+    expect(near.out).toBe('RIASZT wallet: az Apple alairo tanusitvany 29 nap mulva jar le (2027-01-02T09:00:00.000Z; kuszob 30 nap)')
+    const wwdr = judge(withCerts({ notAfter: '2027-11-30T09:00:00.000Z', daysLeft: 362 }, { notAfter: '2027-01-02T00:00:00.000Z', daysLeft: 5 }))
+    expect(wwdr.code).toBe(1)
+    expect(wwdr.out).toContain('az Apple WWDR tanusitvany 5 nap mulva jar le')
+    const edge = judge(withCerts({ notAfter: '2027-01-03T09:00:00.000Z', daysLeft: 30 }))
+    expect(edge.code).toBe(0)
+    expect(edge.out).toContain('Apple tanusitvany 30 nap (alairo)')
+  })
+
+  it('an expired certificate (zero or negative days) is said as expired, not as "0 days"', () => {
+    for (const days of [0, -3]) {
+      const { code, out } = judge(withCerts({ notAfter: '2026-12-01T09:00:00.000Z', daysLeft: days }))
+      expect(code).toBe(1)
+      expect(out).toContain('az Apple alairo tanusitvany LEJART (2026-12-01T09:00:00.000Z)')
+      expect(out).not.toContain('nap mulva')
+    }
+  })
+
+  it('a certificate whose date cannot be read (nulls, a bad time, a non-integer count) alerts: an unreadable certificate is never OK', () => {
+    for (const bad of [
+      { notAfter: null, daysLeft: null },
+      { notAfter: 'nem ido', daysLeft: 100 },
+      { notAfter: '2027-11-30T09:00:00.000Z', daysLeft: '100' },
+      { notAfter: '2027-11-30T09:00:00.000Z', daysLeft: true },
+      null,
+    ]) {
+      const { code, out } = judge(withCerts(bad))
+      expect(code, JSON.stringify(bad)).toBe(1)
+      expect(out).toContain('az Apple alairo tanusitvany lejarata nem olvashato')
+    }
+  })
+
+  it('an OLD endpoint (no certificates field) does not alert, and the OK line says the expiry is not measurable; Apple off or null is silent', () => {
+    const old = summary()
+    delete (old.apple as Record<string, unknown>).certificates
+    const { code, out } = judge(old)
+    expect(code).toBe(0)
+    expect(out).toMatch(/; Apple tanusitvany lejarata nem merheto \(a vegpont meg nem adja\)$/)
+    const off = judge(summary({ apple: { ...summary().apple, configured: false, certificates: null } }))
+    expect(off.code).toBe(0)
+    expect(off.out).not.toContain('tanusitvany')
+  })
+
+  it('both certificates near the end are one RIASZT line with both, and a push alert joins them', () => {
+    const { code, out } = judge(
+      summary({
+        apple: {
+          ...push({ last: { at: '2026-12-03T17:30:00.000Z', outcome: 'failed', code: 'APNS_TIMEOUT' }, codes: { APNS_TIMEOUT: 1 } }),
+          certificates: { signer: { notAfter: '2026-12-20T00:00:00.000Z', daysLeft: 14 }, wwdr: { notAfter: '2026-12-10T00:00:00.000Z', daysLeft: 4 } },
+        },
+      }),
+    )
+    expect(code).toBe(1)
+    expect(out).toContain('APNs push hiba')
+    expect(out).toContain('az Apple alairo tanusitvany 14 nap mulva jar le')
+    expect(out).toContain('az Apple WWDR tanusitvany 4 nap mulva jar le')
+    expect(out.split('\n')).toHaveLength(1)
+  })
+
   it('a switched-off Wallet is OK by default (with the "Wallet KI" mark), and RIASZT only with --wallet-be-kell', () => {
-    const off = summary({ switches: { loyaltyCard: true, walletEnabled: false, appleReady: false, googleReady: false } })
+    // the real endpoint says Apple is not configured when the Wallet is off (appleReady needs the switch), and then has no certificates
+    const off = summary({
+      switches: { loyaltyCard: true, walletEnabled: false, appleReady: false, googleReady: false },
+      apple: { ...summary().apple, configured: false, certificates: null },
+    })
     const byDefault = judge(off)
     expect(byDefault.code).toBe(0)
     expect(byDefault.out).toMatch(/; Wallet KI$/)
