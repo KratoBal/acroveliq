@@ -200,13 +200,33 @@ for rel in ('.claude/settings.json', '.claude/settings.local.json', '.mcp.json')
     check(f'{rel}: a tulajdonos a router', uid == 1000)
     check(f'{rel}: az agens olvas, nem ir', eff_for(new, gid, barra) == 4)
     check(f'{rel}: a router ir (tulajdonoskent)', ents(new, UO) == [(UO, 0, 6)])
-    check(f'{rel}: a masik agens nem ir', not eff_for(new, gid, other_agent) & 2)
+    check(f'{rel}: a masik agens (murena) nem ir', not eff_for(new, gid, OWNERS['agent-murena']) & 2)
 # the .claude directory: today agent-barracuda owns it (rwx); without its write no rename replaces a file in it
 live_dir = [(UO, 0, 7), (U, 1000, 7), (GO, 0, 5), (G, FLEET, 5), (M, 0, 7), (O, 0, 5)]
 uid, gid, flags, new, newd = acl.transform(BTREE + '/.claude', St(stat.S_IFDIR | 0o2775, 1003), live_dir, None, ROUTER, OWNERS, LOCK)
 check('.claude: a tulajdonos a router', uid == 1000)
 check('.claude: az agens belep es olvas, nem ir (nincs atnevezes benne)', eff_for(new, gid, barra) == 5)
 check('.claude: a setgid megmarad', flags & stat.S_ISGID)
+# the USER settings (CLAUDE_CONFIG_DIR, barracuda #485 review): the measured live ACL, from the dir's default ACL
+uid, gid, flags, new, newd = acl.transform(BTREE + '/.claude-config/settings.json', St(stat.S_IFREG | 0o664, 1000), live_settings, None, ROUTER, OWNERS, LOCK)
+check('.claude-config/settings.json: a tulajdonos a router', uid == 1000)
+check('.claude-config/settings.json: az agens olvas, nem ir', eff_for(new, gid, barra) == 4)
+m = next(p for t, _, p in new if t == M)
+check('.claude-config/settings.json: a maszk (a csoport-bitek) nem ad irast, igy az ujrairas regi modja sem', not m & 2)
+# the dashboard's rewrite (writeJsonAtomic: new inode, the old mode): the default ACL hands the agent a named rwx again,
+# the mode's group bits cap it (POSIX.1e: the new file's mask = default mask AND the mode's group bits)
+live_dfl = [(UO, 0, 7), (U, 1000, 7), (U, 1003, 7), (GO, 0, 5), (G, FLEET, 5), (M, 0, 7), (O, 0, 5)]
+rewritten = [(t, i, (p & m) if t == M else p) for t, i, p in live_dfl if t != UO] + [(UO, 0, 6)]
+check('... az ujrairt fajlon is: az orokolt nevre szolo rwx-et a regi mod maszkja olvasasra vagja', not eff_for(rewritten, gid, barra) & 2)
+# .claude-config: the router owns it, sticky, the agent keeps rwx (Claude Code rewrites its own .claude.json there)
+live_cfg = [(UO, 0, 7), (U, 1000, 7), (GO, 0, 5), (G, FLEET, 5), (M, 0, 7), (O, 0, 5)]
+uid, gid, flags, new, newd = acl.transform(BTREE + '/.claude-config', St(stat.S_IFDIR | 0o2775, 1003), live_cfg, live_dfl, ROUTER, OWNERS, LOCK)
+check('.claude-config: a tulajdonos a router', uid == 1000)
+check('.claude-config: sticky (a routere csereje, torlese nem megy) es a setgid marad', flags & stat.S_ISVTX and flags & stat.S_ISGID)
+check('.claude-config: az agens ir benne (a sajat .claude.json-ja)', eff_for(new, gid, barra) == 7)
+check('.claude-config: a masik agens (murena) nem ir benne', not eff_for(new, gid, OWNERS['agent-murena']) & 2)
+check('a .claude-config/.claude.json nem zarul (a Claude Code futas kozben irja)', acl.locked_rel(BTREE + '/.claude-config/.claude.json', LOCK) is None)
+check('a .claude-config/plugins nem zarul', acl.locked_rel(BTREE + '/.claude-config/plugins', LOCK) is None)
 # what is NOT locked stays as before: another file in the tree, and the same file of an agent not named
 uid, gid, flags, new, newd = acl.transform(BTREE + '/CLAUDE.md', St(stat.S_IFREG | 0o664, 1003), live_settings, None, ROUTER, OWNERS, LOCK)
 check('a fa tobbi fajlja nem zarul: az agens ir', eff_for(new, gid, barra) & 2 and uid == 1003)

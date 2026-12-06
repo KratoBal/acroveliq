@@ -39,7 +39,15 @@ PRIVATE_NAMES = {'.claude.json', '.credentials.json'}
 # profile's allow list), settings.local.json and .mcp.json: a web-reading agent, steered by a page, could grant itself a
 # permission or an MCP server for its next session. The .claude directory itself goes too: without it, a write-protected
 # file could still be replaced by a rename inside it.
-LOCKED_RELS = ('.claude', '.claude/settings.json', '.claude/settings.local.json', '.mcp.json')
+# .claude-config/settings.json is the USER settings (CLAUDE_CONFIG_DIR): permissions and hooks too (barracuda, #485 review).
+# The dashboard rewrites it at every start (agent-process.ts, writeJsonAtomic, tmp + rename) with the OLD mode, so the lock
+# holds: the group bits are the mask, and the r-x mask caps the agent's named rwx the default ACL hands the new file.
+LOCKED_RELS = ('.claude', '.claude/settings.json', '.claude/settings.local.json', '.mcp.json', '.claude-config/settings.json')
+# .claude-config itself cannot be read-only: Claude Code rewrites the agent's own .claude.json there (tmp + rename) and keeps
+# its credentials, plugins and caches in it. So the router owns it and it is STICKY, and the agent keeps a named rwx: it
+# still creates and replaces its OWN files, but a router-owned entry (settings.json, the hooks link) it can neither rename
+# nor delete. Without this a locked settings.json is one rename away from an agent-written one.
+STICKY_RELS = ('.claude-config',)
 
 
 def uname(uid):
@@ -120,7 +128,7 @@ def locked_rel(path, locked):
     if not path.startswith(a):
         return None
     name, _, rel = path[len(a):].partition('/')
-    return rel if name in locked and rel in LOCKED_RELS else None
+    return rel if name in locked and (rel in LOCKED_RELS or rel in STICKY_RELS) else None
 
 
 def lock_config(path, st, target, router, owners):
@@ -142,10 +150,33 @@ def lock_config(path, st, target, router, owners):
     return router.uid, gid, flags, out, newd
 
 
+def sticky_config_dir(path, st, target, router, owners):
+    """The router owns the directory, it is sticky, the agent keeps a named rwx (see STICKY_RELS)."""
+    uid, gid, flags, new, newd = target
+    owner = owners.get(tree_owner(path))
+    drop = {router.uid} | ({owner.uid} if owner else set())
+    out = [(t, i, p) for t, i, p in new if t not in (UO, M) and not (t == U and i in drop)]
+    out.append((UO, 0, 7))
+    if owner:
+        out.append((U, owner.uid, 7))
+    mask = 0
+    for t, _, p in out:
+        if t in (U, G, GO):
+            mask |= p
+    if any(t in (U, G) for t, _, _ in out):
+        out.append((M, 0, mask))
+    return router.uid, gid, flags | stat.S_ISVTX, out, newd
+
+
 def transform(path, st, acc, dfl, router, owners, locked=frozenset()):
     """Return (uid, gid, flags, access, default) for the target state."""
     t = _transform(path, st, acc, dfl, router, owners)
-    return lock_config(path, st, t, router, owners) if locked_rel(path, locked) else t
+    rel = locked_rel(path, locked)
+    if rel is None:
+        return t
+    if rel in STICKY_RELS:
+        return sticky_config_dir(path, st, t, router, owners) if stat.S_ISDIR(st.st_mode) else t
+    return lock_config(path, st, t, router, owners)
 
 
 def _transform(path, st, acc, dfl, router, owners):
