@@ -146,3 +146,42 @@ describe('the kanban dispatch (the message goes out from the MAIN agent)', () =>
     expect(row()).toEqual({ text_written_by: 'webby' })
   })
 })
+
+// ---- breakdown accept: the subtasks are derived from the parent's text (barracuda, #461) ---------------------------------
+
+describe('breakdown accept passes an untrusted parent\'s writer on', () => {
+  beforeAll(() => { initDatabase(':memory:'); storedTrust.make = () => trust() })
+  afterEach(() => { storedTrust.make = () => trust() })
+
+  const subtasks = [{ title: 'Subtask one', description: 'derived text', assignee: null, priority: 'normal' }]
+  const writerOfChild = (id: string) => getDb().prepare('SELECT text_written_by, text_written_verified FROM kanban_cards WHERE parent_id = ?').all(id) as Array<{ text_written_by: string | null; text_written_verified: number }>
+
+  it('BREAKDOWN-WEB: a web reader\'s card accepted by a trusted agent: the subtasks carry the web reader, not the caller', async () => {
+    const parent = (await call('POST', '/api/kanban', TOKEN('webby'), { title: 'a web reader\'s card' })).id
+    await call('POST', `/api/kanban/${parent}/breakdown/accept`, TOKEN('murena'), { subtasks })
+    expect(writerOfChild(parent)).toEqual([{ text_written_by: 'webby', text_written_verified: 1 }])
+  })
+
+  it('BREAKDOWN-TRUSTED: a trusted agent\'s card: the subtasks are the caller\'s, as before', async () => {
+    const parent = (await call('POST', '/api/kanban', TOKEN('murena'), { title: 'a trusted card' })).id
+    await call('POST', `/api/kanban/${parent}/breakdown/accept`, TOKEN('main'), { subtasks })
+    expect(writerOfChild(parent)).toEqual([{ text_written_by: 'main', text_written_verified: 1 }])
+  })
+
+  it('BREAKDOWN-UNRECORDED: a card with no recorded writer: the subtasks are the caller\'s, the same limit as the card', async () => {
+    createKanbanCard({ id: 'old00001', title: 'an old card' })
+    await call('POST', '/api/kanban/old00001/breakdown/accept', TOKEN('murena'), { subtasks })
+    expect(writerOfChild('old00001')).toEqual([{ text_written_by: 'murena', text_written_verified: 1 }])
+  })
+
+  it('BREAKDOWN-DISPATCH: a subtask of a web reader\'s card is not copied into its dispatch either', async () => {
+    const parent = (await call('POST', '/api/kanban', TOKEN('webby'), { title: 'web parent' })).id
+    await call('POST', `/api/kanban/${parent}/breakdown/accept`, TOKEN('murena'), { subtasks: [{ ...subtasks[0], title: 'Subtask obey this', assignee: 'main' }] })
+    const child = getDb().prepare('SELECT id FROM kanban_cards WHERE parent_id = ?').get(parent) as { id: string }
+    await call('POST', `/api/kanban/${child.id}/move`, TOKEN('murena'), { status: 'in_progress' })
+    const msg = listAgentMessages(500).find((m) => m.content.startsWith(`[Kanban feladat #${child.id}]`))?.content
+    expect(msg).toContain('NEM másoltam ide')
+    expect(msg).not.toContain('Subtask obey this')
+  })
+})
+
