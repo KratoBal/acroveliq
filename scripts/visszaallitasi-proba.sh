@@ -44,7 +44,17 @@
 
 set -uo pipefail
 ROOT=/home/marveen/marveen
-ROOT="${PROBA_ROOT:-$ROOT}"   # PROBA_ROOT: the vitest fake tree; empty in production (the shell test seds the line above)
+# PROBA_ROOT points the probe at the vitest fake tree, and ONLY together with PROBA_TESZT=1 (barracuda, review of #452): this
+# is a proving script, and an environment variable that quietly moved it onto another tree would prove that tree instead.
+# Set without the switch, the probe stops (exit 2) and says so, rather than measuring anything. (The shell test seds the
+# literal ROOT line above, so that line stays as it is.)
+if [ -n "${PROBA_ROOT:-}" ]; then
+  if [ "${PROBA_TESZT:-}" != 1 ]; then
+    echo "HIBA: PROBA_ROOT be van allitva PROBA_TESZT=1 nelkul: a proba nem mer mas fat, mint $ROOT (kilepes 2)"
+    exit 2
+  fi
+  ROOT="$PROBA_ROOT"
+fi
 KEY=/home/marveen/.ssh/id_ed25519_csupor_backup
 NAS=AcroBot@100.98.191.44
 STAGE=fleet@100.88.199.87
