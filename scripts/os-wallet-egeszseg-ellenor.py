@@ -39,6 +39,15 @@ RIASZT, KUSZOBOKKAL ES INDOKKAL (a kuszobok a fajl elejen allo allandok):
      REGI VEGPONT (az `oldestOpenAt` mezo nelkul, a #3197 elso valtozata): a korabbi szabaly marad, az `unconfirmed` > 0 riaszt (legalabb
      fel orja allo sor), mert a mezo hianyaban nincs kor.
 
+  4. AZ APPLE TANUSITVANY LEJARATA (task wallet-tanusitvany-lejarat, kartya 63b460ec). RIASZT, ha az aloiro (Pass Type ID) vagy a WWDR
+     koztes tanusitvany `daysLeft` erteke 30 (TANUSITVANY_LEJARAT_NAP) alatt van, a lejart (0 vagy negativ) maskent nevezve, VAGY a
+     `notAfter` / `daysLeft` nem olvashato (a PEM nem ertelmezheto: egy olvashatatlan tanusitvanyra nem mondunk OK-t).
+     Indok: az aloiro tanusitvany EGYSZERRE irja ala a pass-t ES ez a Wallet push TLS kliens-tanusitvanya, tehat egy lejarat mindkettot
+     elviszi, es az 1. szabaly csak UTANA szolna (a push-hiba kodja nem a lejaratot nevezi meg). A 30 nap eleg egy ujitasra (Apple
+     fejlesztoi portal, uj PEM, ujrainditas: a konfig az indulaskor toltodik be). A mezo a `GET /health/wallet` `apple.certificates`
+     agabol jon (acropora-os #3252); a regi vegpontnal (a mezo nelkul) NEM riaszt, csak az OK sor vegen jelzi, hogy a lejarat nem
+     merheto (mint az `oldestOpenAt` regi alakja). A mobil APNs kulcs (.p8) nem tanusitvany, ennek nincs lejarata, ez nem resze.
+
 AMIT NEM RIASZT (kimondva, hogy ne az legyen a kerdes):
   - A KIKAPCSOLT WALLET (`switches.walletEnabled` hamis): alapbol OK, a sor vegen "Wallet KI" jelzessel. SZANDEKOS: a figyelo nem tudhatja,
     hogy a kikapcsolas szandekos-e (egy meg nem eloesitett vagy szandekosan leallitott Wallet is igy nez ki). Ahol a Wallet elesben BE KELL,
@@ -73,6 +82,7 @@ PATH = '/health/wallet'
 
 PUSH_HIBA_KUSZOB = 3  # the 24 hour failures from which a push alone raises the alarm, whatever the last run was
 UJRAKULDES_BEAKADT_ORA = 2  # hours since the oldest open re-send row's last claim from which it is stuck
+TANUSITVANY_LEJARAT_NAP = 30  # whole days left on an Apple certificate below which it alerts (a renewal needs a portal visit and a restart)
 REQUIRED_KEYS = ('switches', 'google', 'apple', 'oldCards', 'refreshMail')
 
 
@@ -152,6 +162,27 @@ def itelet(summary, require_wallet=False):
     elif stuck > 0:
         alerts.append(f'a kartya-level ujrakuldes {stuck} sora beakadt (foglalt, sentAt nelkul, a foglalas lejart: legalabb fel orja)')
 
+    cert_text = ''
+    apple = summary.get('apple') or {}
+    certificates = apple.get('certificates')
+    if apple.get('configured') and isinstance(certificates, dict):
+        shown = []
+        for key, label in (('signer', 'alairo'), ('wwdr', 'WWDR')):
+            cert = certificates.get(key)
+            days = cert.get('daysLeft') if isinstance(cert, dict) else None
+            if not isinstance(days, int) or isinstance(days, bool) or not _parse_time(cert.get('notAfter')):
+                alerts.append(f'az Apple {label} tanusitvany lejarata nem olvashato (a PEM nem ertelmezheto)')
+            elif days <= 0:
+                alerts.append(f'az Apple {label} tanusitvany LEJART ({cert.get("notAfter")}): a pass-alairas es a Wallet push is elbukik')
+            elif days < TANUSITVANY_LEJARAT_NAP:
+                alerts.append(f'az Apple {label} tanusitvany {days} nap mulva jar le ({cert.get("notAfter")}; kuszob {TANUSITVANY_LEJARAT_NAP} nap)')
+            else:
+                shown.append(f'{days} nap ({label})')
+        if shown:
+            cert_text = '; Apple tanusitvany ' + ', '.join(shown)
+    elif apple.get('configured') and 'certificates' not in apple:
+        cert_text = '; Apple tanusitvany lejarata nem merheto (a vegpont meg nem adja)'
+
     switches = summary.get('switches') or {}
     if require_wallet and not switches.get('walletEnabled'):
         alerts.append('a Wallet ki van kapcsolva (switches.walletEnabled hamis), pedig be kell legyen')
@@ -162,7 +193,7 @@ def itelet(summary, require_wallet=False):
         f'{_int(day.get("removed"))} torolt regisztracio; regisztralt eszkoz {_int(registrations.get("devices"))} '
         f'(24 oran +{_int(registrations.get("createdLast24h"))}); Google osztaly {google.get("classState", "?")}, utolso: {glast_text}; '
         f'ujrakuldes elkuldve {_int(refresh.get("sent"))}, fut {_int(refresh.get("pending"))}; '
-        f'Wallet {"be" if switches.get("walletEnabled") else "KI"}'
+        f'Wallet {"be" if switches.get("walletEnabled") else "KI"}{cert_text}'
     )
     return alerts, ok_line
 
