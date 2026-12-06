@@ -42,6 +42,7 @@ import {
 } from '../login-throttle.js'
 import {
   createDeviceKey,
+  DEVICE_KEY_NAME_RE,
   listDeviceKeys,
   revokeDeviceKey,
   getDeviceKey,
@@ -112,7 +113,6 @@ const USER_ADMIN_KINDS = ['token', 'session'] as const
 // would turn one leaked device into unlimited, unexpiring access.
 const DEVICE_KEY_ADMIN_KINDS = ['token', 'session'] as const
 
-const DEVICE_KEY_NAME_RE = /^[\p{L}\p{N} ._-]{1,64}$/u
 const DEVICE_KEY_MAX_EXPIRY_DAYS = 3650
 
 // { authenticated, method, user, device, login_available, setup_required }.

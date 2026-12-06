@@ -84,6 +84,31 @@ export function createDeviceKey(name: string, opts: { expiresInDays?: number; in
   return { id, name, createdAt: now, lastUsedAt: null, expiresAt, installId, key: raw }
 }
 
+/** A device's name as the dashboard accepts it (the dashboard's device-key route and the enrollment CLI share it). */
+export const DEVICE_KEY_NAME_RE = /^[\p{L}\p{N} ._-]{1,64}$/u
+
+/** The name a CLI enrollment gives a device when none is passed: the start of its enrollment id. */
+export function defaultDeviceName(installId: string): string {
+  return `remote-${installId.slice(0, 8)}`
+}
+
+/**
+ * Issues the key of ONE paired device (the enrollment CLI; the dashboard's pairing does the same two steps): a key
+ * bound to the device's `marveen-remote:<uuid>` id, and when the same device is paired again, the previous key is
+ * revoked first, so a device never accumulates keys and a lost one dies with the re-pairing.
+ */
+export function issueDeviceKeyForInstall(
+  name: string,
+  installId: string,
+  opts: { expiresInDays?: number } = {},
+): { minted: MintedDeviceKey; replacedId: number | null } {
+  if (!DEVICE_KEY_NAME_RE.test(name)) throw new Error(`invalid device name: ${name}`)
+  const prior = findDeviceKeyByInstallId(installId)
+  if (prior) revokeDeviceKey(prior.id)
+  const minted = createDeviceKey(name, { installId, expiresInDays: opts.expiresInDays })
+  return { minted, replacedId: prior ? prior.id : null }
+}
+
 function removeByHash(keyHash: string): void {
   cache.delete(keyHash)
   getDb().prepare('DELETE FROM device_keys WHERE key_hash = ?').run(keyHash)
