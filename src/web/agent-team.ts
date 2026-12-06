@@ -10,7 +10,7 @@ import { join } from 'node:path'
 import { MAIN_AGENT_ID } from '../config.js'
 import { atomicWriteFileSync } from './atomic-write.js'
 import { agentDir, readFileOr, listAgentNames, readAgentSecurityProfile } from './agent-config.js'
-import { loadProfileTemplate } from './profiles.js'
+import { loadProfileTemplate, type ProfileTemplate } from './profiles.js'
 import {
   gatedSeed,
   trustedRecordFor,
@@ -145,6 +145,22 @@ export function readAgentTeam(name: string): TeamConfig {
     autoDelegation: config.autoDelegation,
     trustFrom: [...t.trustFrom],
   }
+}
+
+// A rule that lets an agent read the web: the web tools, or curl/wget through Bash (Security Baseline B52).
+const WEB_READING_RULE = /^(WebFetch|WebSearch)(\(|$)|^Bash\((curl|wget)[\s:*)]/
+
+/** Does this profile let its agent read the web? Only the ALLOW list counts: a deny never makes a reader. */
+export function profileReadsWeb(profile: Pick<ProfileTemplate, 'filesystem'>): boolean {
+  return (profile.filesystem?.allow ?? []).some((rule) => WEB_READING_RULE.test(rule))
+}
+
+/**
+ * Does this agent read the web, by its TRUSTED security profile (the record, never its own config)? The
+ * message router frames such an agent's messages <untrusted> even towards the main agent (team-trust.ts 3b).
+ */
+export function agentReadsWeb(name: string): boolean {
+  return profileReadsWeb(loadProfileTemplate(resolveAgentSecurityProfile(name)))
 }
 
 /** Read-and-resolve for a live agent: from the trusted record, never from the agent's own config. */

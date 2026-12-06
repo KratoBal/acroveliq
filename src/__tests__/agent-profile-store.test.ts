@@ -115,7 +115,9 @@ describe('the trusted security record', () => {
   it('TRUST-TAMPER: an agent writing trustFrom (or delegatesTo, reportsTo) into its own config is nobody\'s trusted peer', () => {
     agentWithConfig('trust-teszt-kuldo', { securityProfile: 'researcher', team: { role: 'member', reportsTo: 'trust-teszt-cimzett', delegatesTo: ['trust-teszt-cimzett'], trustFrom: ['trust-teszt-cimzett'] } })
     agentWithConfig('trust-teszt-cimzett', { securityProfile: 'reviewer' })
-    const ctx = { mainAgentId: 'nincs-ilyen-fo-agens', isKnownAgent: () => true, readAgentTeam }
+    // readsWeb off: this case is about the GRAPH (the sender's 'researcher' profile would make it a web reader, B52, and then
+    // nothing could lift it; that rule has its own tests in team-trust.test.ts and b52-webolvaso-profil.test.ts)
+    const ctx = { mainAgentId: 'nincs-ilyen-fo-agens', isKnownAgent: () => true, readAgentTeam, readsWeb: () => false }
     const before = [isTrustedPeer('trust-teszt-kuldo', 'trust-teszt-cimzett', ctx), isTrustedPeer('trust-teszt-cimzett', 'trust-teszt-kuldo', ctx)]
     // the dashboard's team write is the one way to a relation
     writeAgentTeam('trust-teszt-cimzett', { ...readAgentTeam('trust-teszt-cimzett'), trustFrom: ['trust-teszt-kuldo'] })
