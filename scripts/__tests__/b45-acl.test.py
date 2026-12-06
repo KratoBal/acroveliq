@@ -227,6 +227,20 @@ check('.claude-config: az agens ir benne (a sajat .claude.json-ja)', eff_for(new
 check('.claude-config: a masik agens (murena) nem ir benne', not eff_for(new, gid, OWNERS['agent-murena']) & 2)
 check('a .claude-config/.claude.json nem zarul (a Claude Code futas kozben irja)', acl.locked_rel(BTREE + '/.claude-config/.claude.json', LOCK) is None)
 check('a .claude-config/plugins nem zarul', acl.locked_rel(BTREE + '/.claude-config/plugins', LOCK) is None)
+# B53 part 2: .claude/agents (the quarantine-reader definition) and the agent's own skills tree
+live_def = [(UO, 0, 6), (U, 1000, 7), (U, 1003, 7), (GO, 0, 5), (G, FLEET, 5), (M, 0, 7), (O, 0, 4)]
+for rel in ('.claude/agents/quarantine-reader.md', 'skills/sajat/SKILL.md'):
+    uid, gid, flags, new, newd = acl.transform(BTREE + '/' + rel, St(stat.S_IFREG | 0o664, 1000), live_def, None, ROUTER, OWNERS, LOCK)
+    check(f'{rel}: a router tulajdona, az agens olvas, nem ir', uid == 1000 and eff_for(new, gid, barra) == 4)
+for rel in ('.claude/agents', 'skills', 'skills/sajat'):
+    uid, gid, flags, new, newd = acl.transform(BTREE + '/' + rel, St(stat.S_IFDIR | 0o2775, 1003), live_dir, live_dfl, ROUTER, OWNERS, LOCK)
+    check(f'{rel}: a router tulajdona, az agens belep, nem ir', uid == 1000 and eff_for(new, gid, barra) == 5)
+    check(f'{rel}: a default ACL sem ad irast az agensnek (a kesobb irt fajl sem lesz az ove)', newd is not None and not eff_for(newd, gid, barra) & 2)
+check('a .claude/agents-szel csak kezdodo, de mas nevu mappa nem zarul', acl.locked_rel(BTREE + '/.claude/agents-regi', LOCK) is None
+      and acl.locked_rel(BTREE + '/skills-masik/x', LOCK) is None)
+# and the .claude dir of #485: its default ACL loses the agent's write now too
+uid, gid, flags, new, newd = acl.transform(BTREE + '/.claude', St(stat.S_IFDIR | 0o2775, 1003), live_dir, live_dfl, ROUTER, OWNERS, LOCK)
+check('.claude: a default ACL sem ad irast az agensnek', not eff_for(newd, gid, barra) & 2)
 # what is NOT locked stays as before: another file in the tree, and the same file of an agent not named
 uid, gid, flags, new, newd = acl.transform(BTREE + '/CLAUDE.md', St(stat.S_IFREG | 0o664, 1003), live_settings, None, ROUTER, OWNERS, LOCK)
 check('a fa tobbi fajlja nem zarul: az agens ir', eff_for(new, gid, barra) & 2 and uid == 1003)

@@ -48,6 +48,13 @@ LOCKED_RELS = ('.claude', '.claude/settings.json', '.claude/settings.local.json'
 # still creates and replaces its OWN files, but a router-owned entry (settings.json, the hooks link) it can neither rename
 # nor delete. Without this a locked settings.json is one rename away from an agent-written one.
 STICKY_RELS = ('.claude-config',)
+# B53 part 2 (task b53-2-webolvaso-konfig-nevek; acrobot 67868): the definitions Claude Code loads as tools of the session.
+# .claude/agents holds the quarantine-reader sub-agent, whose definition can set a permissionMode; agents/<a>/skills is the
+# agent's own skill folder (.claude/skills points at it), and a skill's allowed-tools frontmatter grants tools without a
+# prompt while it is active. Both become the router's: the directory, everything under it, and the default ACL (a file the
+# router writes later, like the re-rendered quarantine-reader.md, must not come out agent-writable). A web reader's skill
+# proposal goes to exchange/webolvasok/<agent>/ and the router lifts it in.
+LOCKED_TREES = ('.claude/agents', 'skills')
 
 
 def uname(uid):
@@ -128,7 +135,11 @@ def locked_rel(path, locked):
     if not path.startswith(a):
         return None
     name, _, rel = path[len(a):].partition('/')
-    return rel if name in locked and (rel in LOCKED_RELS or rel in STICKY_RELS) else None
+    if name not in locked:
+        return None
+    if rel in LOCKED_RELS or rel in STICKY_RELS or any(rel == t or rel.startswith(t + '/') for t in LOCKED_TREES):
+        return rel
+    return None
 
 
 def lock_config(path, st, target, router, owners):
@@ -147,6 +158,18 @@ def lock_config(path, st, target, router, owners):
             mask |= p
     if any(t in (U, G) for t, _, _ in out):
         out.append((M, 0, mask))
+    if is_dir and newd:
+        # the default ACL too: whatever the router creates here later inherits read for the agent, never write
+        d = [(t, i, p) for t, i, p in newd if t != M and not (t == U and i in drop)]
+        if owner:
+            d.append((U, owner.uid, 5))
+        dmask = 0
+        for t, _, p in d:
+            if t in (U, G, GO):
+                dmask |= p
+        if any(t in (U, G) for t, _, _ in d):
+            d.append((M, 0, dmask))
+        newd = d
     return router.uid, gid, flags, out, newd
 
 
