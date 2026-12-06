@@ -22,11 +22,24 @@ Z="$T/zona"; mkdir "$Z"
 EV="$T/events"; : > "$EV"
 
 # the stub: task-timeline prints the timeline format fleet-api.sh prints, task-event
-# appends to it. A task with no file does not exist.
+# appends to it. A task with no file does not exist. Without --gepi a verdict line's ref comes the way the
+# server gives a web-reading reviewer's ref since #472, framed (on one line, `\n` written out); with --gepi as
+# written (fleet-api.sh unwraps it strictly, scripts/lib/event_ref.py). So these cases pass only while
+# review-ellenoriz.sh reads the timeline in the machine mode (B45, task b45-gepi-olvaso-javitas).
+cat > "$T/frame-stub.py" <<'PY'
+import re, sys
+for line in open(sys.argv[1], encoding='utf-8'):
+    line = line.rstrip('\n')
+    m = re.match(r'^(.*?  esemeny  verdict +)(\S+)( +)(.*?)((?: \{".*)?)$', line)
+    if m and m.group(4):
+        line = '%s%s%s<untrusted source="task-event:%s">\\n%s\\n</untrusted>%s' % (m.group(1), m.group(2), m.group(3), m.group(2), m.group(4), m.group(5))
+    print(line)
+PY
 cat > "$T/fleet-api.sh" <<EOF
 #!/usr/bin/env bash
 case "\$1" in
-  task-timeline) f="$T/tl-\$2"; [ -f "\$f" ] || { echo "FAIL http=404"; exit 1; }; cat "\$f" ;;
+  task-timeline) f="$T/tl-\$2"; [ -f "\$f" ] || { echo "FAIL http=404"; exit 1; }
+    if [ "\${3:-}" = "--gepi" ]; then cat "\$f"; else python3 "$T/frame-stub.py" "\$f"; fi ;;
   task-event)
     [ -f "$T/fail-event" ] && { echo "FAIL http=500"; exit 1; }
     printf '%s\n' "\$*" >> "$EV"

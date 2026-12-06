@@ -617,20 +617,36 @@ print(json.dumps(d))' "$KIND" "$ACTOR" "${4:-}" "${5:-}" "$DATA_STDIN")" || exit
     ;;
   task-timeline)
     # Egy feladat minden nyoma idorendben: esemenyek, atado rekordok, regisztralt sessionok.
-    argc_max 1 "$#" "fleet-api.sh task-timeline <task_id>"
+    # --gepi (B45, task b45-gepi-olvaso-javitas): a GEPI olvasonak (review-ellenoriz.sh): egy esemeny ref-je es
+    # data-ja a szerver kereteből kibontva, SZIGORUAN, a scripts/lib/event_ref.py szabalyaval (csak a pontos alak, az
+    # esemeny SAJAT actorjaval). Nelkule a keret latszik, ahogy egy munkamenetnek kell. Soronkent egy esemeny mindket
+    # modban: egy sortores a ref-ben `\n`-kent irodik ki.
+    argc_max 2 "$#" "fleet-api.sh task-timeline <task_id> [--gepi]"
     TASK="${1:?task id required}"
+    GEPI=0
+    if [ "$#" -eq 2 ]; then
+      [ "$2" = "--gepi" ] || { echo "FAIL: ismeretlen kapcsolo: $2 (csak --gepi)"; exit 2; }
+      GEPI=1
+    fi
     TASK_URL="$(python3 -c 'import sys,urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$TASK")"
     RESP="$(curl -s -H @<(printf 'Authorization: Bearer %s\n' "$TOKEN") "${API}/tasks/${TASK_URL}/timeline" -w $'\n%{http_code}' 2>/dev/null || true)"
     CODE="$(printf '%s' "$RESP" | tail -n1)"; JSON="$(printf '%s' "$RESP" | sed '$d')"
     [ "$CODE" = "200" ] || { echo "FAIL http=${CODE:-?} $(printf '%s' "$JSON" | head -c 200)"; exit 1; }
-    printf '%s' "$JSON" | python3 -c '
-import json,sys,time
+    printf '%s' "$JSON" | GEPI="$GEPI" EVREF_LIB="$BASE/scripts/lib" python3 -c '
+import json,os,sys,time
 d=json.load(sys.stdin)
+if os.environ["GEPI"]=="1":
+    sys.path.insert(0, os.environ["EVREF_LIB"])
+    from event_ref import unwrap_event
+else:
+    unwrap_event=lambda i: i
+one=lambda s: s.replace("\\", "\\\\").replace("\n", "\\n")
 for i in d["items"]:
     t=time.strftime("%Y-%m-%d %H:%M:%S%z", time.localtime(i["at"]))
     if i["source"]=="event":
+        i=unwrap_event(i)
         extra=" "+json.dumps(i["data"], ensure_ascii=False) if i.get("data") else ""
-        print("%s  esemeny  %-16s %-10s %s%s" % (t, i["kind"], i["actor"], i.get("ref") or "", extra))
+        print("%s  esemeny  %-16s %-10s %s%s" % (t, i["kind"], i["actor"], one(i.get("ref") or ""), extra))
     elif i["source"]=="handoff":
         print("%s  atadas   rekord %-9s %-10s %s" % (t, i["id"], i["agent"], i["status"]))
     elif i["source"]=="session":
