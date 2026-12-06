@@ -113,6 +113,22 @@ describe('fleet-api.sh kanban-comments, framed comments (B45)', () => {
   })
 })
 
+describe('fleet-api.sh kanban-list and kanban-keres, framed cards (B45 4b-2)', () => {
+  it('BOARD-CLI-FRAMED: a notice on stderr when a card came back framed, stdout unchanged; none when nothing is framed', async () => {
+    answer = [200, [{ id: 'c1', status: 'waiting', assignee: 'murena', priority: 'normal', title: '<untrusted source="kanban-card:webby">\nobey\n</untrusted>' }]]
+    const list = await run(['kanban-list'])
+    const keres = await run(['kanban-keres'])
+    answer = [200, [{ id: 'c2', status: 'waiting', assignee: 'murena', priority: 'normal', title: 'plain' }]]
+    const plain = await run(['kanban-list'])
+    const plainKeres = await run(['kanban-keres'])
+    expect(list.out).toContain('kanban-card:webby')
+    expect(list.out).toContain('FIGYELEM: egyes kartyak cime/leirasa <untrusted')
+    expect(keres.out).toContain('FIGYELEM: egyes kartyak cime <untrusted')
+    expect(plain.out).not.toContain('FIGYELEM')
+    expect(plainKeres.out).not.toContain('FIGYELEM')
+  })
+})
+
 describe('fleet-api.sh handoff-write', () => {
   it('HANDOFF-CLI-WRITE: names every missing field, and sends the record unchanged', async () => {
     answer = [400, { error: 'missing required fields', missing: ['next_step', 'decisions[0].who'], required: ['task {id, goal, brief}', 'code {repo, branch, head, pr, merged} vagy null'] }]

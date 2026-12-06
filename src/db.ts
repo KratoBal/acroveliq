@@ -1618,7 +1618,7 @@ export interface RecallResult {
   // Board hits. Present only on the SEARCH path (recallSearch); the date-range
   // path leaves them empty, because a card has no single "this happened on" day
   // the way a log entry does -- it is created once and then keeps moving.
-  cards?: { id: string; title: string; status: string; assignee: string | null; updated_at: number }[]
+  cards?: { id: string; title: string; status: string; assignee: string | null; updated_at: number; text_written_by?: string | null; text_written_verified?: number }[]
   comments?: { id: number; card_id: string; card_title: string; author: string; content: string; created_at: number; written_by?: string | null; written_verified?: number }[]
   dateRange: { from: string; to: string }
 }
@@ -1709,7 +1709,7 @@ export function recallSearch(query: string, agentId?: string, limit = 50): Recal
   // sentence never reaches here as a single pattern.
   const cardPat = `%${escaped}%`
   const cards = db.prepare(
-    `SELECT id, title, status, assignee, updated_at FROM kanban_cards
+    `SELECT id, title, status, assignee, updated_at, text_written_by, text_written_verified FROM kanban_cards
      WHERE archived_at IS NULL AND (title LIKE ? ESCAPE '\\' OR IFNULL(description,'') LIKE ? ESCAPE '\\')
      ORDER BY updated_at DESC LIMIT ?`
   ).all(cardPat, cardPat, limit) as RecallResult['cards']
@@ -2041,6 +2041,9 @@ export interface ArchivedKanbanCard {
   assignee: string | null
   archived_at: number
   updated_at: number
+  /** B45: who wrote the title last (null: unrecorded). */
+  text_written_by?: string | null
+  text_written_verified?: number
 }
 
 export function listArchivedKanbanCards(opts: {
@@ -2053,7 +2056,8 @@ export function listArchivedKanbanCards(opts: {
 }): ArchivedKanbanCard[] {
   const { q, project, label, from, to, limit } = opts
   let sql = `
-    SELECT DISTINCT kc.id, kc.title, kc.status, kc.project, kc.priority, kc.assignee, kc.archived_at, kc.updated_at
+    SELECT DISTINCT kc.id, kc.title, kc.status, kc.project, kc.priority, kc.assignee, kc.archived_at, kc.updated_at,
+      kc.text_written_by, kc.text_written_verified
     FROM kanban_cards kc
   `
   const params: unknown[] = []
