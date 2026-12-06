@@ -1057,8 +1057,10 @@ export function initDatabase(dbPathOverride?: string): void {
   // evidence of the decision (which message decided it).
   // Dontéseim V1 (task dontesek-v1-backend): a decision row's "discuss it" mark (the
   // row stays pending), and the Discord message the owner answered it in.
+  // B45: whether the credential named the requester (1/0; claimActor); NULL for a row from before the column. A
+  // decision row's summary, reason and consequence are the requester's text and are read back framed by it (decisions.ts).
   for (const column of ['discord_code TEXT', 'decision_ref TEXT', 'discord_message_id TEXT',
-    'discuss_requested_at INTEGER', 'discord_reply_ref TEXT', 'discord_reply_channel TEXT']) {
+    'discuss_requested_at INTEGER', 'discord_reply_ref TEXT', 'discord_reply_channel TEXT', 'agent_verified INTEGER']) {
     try {
       db.exec(`ALTER TABLE approvals ADD COLUMN ${column}`)
     } catch {
@@ -3697,6 +3699,8 @@ export interface Approval {
   discord_message_id?: string | null
   discuss_requested_at?: number | null
   discord_reply_ref?: string | null
+  /** B45: 1/0 whether the credential named the requester; null for a row from before the column. */
+  agent_verified?: number | null
   /** the channel or thread of discord_reply_ref, for the link (optional) */
   discord_reply_channel?: string | null
 }
@@ -3708,11 +3712,13 @@ export function createApproval(params: {
   action_description: string
   action_payload?: string | null
   timeout_at?: number | null
+  /** B45: whether the credential named the requester; absent: not recorded (NULL). */
+  agent_verified?: boolean
 }): Approval {
   const now = Math.floor(Date.now() / 1000)
   db.prepare(`
-    INSERT INTO approvals (id, agent_id, category, action_description, action_payload, timeout_at, requested_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO approvals (id, agent_id, category, action_description, action_payload, timeout_at, requested_at, agent_verified)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
     params.id,
     params.agent_id,
@@ -3721,6 +3727,7 @@ export function createApproval(params: {
     params.action_payload ?? null,
     params.timeout_at ?? null,
     now,
+    params.agent_verified === undefined ? null : params.agent_verified ? 1 : 0,
   )
   return {
     id: params.id,

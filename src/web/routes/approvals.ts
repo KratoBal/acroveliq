@@ -211,7 +211,8 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
 
     const { category, action_description, action_payload, timeout_seconds } = body
     // the requester is the token's owner, not the body's: the self-approval guard keys on it
-    const agent_id = claimActor(ctx.auth, ctx.accessMode ?? 'naplo', body.agent_id, 'approvals.agent_id').value
+    const requester = claimActor(ctx.auth, ctx.accessMode ?? 'naplo', body.agent_id, 'approvals.agent_id')
+    const agent_id = requester.value
     if (!agent_id) {
       json(res, { error: 'agent_id is required' }, 400)
       return true
@@ -251,6 +252,7 @@ export async function tryHandleApprovals(ctx: RouteContext): Promise<boolean> {
       action_description: action_description.trim(),
       action_payload: typeof action_payload === 'string' ? action_payload : null,
       timeout_at,
+      agent_verified: requester.verified,
     })
 
     // A decision row gets ONE notice: the main agent's, who posts it in the Discord

@@ -286,7 +286,7 @@ export function buildOpenMatters(db: Database.Database, opts: OpenMattersOptions
       // the Balazs filter reads the RAW `from`; what is handed out is framed like the rest
       owes: owes.map(memory), decisions: decisions.map(memory), balazs_questions: questions.filter((q) => fromBalazs(q.from)).map(present),
       dontes: tableExists(db, 'approvals')
-        ? dontesOfProject(decisionItems(db, opts.now, tasks.map((t) => t.id)))
+        ? dontesOfProject(decisionItems(db, opts.now, tasks.map((t) => t.id), undefined, trust))
         : { pending: [], discuss: [], discord_replied: [], expired: [], recent: [], recent_discord: [] },
     },
   }
