@@ -547,8 +547,15 @@ export async function tryHandleKanban(ctx: RouteContext): Promise<boolean> {
       return true
     }
     const db = getDb()
-    // B45: the subtasks' text is the caller's (the credential's name), recorded like any other card
-    const writer = writerOf(ctx, null, 'kanban.card.written_by')
+    // B45: the subtasks are DERIVED from the parent's text by a model (the breakdown step), so the caller who accepts them
+    // is not their author when the parent's text is not trusted: a web reader's card broken down by a model and accepted by
+    // a trusted agent would otherwise run on under the trusted agent's name and be copied into the dispatch (barracuda on
+    // #461). A parent whose recorded writer is not trusted passes that writer on to every subtask; otherwise (a trusted
+    // writer, or no recorded writer) the subtasks are the caller's, recorded like any other card.
+    const callerWriter = writerOf(ctx, null, 'kanban.card.written_by')
+    const writer = cardFramingReason(parent, storedTrust.make()) !== null && parent.text_written_by
+      ? { by: parent.text_written_by, verified: parent.text_written_verified === 1 }
+      : callerWriter
     const created = db.transaction(() => {
       const ids: string[] = []
       for (const st of subtasks) {
