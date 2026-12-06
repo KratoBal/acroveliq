@@ -147,8 +147,9 @@ export function readAgentTeam(name: string): TeamConfig {
   }
 }
 
-// A rule that lets an agent read the web: the web tools, or curl/wget through Bash (Security Baseline B52).
-const WEB_READING_RULE = /^(WebFetch|WebSearch)(\(|$)|^Bash\((curl|wget)[\s:*)]/
+// A rule that lets an agent read the web: the web tools, or curl/wget through Bash (Security Baseline B52), by its bare name
+// or by any path to it (Bash(/usr/bin/curl:*), Bash(/bin/wget ...)): barracuda, review of #453.
+const WEB_READING_RULE = /^(WebFetch|WebSearch)(\(|$)|^Bash\((?:\S*\/)?(curl|wget)[\s:*)]/
 
 /** Does this profile let its agent read the web? Only the ALLOW list counts: a deny never makes a reader. */
 export function profileReadsWeb(profile: Pick<ProfileTemplate, 'filesystem'>): boolean {
@@ -158,6 +159,9 @@ export function profileReadsWeb(profile: Pick<ProfileTemplate, 'filesystem'>): b
 /**
  * Does this agent read the web, by its TRUSTED security profile (the record, never its own config)? The
  * message router frames such an agent's messages <untrusted> even towards the main agent (team-trust.ts 3b).
+ * THE LIMIT: this reads the profile TEMPLATE's allow list. A permission added to one agent's own settings.json (the
+ * allow-list of its repeated commands, 2026-10-19) is not seen here; a WebFetch or a curl rule placed only there would
+ * not make the agent a web reader (barracuda, review of #453).
  */
 export function agentReadsWeb(name: string): boolean {
   return profileReadsWeb(loadProfileTemplate(resolveAgentSecurityProfile(name)))

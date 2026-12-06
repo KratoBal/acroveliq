@@ -46,4 +46,11 @@ describe('profileReadsWeb on the shipped profiles (B52)', () => {
     expect(profileReadsWeb({ filesystem: { allow: ['WebFetch'], deny: [] } })).toBe(true)
     expect(profileReadsWeb({ filesystem: { allow: ['Bash(curlew:*)', 'Read(WebFetch/**)'], deny: [] } })).toBe(false)
   })
+
+  it('curl or wget by a full path is web reading too (barracuda, review of #453); a script named like them is not', () => {
+    for (const rule of ['Bash(/usr/bin/curl:*)', 'Bash(/bin/curl:*)', 'Bash(/usr/local/bin/curl)', 'Bash(/bin/wget *)'])
+      expect(profileReadsWeb({ filesystem: { allow: [rule], deny: [] } }), rule).toBe(true)
+    for (const rule of ['Bash(/opt/scripts/curl-wrapper.sh)', 'Bash(/usr/bin/curly:*)', 'Bash(echo /usr/bin/curl)'])
+      expect(profileReadsWeb({ filesystem: { allow: [rule], deny: [] } }), rule).toBe(false)
+  })
 })
