@@ -10,7 +10,7 @@ import { findDuplicateJsonKeys } from './json-dup-keys.js'
 import { logger } from '../logger.js'
 import { agentDir, agentConfigRoot, listAgentNames, readAgentCapabilities } from './agent-config.js'
 import { resolveProfilePlaceholders, loadProfileTemplate, type ProfileTemplate } from './profiles.js'
-import { resolveAgentSecurityProfile } from './agent-team.js'
+import { agentReadsWeb, resolveAgentSecurityProfile } from './agent-team.js'
 import { sanitizeCapabilityTag, CAPABILITY_TAG_MAX_PER_AGENT } from '../prompt-safety.js'
 
 // Resolve the base URL agents should use to reach the dashboard API.
@@ -1583,15 +1583,30 @@ const SKILLS_TRAP_BLOCK_RE = new RegExp(
   `${SKILLS_TRAP_BEGIN.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[\\s\\S]*?${SKILLS_TRAP_END.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`,
 )
 
-function buildSkillsPathTrapBody(): string {
+function buildSkillsPathTrapBody(name: string, readsWeb: boolean): string {
+  // B53 part 2 (task b53-2-webolvaso-konfig-nevek): a web reader's skill folder is the router's, read-only for the agent
+  // (a skill's allowed-tools frontmatter grants tools without a prompt). Its own skills go to a proposal folder that the
+  // main agent reviews and lifts in. Said here because this block is refreshed at every start, so the instruction
+  // follows the lock without anyone editing the agent's own CLAUDE.md.
+  const own = readsWeb
+    ? [
+        `**WEBOLVASÓ PROFIL (B53, 2026-12-06): a skill-mappád CSAK OLVASHATÓ.** A \`.claude/skills\` (és mögötte a \`skills/\`)`,
+        'a routeré: egy skill `allowed-tools` sora jóváhagyás nélküli eszközt ad, ezért egy weboldalról jött',
+        'injekció nem írhat ide. Új skillt vagy javítást JAVASLATKÉNT írj:',
+        `\`exchange/webolvasok/${name}/skills/<skill-név>/SKILL.md\`; ${MAIN_AGENT_ID} nézi át és emeli be.`,
+        'Ha a CLAUDE.md-d egy másik szakasza a `skills/` alá írást írja elő, az erre az útra értendő.',
+      ]
+    : [
+        'A saját, csak neked szóló vagy kipróbálatlan külső skill a munkakönyvtárad',
+        '`.claude/skills/` mappájába megy.',
+      ]
   return [
     '## Skill-útvonal csapda (KÖTELEZŐ elolvasni skill-írás előtt)',
     '',
     'A `.claude-config/skills` NEM a saját mappád: symlink a globális',
     '`~/.claude/skills`-re, tehát ami oda kerül, az a TELJES flottánál megjelenik',
     '-- akkor is, ha a skill-futtatás base directory-ja ezt az utat mutatja.',
-    'A saját, csak neked szóló vagy kipróbálatlan külső skill a munkakönyvtárad',
-    '`.claude/skills/` mappájába megy.',
+    ...own,
     '',
     `A globálisba írás FLOTTA-SZINTŰ döntés, nem alapértelmezés: kérd meg ${MAIN_AGENT_ID}-t,`,
     'és mondd meg, MIT írnál és HOVÁ. Ez akkor is áll, ha a fa írhatónak bizonyul.',
@@ -1606,13 +1621,21 @@ function buildSkillsPathTrapBody(): string {
 // Same five-rule idempotency contract as ensureFleetRosterSection /
 // ensureAutonomySection; called on every startAgentProcess() so existing
 // agents receive the warning automatically on respawn.
-export function ensureSkillsPathTrapSection(name: string): void {
+export function ensureSkillsPathTrapSection(name: string, readsWebOf: (name: string) => boolean = agentReadsWeb): void {
   const claudeMdPath = name === MAIN_AGENT_ID
     ? join(PROJECT_ROOT, 'CLAUDE.md')
     : join(agentDir(name), 'CLAUDE.md')
   if (!existsSync(claudeMdPath)) return
 
-  const block = `${SKILLS_TRAP_BEGIN}\n${buildSkillsPathTrapBody()}\n${SKILLS_TRAP_END}`
+  // the profile comes from the TRUSTED record (agentReadsWeb); when it cannot be resolved the general text goes out:
+  // a web reader then only meets a permission error on its skill folder, nothing opens
+  let readsWeb = false
+  try {
+    readsWeb = name !== MAIN_AGENT_ID && readsWebOf(name)
+  } catch (err) {
+    logger.warn({ err, name }, 'skills-path-trap: the security profile could not be resolved, the general text is used')
+  }
+  const block = `${SKILLS_TRAP_BEGIN}\n${buildSkillsPathTrapBody(name, readsWeb)}\n${SKILLS_TRAP_END}`
 
   let existing: string
   try {

@@ -116,4 +116,38 @@ describe('wiring contracts', () => {
     const src = readFileSync(join(__dirname, '../../src/web/agent-scaffold.ts'), 'utf-8')
     expect(src).toContain('CSAPDA: a .claude-config/skills NEM a tiéd')
   })
+
+  // B53 part 2: a web reader is told its skill folder is read-only and where proposals go; the others keep the old line
+  it('B53: a web-reading agent gets the read-only paragraph with its own proposal path; another agent does not', () => {
+    setup('webolvaso', '# W\n')
+    setup('fejleszto', '# F\n')
+    ensureSkillsPathTrapSection('webolvaso', () => true)
+    ensureSkillsPathTrapSection('fejleszto', () => false)
+    const w = read('webolvaso')
+    const f = read('fejleszto')
+    expect(w).toContain('a skill-mappád CSAK OLVASHATÓ')
+    expect(w).toContain('`exchange/webolvasok/webolvaso/skills/<skill-név>/SKILL.md`')
+    expect(w).not.toContain('`.claude/skills/` mappájába megy')
+    expect(f).not.toContain('CSAK OLVASHATÓ')
+    expect(f).toContain('`.claude/skills/` mappájába megy')
+  })
+
+  it('B53: the block follows the profile at the next start (one block, replaced, never two)', () => {
+    setup('valtozo', '# V\n')
+    ensureSkillsPathTrapSection('valtozo', () => false)
+    ensureSkillsPathTrapSection('valtozo', () => true)
+    const out = read('valtozo')
+    expect(out.split(MARKER_BEGIN).length - 1).toBe(1)
+    expect(out).toContain('CSAK OLVASHATÓ')
+  })
+
+  it('B53: an unresolvable profile gives the general text, and the main agent never gets the web-reader paragraph', () => {
+    setup('hibas', '# H\n')
+    ensureSkillsPathTrapSection('hibas', () => { throw new Error('nincs rekord') })
+    mkdirSync(tmpRoot, { recursive: true })
+    writeFileSync(join(tmpRoot, 'CLAUDE.md'), '# Main\n', 'utf-8')
+    ensureSkillsPathTrapSection('agent-a', () => true)
+    expect(read('hibas')).toContain('`.claude/skills/` mappájába megy')
+    expect(readFileSync(join(tmpRoot, 'CLAUDE.md'), 'utf-8')).not.toContain('CSAK OLVASHATÓ')
+  })
 })
