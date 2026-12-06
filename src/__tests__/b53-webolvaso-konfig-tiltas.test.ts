@@ -57,7 +57,7 @@ describe('web-reading profiles deny editing their own permission and MCP files (
 })
 
 // The two root scripts' own tests run from here: test.yml does not call them, and agents cannot push workflow files.
-for (const script of ['exchange-szukites', 'mcp-szerver-torles']) {
+for (const script of ['exchange-szukites', 'mcp-szerver-torles', 'mcp-leltar', 'konfig-nevek-zar']) {
   describe(`the ${script}.py root script (scripts/__tests__/${script}.test.py)`, () => {
     it('passes', async () => {
       const r = await new Promise<{ code: number; out: string }>((resolve) =>
