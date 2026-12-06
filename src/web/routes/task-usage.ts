@@ -39,6 +39,10 @@ import { DEFAULT_PROJECT_ID, listProjects, projectRepos, projectResolver, repoFi
 import { callerOfContext } from '../field-gate.js'
 import { json, readBody } from '../http-helpers.js'
 import { claimActor, tokenAgent } from '../actor-claims.js'
+import { writerOf } from '../stored-writer.js'
+import { storedTrust } from '../stored-trust.js'
+import { frameEventRef, frameTaskText } from '../../task-provenance.js'
+import { framingReason, frameStoredText } from '../../stored-text-trust.js'
 import { basename } from 'node:path'
 import { MAIN_AGENT_ID } from '../../config.js'
 import { afterMergedEvent, type MergedRestartDeps } from '../../merged-restart.js'
@@ -207,17 +211,28 @@ export async function tryHandleTaskUsage(ctx: RouteContext): Promise<boolean> {
       // waits_on and closed: the open-matters reading (one place, not a copy on the page). A task the
       // page shows closed is exactly one open-matters does not list as open (barracuda, #116).
       // project_id: the registry project the stored value means (null: an unknown free value)
+      // B45: a token reader gets the task's text framed by its writer and the last ref by its actor (task-provenance.ts);
+      // waits_on and closed read the RAW ref (an APPROVE/CHANGES verdict), so they are decided before the frame
+      const trust = ctx.auth?.kind === 'token' ? storedTrust.make() : null
       json(res, allTasks(getDb())
         .map((t) => ({ ...t, project_id: resolve(t.project), waits_on: waitsOn(t), closed: t.last_kind !== null && CLOSED_KINDS.has(t.last_kind) }))
-        .filter((t) => !wantProject || t.project_id === wantProject))
+        .filter((t) => !wantProject || t.project_id === wantProject)
+        .map((t) => trust ? {
+          ...t,
+          title: frameTaskText(t, t.title, trust),
+          goal: frameTaskText(t, t.goal, trust),
+          last_ref: frameEventRef({ actor: t.last_actor, actor_verified: t.last_actor_verified }, t.last_ref, trust),
+        } : t))
       return true
     }
     // the project filter holds here too: a caller asking ?assignee=x&project=os must not get all of
     // x's tasks and read them as filtered (barracuda, #125); the busy check (kiadas) reads this branch
     const projectOf = new Map((getDb().prepare('SELECT id, project FROM tasks WHERE assignee = ?').all(assignee) as { id: string; project: string }[])
       .map((r) => [r.id, resolve(r.project)] as const))
+    const assigneeTrust = ctx.auth?.kind === 'token' ? storedTrust.make() : null
     const tasks = assigneeTasks(getDb(), assignee)
       .map((t) => ({ ...t, project_id: projectOf.get(t.id) ?? null }))
+      .map((t) => assigneeTrust ? { ...t, title: frameTaskText(t, t.title, assigneeTrust) } : t)
       .filter((t) => !wantProject || t.project_id === wantProject)
     json(res, url.searchParams.get('busy') === '1' ? tasks.filter((t) => t.busy) : tasks)
     return true
@@ -307,6 +322,8 @@ export async function tryHandleTaskUsage(ctx: RouteContext): Promise<boolean> {
         verification_profile: profile,
         kanban_card_id: text(b.kanban_card_id),
         priority,
+        // B45: who wrote the text, from the credential (stored-writer.ts), as a kanban card's
+        writer: writerOf(ctx, null, 'tasks.text_written_by'),
       },
       now,
     )
@@ -326,11 +343,27 @@ export async function tryHandleTaskUsage(ctx: RouteContext): Promise<boolean> {
       return true
     }
     // the fields too: the hand-out (fleet-api.sh kiadas, L5) checks them before it acts
-    const fields = getDb()
-      .prepare('SELECT title, goal, assignee, reviewer, authorization_ref, verification_profile, priority, project FROM tasks WHERE id = ?')
-      .get(taskId) as Record<string, unknown>
+    const row = getDb()
+      .prepare('SELECT title, goal, assignee, reviewer, authorization_ref, verification_profile, priority, project, text_written_by, text_written_verified FROM tasks WHERE id = ?')
+      .get(taskId) as Record<string, unknown> & { title: string | null; goal: string | null; text_written_by: string | null; text_written_verified: number | null }
+    const { text_written_by: textBy, text_written_verified: textVerified, ...fields } = row
     fields.project_id = projectResolver(getDb())(fields.project as string)
-    json(res, { task: taskId, fields, paused: isTaskPaused(getDb(), taskId), items: taskTimeline(getDb(), taskId) })
+    // B45: a token reader gets the task's text, every event ref and every handoff next step framed by their writer
+    // (task-provenance.ts; a handoff by its author, as task-handoff-frame.ts). The hand-out (fleet-api.sh kiadas) reads
+    // only whether the fields are there, which a frame does not change.
+    const trust = ctx.auth?.kind === 'token' ? storedTrust.make() : null
+    const writer = { text_written_by: textBy, text_written_verified: textVerified }
+    const items = taskTimeline(getDb(), taskId)
+    json(res, {
+      task: taskId,
+      fields: trust ? { ...fields, title: frameTaskText(writer, row.title, trust), goal: frameTaskText(writer, row.goal, trust) } : fields,
+      text_written_by: textBy,
+      paused: isTaskPaused(getDb(), taskId),
+      items: !trust ? items : items.map((it) =>
+        it.source === 'event' ? { ...it, ref: frameEventRef(it, it.ref, trust) }
+        : it.source === 'handoff' && it.next_step && framingReason(it.agent, trust) !== null ? { ...it, next_step: frameStoredText('handoff', it.agent, it.next_step) }
+        : it),
+    })
     return true
   }
 
@@ -416,7 +449,8 @@ export async function tryHandleTaskUsage(ctx: RouteContext): Promise<boolean> {
   if (match[2] === 'events') {
     const kind = text(b.kind)
     // who did it is the token's owner, not the body's: #18's measure counts these events (barracuda, #22)
-    const actor = claimActor(ctx.auth, ctx.accessMode ?? 'naplo', b.actor, 'task-events.actor').value
+    const actorClaim = claimActor(ctx.auth, ctx.accessMode ?? 'naplo', b.actor, 'task-events.actor')
+    const actor = actorClaim.value
     const at = eventTime(b.at, now)
     const header = ctx.req.headers['idempotency-key']
     const idemKey = text(Array.isArray(header) ? header[0] : header) ?? text(b.idem_key)
@@ -572,7 +606,8 @@ export async function tryHandleTaskUsage(ctx: RouteContext): Promise<boolean> {
     }
     const added = addTaskEvent(
       db,
-      { task_id: taskId, kind: kind as TaskEventKind, actor: actor!, at: at!, ref: text(b.ref), data: stored, idem_key: idemKey },
+      // B45: whether the credential named the actor; the ref is read back framed by it (task-provenance.ts)
+      { task_id: taskId, kind: kind as TaskEventKind, actor: actor!, at: at!, ref: text(b.ref), data: stored, idem_key: idemKey, actor_verified: actorClaim.verified },
       now,
     )
     if (!added.created) {

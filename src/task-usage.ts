@@ -112,6 +112,9 @@ const TASK_FIELDS = [
 ] as const
 type TaskField = (typeof TASK_FIELDS)[number]
 
+/** The task fields whose text a writer chose (B45): framed by `text_written_by` when read back. */
+const TEXT_FIELDS = ['title', 'goal', 'acceptance'] as const
+
 const taskEventsTable = (name: string) => `
   CREATE TABLE ${name} (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -122,7 +125,8 @@ const taskEventsTable = (name: string) => `
     ref TEXT,
     created_at INTEGER NOT NULL,
     data TEXT,
-    idem_key TEXT
+    idem_key TEXT,
+    actor_verified INTEGER
   )`
 
 const columns = (db: Database.Database, table: string): string[] =>
@@ -140,7 +144,7 @@ export function rebuildTaskEventsIfNeeded(db: Database.Database): boolean {
     .get() as { sql: string } | undefined
   if (!row || TASK_EVENT_KINDS.every((k) => row.sql.includes(`'${k}'`))) return false
   const keep = columns(db, 'task_events').filter((c) =>
-    ['id', 'task_id', 'kind', 'actor', 'at', 'ref', 'created_at', 'data', 'idem_key'].includes(c),
+    ['id', 'task_id', 'kind', 'actor', 'at', 'ref', 'created_at', 'data', 'idem_key', 'actor_verified'].includes(c),
   )
   const list = keep.join(', ')
   // foreign_keys cannot change inside a transaction; nothing references this
@@ -187,12 +191,19 @@ export function ensureTaskUsageSchema(db: Database.Database): void {
   for (const field of [...TASK_FIELDS, 'updated_at'])
     if (!taskColumns.includes(field))
       db.exec(`ALTER TABLE tasks ADD COLUMN ${field} ${field === 'updated_at' ? 'INTEGER' : 'TEXT'}`)
+  // B45: who wrote the task's text (title, goal, acceptance), from the credential (stored-writer.ts), like a kanban
+  // card's text_written_by; NULL for a task from before the column (left as it is when read back, card-provenance.ts)
+  if (!taskColumns.includes('text_written_by')) db.exec('ALTER TABLE tasks ADD COLUMN text_written_by TEXT')
+  if (!taskColumns.includes('text_written_verified')) db.exec('ALTER TABLE tasks ADD COLUMN text_written_verified INTEGER NOT NULL DEFAULT 0')
   db.exec(`CREATE INDEX IF NOT EXISTS idx_tasks_parent ON tasks(parent_task)`)
   db.exec(`CREATE INDEX IF NOT EXISTS idx_tasks_assignee ON tasks(assignee)`)
   if (!rebuildTaskEventsIfNeeded(db)) db.exec(taskEventsTable('IF NOT EXISTS task_events'))
   const eventColumns = columns(db, 'task_events')
   for (const field of ['data', 'idem_key'])
     if (!eventColumns.includes(field)) db.exec(`ALTER TABLE task_events ADD COLUMN ${field} TEXT`)
+  // B45: whether the credential named the actor (1/0); NULL for an event from before the column or one the server
+  // writes itself: its ref is then judged by the actor's name alone (task-provenance.ts)
+  if (!eventColumns.includes('actor_verified')) db.exec('ALTER TABLE task_events ADD COLUMN actor_verified INTEGER')
   db.exec(`CREATE INDEX IF NOT EXISTS idx_task_events_task ON task_events(task_id, at)`)
   // a NULL key never collides with another NULL: an event without a key is not deduplicated
   db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_task_events_idem ON task_events(idem_key)`)
@@ -236,10 +247,17 @@ export interface TaskEvent {
   /** Seconds, like `token_usage.timestamp`. */
   at: number
   ref: string | null
+  /** B45: true when the credential named the actor; absent for an event the server writes itself. */
+  actor_verified?: boolean
 }
+
+/** Who wrote a task's text, from the credential (web/stored-writer.ts writerOf). */
+export interface TaskTextWriter { by: string | null; verified: boolean }
 
 export type TaskInput = Pick<TaskRow, 'id' | 'type' | 'parent_task' | 'variant' | 'brief_ref'> & {
   project?: string
+  /** B45: who writes the text (title, goal, acceptance); absent: the server, recorded as no writer. */
+  writer?: TaskTextWriter
 } & Partial<Record<TaskField, string | null>>
 
 /**
@@ -253,10 +271,16 @@ export function upsertTask(db: Database.Database, task: TaskInput, now: number):
   const fields = Object.fromEntries(TASK_FIELDS.map((f) => [f, task[f] ?? null]))
   db.prepare(
     `INSERT INTO tasks (id, project, type, parent_task, variant, brief_ref, created_at, updated_at,
-                        ${TASK_FIELDS.join(', ')})
+                        ${TASK_FIELDS.join(', ')}, text_written_by, text_written_verified)
      VALUES (@id, @project, @type, @parent_task, @variant, @brief_ref, @now, @now,
-             ${TASK_FIELDS.map((f) => `@${f}`).join(', ')})
+             ${TASK_FIELDS.map((f) => `@${f}`).join(', ')}, @text_written_by, @text_written_verified)
      ON CONFLICT(id) DO UPDATE SET
+       -- B45: the text's writer changes only with the text (as a kanban card's, db.ts updateKanbanCard): an update
+       -- that leaves the title, goal and acceptance as they are does not take the old text over in its own name
+       text_written_by = CASE WHEN ${TEXT_FIELDS.map((f) => `coalesce(excluded.${f}, tasks.${f}) IS NOT tasks.${f}`).join(' OR ')}
+                              THEN excluded.text_written_by ELSE tasks.text_written_by END,
+       text_written_verified = CASE WHEN ${TEXT_FIELDS.map((f) => `coalesce(excluded.${f}, tasks.${f}) IS NOT tasks.${f}`).join(' OR ')}
+                                    THEN excluded.text_written_verified ELSE tasks.text_written_verified END,
        -- the project is durable (Projektek V1): an update never changes it, silently or not;
        -- a change is setTaskProject, with its event (acrobot's measured overwrite, msg 30539)
        project = tasks.project, type = excluded.type, parent_task = excluded.parent_task,
@@ -273,6 +297,8 @@ export function upsertTask(db: Database.Database, task: TaskInput, now: number):
     brief_ref: task.brief_ref,
     ...fields,
     project: task.project?.trim() || DEFAULT_PROJECT,
+    text_written_by: task.writer?.by ?? null,
+    text_written_verified: task.writer?.verified ? 1 : 0,
     now,
   })
 }
@@ -293,11 +319,12 @@ export function addTaskEvent(db: Database.Database, event: NewTaskEvent, now: nu
   const key = event.idem_key ?? null
   const result = db
     .prepare(
-      `INSERT INTO task_events (task_id, kind, actor, at, ref, created_at, data, idem_key)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(idem_key) DO NOTHING`,
+      `INSERT INTO task_events (task_id, kind, actor, at, ref, created_at, data, idem_key, actor_verified)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(idem_key) DO NOTHING`,
     )
     .run(event.task_id, event.kind, event.actor, event.at, event.ref, now,
-      event.data == null ? null : JSON.stringify(event.data), key)
+      event.data == null ? null : JSON.stringify(event.data), key,
+      event.actor_verified === undefined ? null : event.actor_verified ? 1 : 0)
   if (result.changes === 1) return { id: Number(result.lastInsertRowid), created: true }
   const earlier = db
     .prepare('SELECT id, task_id, kind, actor FROM task_events WHERE idem_key = ?')
@@ -840,15 +867,17 @@ export function parseTaskCoreMode(raw: string | undefined): { mode: TaskCoreMode
   }
 }
 
-export interface StoredTaskEvent extends TaskEvent {
+export interface StoredTaskEvent extends Omit<TaskEvent, 'actor_verified'> {
   id: number
   data: Record<string, unknown> | null
+  /** As stored: 1/0, or null for an event from before the column or one the server wrote. */
+  actor_verified: number | null
 }
 
 /** One task's own events, in time order (ties by id), with their data. */
 export function loadTaskEvents(db: Database.Database, taskId: string): StoredTaskEvent[] {
   const rows = db
-    .prepare('SELECT id, task_id, kind, actor, at, ref, data FROM task_events WHERE task_id = ? ORDER BY at, id')
+    .prepare('SELECT id, task_id, kind, actor, at, ref, data, actor_verified FROM task_events WHERE task_id = ? ORDER BY at, id')
     .all(taskId) as (Omit<StoredTaskEvent, 'data'> & { data: string | null })[]
   return rows.map((row) => {
     let data: Record<string, unknown> | null = null
@@ -1129,6 +1158,9 @@ const isBusy = (r: { last_kind: string | null; paused: boolean }) =>
 export interface AssigneeTask {
   id: string
   title: string | null
+  /** B45: who wrote the task's text (task-provenance.ts). */
+  text_written_by?: string | null
+  text_written_verified?: number | null
   last_kind: string | null
   last_at: number | null
   paused: boolean
@@ -1143,7 +1175,7 @@ export interface AssigneeTask {
 export function assigneeTasks(db: Database.Database, agent: string): AssigneeTask[] {
   const rows = db
     .prepare(
-      `SELECT t.id, t.title, e.kind AS last_kind, e.at AS last_at, coalesce(${PAUSED_SQL('p')}, 0) AS paused
+      `SELECT t.id, t.title, t.text_written_by, t.text_written_verified, e.kind AS last_kind, e.at AS last_at, coalesce(${PAUSED_SQL('p')}, 0) AS paused
        FROM tasks t
        LEFT JOIN task_events e ON e.id = (${LAST_STATE_EVENT('x')})
        WHERE t.assignee = ? ORDER BY t.created_at, t.id`,
@@ -1170,6 +1202,8 @@ export interface ListedTask extends AssigneeTask {
   updated_at: number | null
   last_actor: string | null
   last_ref: string | null
+  /** B45: whether the credential named the last event's actor (task-provenance.ts); null before the column. */
+  last_actor_verified?: number | null
   events: number
 }
 
@@ -1183,8 +1217,8 @@ export function allTasks(db: Database.Database): ListedTask[] {
   const rows = db
     .prepare(
       `SELECT t.id, t.project, t.title, t.goal, t.assignee, t.reviewer, t.verification_profile, t.kanban_card_id,
-              t.priority, t.created_at, t.updated_at,
-              e.kind AS last_kind, e.at AS last_at, e.actor AS last_actor, e.ref AS last_ref,
+              t.priority, t.created_at, t.updated_at, t.text_written_by, t.text_written_verified,
+              e.kind AS last_kind, e.at AS last_at, e.actor AS last_actor, e.ref AS last_ref, e.actor_verified AS last_actor_verified,
               coalesce(${PAUSED_SQL('p')}, 0) AS paused,
               (SELECT count(*) FROM task_events c WHERE c.task_id = t.id) AS events
        FROM tasks t
@@ -1199,7 +1233,7 @@ export function allTasks(db: Database.Database): ListedTask[] {
 }
 
 export type TimelineItem =
-  | { at: number; source: 'event'; id: number; kind: string; actor: string; ref: string | null; data: Record<string, unknown> | null }
+  | { at: number; source: 'event'; id: number; kind: string; actor: string; ref: string | null; data: Record<string, unknown> | null; actor_verified: number | null }
   | { at: number; source: 'handoff'; id: number; agent: string; status: string; next_step: string | null }
   | { at: number; source: 'session'; agent: string; session_id: string }
   | { at: number; source: 'message'; id: number; from: string; to: string; status: string }
@@ -1223,7 +1257,7 @@ const tableExists = (db: Database.Database, name: string) =>
  */
 export function taskTimeline(db: Database.Database, taskId: string): TimelineItem[] {
   const items: TimelineItem[] = loadTaskEvents(db, taskId).map((e) => ({
-    at: e.at, source: 'event' as const, id: e.id, kind: e.kind, actor: e.actor, ref: e.ref, data: e.data,
+    at: e.at, source: 'event' as const, id: e.id, kind: e.kind, actor: e.actor, ref: e.ref, data: e.data, actor_verified: e.actor_verified,
   }))
   if (tableExists(db, 'task_handoffs'))
     for (const h of db
