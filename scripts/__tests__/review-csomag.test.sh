@@ -60,6 +60,13 @@ g() { REVIEW_CSOMAG_REPO="$1" REVIEW_CSOMAG_DIR="$T/zona" REVIEW_CSOMAG_GUARD_ON
 check 'os -> KratoBal/acropora-os#N' 1 "$(g "$T/repo" os 111 | grep -c ' pr: KratoBal/acropora-os#111 umask=')"
 check 'marveen, a clone with the old origin -> KratoBal/acroveliq#N' 1 "$(g "$T/mrepo" marveen 112 | grep -c ' pr: KratoBal/acroveliq#112 umask=')"
 check 'marveen, a clone with the new origin -> KratoBal/acroveliq#N' 1 "$(g "$T/arepo" marveen 116 | grep -c ' pr: KratoBal/acroveliq#116 umask=')"
+# every lib/ path is resolved ABSOLUTE before the `cd "$REPO"`: a relative call looked for lib/ inside the clone
+# after the cd (2026-12-06, acropora-os #3261). The packet run needs GitHub, so this is checked on the source.
+cdline="$(grep -n '^cd "\$REPO"' "$S" | head -1 | cut -d: -f1)"
+hereline="$(grep -n '^HERE="\$(cd "\$(dirname "\${BASH_SOURCE\[0\]}")" && pwd)"' "$S" | head -1 | cut -d: -f1)"
+check 'the script folder is resolved absolute before the cd' 1 "$([ -n "$hereline" ] && [ -n "$cdline" ] && [ "$hereline" -lt "$cdline" ] && echo 1 || echo 0)"
+check 'no lib/ path is taken from BASH_SOURCE after that' 0 "$(grep -c 'dirname "\${BASH_SOURCE\[0\]}")/lib/' "$S")"
+check 'every lib/ path built from a variable goes through HERE' 0 "$(grep -E '"\$[^"]*/lib/' "$S" | grep -vc '"\$HERE/lib/')"
 check 'the README line review-ellenoriz.sh reads' 1 "$(grep -c '"%s PR %s %s\\npr: %s\\ntask_id: %s' "$S")"
 check 'a clone of another repo for the mode -> refuse' 1 "$(g "$T/repo" marveen 113 >/dev/null; echo $?)"
 check '... and no packet folder left behind' 1 "$([ -e "$T/zona/pr-marveen113" ] && echo 0 || echo 1)"
