@@ -145,9 +145,15 @@ function frameField(author: string, reader: string, text: string): { trust: Mail
   return { trust: 'untrusted', text: wrapUntrusted(`agent:${cls.safeFrom}`, text) }
 }
 
-export function frameMessageForReader<T extends MailboxRow>(msg: T): T & { trust: MailboxTrust; resultTrust?: MailboxTrust } {
+/**
+ * A message as its reader receives it: `trust` (and `resultTrust`) always, the TEXT framed unless `frame` is false. The
+ * owner's own dashboard session (a human, task b45-emberi-kimenet) gets the text as written and the page marks the source
+ * from `trust`, as every stored text is read back by the owner (stored-text-trust.ts); every other reader gets the frame.
+ */
+export function frameMessageForReader<T extends MailboxRow>(msg: T, opts: { frame?: boolean } = {}): T & { trust: MailboxTrust; resultTrust?: MailboxTrust } {
+  const frame = opts.frame ?? true
   const content = frameField(msg.from_agent, msg.to_agent, msg.content ?? '')
-  const out = { ...msg, content: content.text, trust: content.trust } as T & { trust: MailboxTrust; resultTrust?: MailboxTrust }
+  const out = { ...msg, content: frame ? content.text : msg.content, trust: content.trust } as T & { trust: MailboxTrust; resultTrust?: MailboxTrust }
   if (typeof msg.result === 'string' && msg.result.length > 0) {
     // The result is NOT the receiver's text by definition: any token may close any message (PUT
     // /api/messages/:id; the sender closes its own undelivered one with message-close). It is framed by
@@ -161,7 +167,7 @@ export function frameMessageForReader<T extends MailboxRow>(msg: T): T & { trust
       : author
       ? frameField(author, msg.from_agent, msg.result)
       : { trust: 'unknown-author' as const, text: wrapUntrusted('message-result:unknown-author', msg.result) }
-    out.result = result.text
+    out.result = frame ? result.text : msg.result
     out.resultTrust = result.trust
   }
   return out

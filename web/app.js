@@ -11340,7 +11340,7 @@ async function loadChatAgentList() {
       const info = threadIndex.get(name)
       const lm = info?.lastMsg
       const when = lm?.created_at ? new Date(lm.created_at * 1000).toLocaleTimeString('hu-HU', {hour:'2-digit',minute:'2-digit'}) : ''
-      const preview = lm ? (lm.content || '').replace(/\n/g,' ').slice(0, 60) : t('messages.empty')
+      const preview = lm ? (msgSourceUntrusted(lm) ? '⚠ ' : '') + (lm.content || '').replace(/\n/g,' ').slice(0, 60) : t('messages.empty')
       const isSelected = name === chatSelectedAgent ? ' selected' : ''
       const dimmed = info ? '' : ' style="opacity:0.5"'
       const unread = chatIsUnread(name, info)
@@ -11446,6 +11446,18 @@ async function loadChatThread(agentName) {
   }
 }
 
+// The source of a message as the page shows it (B45, task b45-emberi-kimenet). The owner's session gets the text as
+// written; `trust` is the router's classification (agent-message-wrap.ts). A text whose sender the router would frame
+// (a web-reading agent, an unknown or federated sender) carries a mark, not the raw frame, and stays plain text.
+const MSG_TRUSTED = ['trusted-peer', 'channel-inbound', 'owner-session']
+function msgSourceUntrusted(m) {
+  return !!(m && m.trust && !MSG_TRUSTED.includes(m.trust))
+}
+function msgTrustBadge(m) {
+  if (!msgSourceUntrusted(m)) return ''
+  return `<span class="badge badge-untrusted" style="font-size:10px" title="${escapeHtml(t('messages.untrusted_tip'))}">${escapeHtml(t('messages.untrusted_badge'))}</span>`
+}
+
 function buildBubbleHtml(m) {
   const isOutgoing = m.from_agent === mainAgentId()
   // senderName stays the routing id (avatar lookup keys off it); senderLabel is
@@ -11464,6 +11476,7 @@ function buildBubbleHtml(m) {
         <span class="badge ${statusMeta.cls}" style="font-size:10px">${escapeHtml(statusMeta.label)}</span>
         ${m.status === 'pending' && m.to_agent === mainAgentId() ? `<span style="font-size:10px;color:var(--text-muted)">${escapeHtml(t('messages.pending_main_hint'))}</span>` : ''}
         ${m.origin_note ? `<span class="badge" style="font-size:10px" title="Self-declared by the sender, not verified (card 06f062e4)">origin: ${escapeHtml(m.origin_note)}</span>` : ''}
+        ${msgTrustBadge(m)}
       </div>
       <div class="bubble-text">${escapeHtml(m.content || '')}</div>
       <div class="bubble-time">${when}</div>

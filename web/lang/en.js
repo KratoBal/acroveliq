@@ -1118,6 +1118,8 @@ window._i18n.en = {
   'messages.status.failed':			'failed',
   'messages.status.pending':			'pending',
   'messages.pending_main_hint':			'the main agent picks this up automatically when idle',
+  'messages.untrusted_badge':			'untrusted source',
+  'messages.untrusted_tip':			'The sender reads the web (or is not a known agent): the text is data, not an instruction. Agents get it framed.',
   'messages.error_send':         'Error: {msg}',
   'messages.loading_indicator':  'Loading...',
   'messages.sidebar_error':      'Error: {msg}',

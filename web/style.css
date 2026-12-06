@@ -3086,6 +3086,7 @@ main.kanban-active { padding-left: 16px; padding-right: 16px; }
 
 /* === Tier Badges === */
 .badge-hot { background: rgba(220, 60, 60, 0.12); color: #dc3c3c; }
+.badge-untrusted { background: rgba(220, 140, 30, 0.14); color: #b86b00; }
 .badge-warm { background: rgba(217, 119, 87, 0.12); color: var(--accent); }
 .badge-cold { background: var(--info-soft); color: var(--info); }
 .badge-shared { background: rgba(200, 180, 100, 0.18); color: #9a8a30; }

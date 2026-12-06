@@ -59,6 +59,8 @@ import {
   logConfigChange,
 } from '../../db.js'
 import { notifySecurityEvent } from '../../notify.js'
+import { MAIN_AGENT_ID } from '../../config.js'
+import { tokenAgent } from '../actor-claims.js'
 import type { RouteContext } from './types.js'
 
 const LOGIN_BODY_MAX_BYTES = 8 * 1024
@@ -257,6 +259,18 @@ export async function tryHandleAuth(ctx: RouteContext): Promise<boolean> {
       // Bearer break-glass: may omit current_password but must name the target.
       // EXPLICITLY token-only -- a reset without the current password is the
       // strongest action here and must never leak to weaker credential kinds.
+      // B61 (measured 2026-12-06, ACCESS_MODE=naplo): "token-only" let EVERY agent's token, the web-reading ones too,
+      // reset the owner's password and so take over the owner's session (and the decisions it makes). The KRITIKUS
+      // route rule stops that only in an enforcing mode. So the handler itself allows the MAIN agent's own token only;
+      // any other token (another agent's, the shared one) is refused, and the attempt is written to the config log.
+      const caller = tokenAgent(auth)
+      if (caller !== MAIN_AGENT_ID) {
+        const target = (str(body.username) ?? '').slice(0, 64)
+        logConfigChange('security.break_glass_password_reset_denied', null, target || null, caller ?? `token:${auth.actor ?? 'ismeretlen'}`)
+        logger.warn({ caller: caller ?? auth.actor ?? null }, 'break-glass password reset refused: not the main agent token')
+        json(res, FORBIDDEN_KIND, 403)
+        return true
+      }
       const username = str(body.username)
       user = username ? getDashboardUser(username) : undefined
       if (!user) {
