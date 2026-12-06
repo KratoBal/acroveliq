@@ -41,3 +41,8 @@
 # no answer on two runs; it never respawns anything (the dashboard watchdog does that while it runs).
 */5 * * * * ALERT_DISCORD_CHANNEL_ID=1541513491700252764 /home/marveen/marveen/scripts/disk-space-guard.sh >>/home/marveen/marveen/store/disk-space-guard.log 2>&1
 */5 * * * * ALERT_DISCORD_CHANNEL_ID=1541513491700252764 /home/marveen/marveen/scripts/channel-dead-alert.sh >>/home/marveen/marveen/store/channel-dead-alert.log 2>&1
+# The certificate watch (Security Baseline B36, task b36-tanusitvany-orjarat, acrobot 67238), not an LLM: once a day it reads
+# every https name from both Coolify instances (GET only) plus a fixed list, measures each with a TLS handshake, and alerts the
+# fleet thread over the direct Discord path when a certificate ends within 21 days, was issued over 75 days ago, does not
+# verify, or a name gives no TLS answer. It replaces the language-model schedule tanusitvany-orjarat.
+40 8 * * * ALERT_DISCORD_CHANNEL_ID=1541513491700252764 /usr/bin/python3 /home/marveen/marveen/scripts/tanusitvany-orjarat.py >>/home/marveen/marveen/store/tanusitvany-orjarat.log 2>&1
