@@ -199,5 +199,6 @@ describe('review-csomag.sh', () => {
     expect(r.out).toContain('[PASS] no task_id -> usage error')
     expect(r.out).toContain('all pass')
     expect(r.code).toBe(0)
-  })
+    // the shell test grew with the envelope checks (#438, #442) and takes about 4 s alone: the 5 s default timed out under CI load (#448)
+  }, 60_000)
 })
