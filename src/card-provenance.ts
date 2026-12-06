@@ -27,8 +27,8 @@ export function cardFramingReason(card: CardTextLike, ctx: StoredTextTrustContex
 }
 
 /** One text of a card, framed `<untrusted source="kanban-card:<writer>">` when its writer is not trusted. */
-export function frameCardText(card: CardTextLike, text: string, ctx: StoredTextTrustContext): string {
-  return cardFramingReason(card, ctx) === null ? text : frameStoredText('kanban-card', card.text_written_by ?? '', text)
+export function frameCardText(card: CardTextLike, text: string, ctx: StoredTextTrustContext, kind = 'kanban-card'): string {
+  return cardFramingReason(card, ctx) === null ? text : frameStoredText(kind, card.text_written_by ?? '', text)
 }
 
 /** What the reader gets next to a framed card: who wrote the text and why it is framed. Only a framed card carries it. */
@@ -50,6 +50,8 @@ export function presentCardRow<T extends CardTextLike & { title: string; descrip
   row: T,
   ctx: StoredTextTrustContext,
   frame: boolean,
+  /** the frame's source kind: `kanban-card` for a card, `idea` for an idea box row (same columns, same decision) */
+  kind = 'kanban-card',
 ): T | (T & { provenance: CardProvenance }) {
   if (!frame) return row
   const reason = cardFramingReason(row, ctx)
@@ -57,8 +59,8 @@ export function presentCardRow<T extends CardTextLike & { title: string; descrip
   const author = row.text_written_by ?? ''
   return {
     ...row,
-    title: frameStoredText('kanban-card', author, row.title),
-    ...(typeof row.description === 'string' && row.description !== '' ? { description: frameStoredText('kanban-card', author, row.description) } : {}),
+    title: frameStoredText(kind, author, row.title),
+    ...(typeof row.description === 'string' && row.description !== '' ? { description: frameStoredText(kind, author, row.description) } : {}),
     provenance: { author, verified: row.text_written_verified === 1, framed: true as const, reason },
   }
 }

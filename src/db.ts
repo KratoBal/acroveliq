@@ -802,6 +802,10 @@ export function initDatabase(dbPathOverride?: string): void {
   // impact/effort scoring -- added after initial release; safe ALTER on existing DBs
   try { db.exec('ALTER TABLE idea_box ADD COLUMN impact INTEGER') } catch { /* already exists */ }
   try { db.exec('ALTER TABLE idea_box ADD COLUMN effort INTEGER') } catch { /* already exists */ }
+  // B45: who wrote the idea's title/description last, as the server recorded it (the credential, not the body). NULL: unrecorded
+  // (an idea from before the column), left as it is by the readers, like a card.
+  try { db.exec('ALTER TABLE idea_box ADD COLUMN text_written_by TEXT') } catch { /* already exists */ }
+  try { db.exec('ALTER TABLE idea_box ADD COLUMN text_written_verified INTEGER NOT NULL DEFAULT 0') } catch { /* already exists */ }
 
   // --- Idea Comments ---
   db.exec(`
@@ -3103,6 +3107,10 @@ export interface IdeaBoxRow {
   effort: number | null
   created_at: number
   updated_at: number
+  /** B45: who wrote the title/description last, as the server recorded it (null: unrecorded). */
+  text_written_by?: string | null
+  /** B45: 1 when the credential, not the request body, named the writer. */
+  text_written_verified?: number
 }
 
 export function listIdeas(opts?: { status?: string; category?: string }): IdeaBoxRow[] {
@@ -3114,20 +3122,26 @@ export function listIdeas(opts?: { status?: string; category?: string }): IdeaBo
   return db.prepare(q).all(...params) as IdeaBoxRow[]
 }
 
-export function createIdea(idea: Omit<IdeaBoxRow, 'created_at' | 'updated_at'>): void {
+export function createIdea(idea: Omit<IdeaBoxRow, 'created_at' | 'updated_at' | 'text_written_by' | 'text_written_verified'>, writer?: MemoryWriter): void {
   const now = Math.floor(Date.now() / 1000)
   db.prepare(
-    `INSERT INTO idea_box (id, title, description, category, status, source, kanban_id, impact, effort, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-  ).run(idea.id, idea.title, idea.description ?? null, idea.category, idea.status, idea.source, idea.kanban_id ?? null, idea.impact ?? null, idea.effort ?? null, now, now)
+    `INSERT INTO idea_box (id, title, description, category, status, source, kanban_id, impact, effort, created_at, updated_at, text_written_by, text_written_verified)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(idea.id, idea.title, idea.description ?? null, idea.category, idea.status, idea.source, idea.kanban_id ?? null, idea.impact ?? null, idea.effort ?? null, now, now, writer?.by ?? null, writer?.verified ? 1 : 0)
 }
 
-export function updateIdea(id: string, patch: Partial<Pick<IdeaBoxRow, 'title' | 'description' | 'category' | 'status' | 'kanban_id' | 'impact' | 'effort'>>): boolean {
+export function updateIdea(id: string, patch: Partial<Pick<IdeaBoxRow, 'title' | 'description' | 'category' | 'status' | 'kanban_id' | 'impact' | 'effort'>>, writer?: MemoryWriter): boolean {
   const now = Math.floor(Date.now() / 1000)
   const sets: string[] = ['updated_at = ?']
   const params: unknown[] = [now]
   if (patch.title !== undefined) { sets.push('title = ?'); params.push(patch.title) }
   if (patch.description !== undefined) { sets.push('description = ?'); params.push(patch.description) }
+  // B45: the writer of the idea's text moves to this caller when the title or the description is written (and clears when no
+  // writer is given); a status or kanban_id update, and a body field of that name, never touch it
+  if (patch.title !== undefined || patch.description !== undefined) {
+    sets.push('text_written_by = ?', 'text_written_verified = ?')
+    params.push(writer?.by ?? null, writer?.verified ? 1 : 0)
+  }
   if (patch.category !== undefined) { sets.push('category = ?'); params.push(patch.category) }
   if (patch.status !== undefined) { sets.push('status = ?'); params.push(patch.status) }
   if (patch.kanban_id !== undefined) { sets.push('kanban_id = ?'); params.push(patch.kanban_id) }
