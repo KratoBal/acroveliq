@@ -50,7 +50,11 @@ def password() -> str:
         raise RuntimeError(
             "support mailbox not configured: set SUPPORT_MAILBOX and SUPPORT_VAULT_KEY in .env"
         )
-    tok = (ROOT / "store" / ".dashboard-token").read_text().strip()
+    # the caller's own token through the shared resolver (Security Baseline B3), not the shared store/.dashboard-token
+    import sys
+    sys.path.insert(0, str(ROOT / "scripts" / "lib"))
+    from dashboard_token import read_token
+    tok = read_token(str(ROOT))
     req = urllib.request.Request(
         f"http://localhost:{WEB_PORT}/api/vault/{VAULT_KEY}",
         headers={"Authorization": "Bearer " + tok},

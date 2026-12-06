@@ -35,7 +35,7 @@ Ha a config hiányzik vagy a kulcs nincs benne → default level 3 (régi viselk
    A port a `.env`-ből jön, hogy nem-alapértelmezett porton is működjön:
    ```bash
    PORT="$(sed -n 's/^WEB_PORT=//p' {{INSTALL_DIR}}/.env 2>/dev/null | head -1 | tr -d '"')"; PORT="${PORT:-3420}"
-   TOKEN="$(cat {{INSTALL_DIR}}/store/.dashboard-token)"
+   TOKEN="$(cat {{INSTALL_DIR}}/store/tokens/{{MAIN_AGENT_ID}}.token)"
    ```
 
 2. **Tisztítás**: 7+ napos done kártyák archiválása (előbb listázd, aztán archiváld egyesével):

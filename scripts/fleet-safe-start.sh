@@ -33,8 +33,13 @@ GATE="$HERE/fleet-memory-gate.sh"
 INSTALL_DIR="$(cd "$HERE/.." && pwd)"
 _env_val() { [[ -f "$INSTALL_DIR/.env" ]] && grep -E "^$1=" "$INSTALL_DIR/.env" | head -1 | cut -d= -f2- | tr -d '"'"'"'\r'; }
 MAIN_AGENT_ID="$(_env_val MAIN_AGENT_ID)"; MAIN_AGENT_ID="${MAIN_AGENT_ID:-marveen}"
-STORE="${MARVEEN_STORE:-$HOME/marveen/store}"
-TOKEN_FILE="$STORE/.dashboard-token"
+# The caller's own token (Security Baseline B3): this runs as the install's owner, so the resolver gives the main
+# agent's store/tokens/<agent>.token; a missing one is an error, never a silent fall back to the shared token.
+TOKEN_FILE=""
+if [ -r "$INSTALL_DIR/scripts/lib/dashboard-token.sh" ]; then
+  . "$INSTALL_DIR/scripts/lib/dashboard-token.sh"
+  TOKEN_FILE="$(dashboard_token_file "$INSTALL_DIR")" || TOKEN_FILE=""
+fi
 DASH="${MARVEEN_DASHBOARD_URL:-http://localhost:3420}"
 # Core = started first / never throttled. Defaults to THIS install's main agent
 # so the primary bot always comes up; override with MARVEEN_CORE_AGENTS.
@@ -44,7 +49,7 @@ STAGGER_SEC="${MARVEEN_STAGGER_SEC:-20}"
 log() { echo "[fleet-safe-start] $*"; }
 
 [[ -x "$GATE" ]] || { log "gate script not found/executable: $GATE"; exit 1; }
-[[ -f "$TOKEN_FILE" ]] || { log "no dashboard token at $TOKEN_FILE"; exit 1; }
+[[ -n "$TOKEN_FILE" && -r "$TOKEN_FILE" ]] || { log "no dashboard token for this caller (scripts/lib/dashboard-token.sh)"; exit 1; }
 TOKEN="$(cat "$TOKEN_FILE")"
 
 # Fetch agents (name + running) from the dashboard.
