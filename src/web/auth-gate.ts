@@ -83,9 +83,11 @@ export function resolveAuth(
   path: string,
   method: string,
   dashboardToken: string,
+  /** B3: false when the shared token is revoked (LEGACY_DASHBOARD_TOKEN=ki): it is then matched nowhere. */
+  acceptShared = true,
 ): AuthResult {
   // 1. Bearer header -- unchanged, highest precedence.
-  if (checkBearerToken(req.headers.authorization, dashboardToken)) return { kind: 'token' }
+  if (acceptShared && checkBearerToken(req.headers.authorization, dashboardToken)) return { kind: 'token' }
 
   // 2. Bearer device key. Runs only after the dashboard token failed to match,
   //    so the token lane stays byte-identical; resolveDeviceKey's prefix check
@@ -106,7 +108,7 @@ export function resolveAuth(
   //    the pane stream too, or the dashboard would look half-broken on it.
   if (isSsePaneStream(path, method)) {
     const qtoken = url.searchParams.get('token') ?? ''
-    if (checkBearerToken(`Bearer ${qtoken}`, dashboardToken)) return { kind: 'token' }
+    if (acceptShared && checkBearerToken(`Bearer ${qtoken}`, dashboardToken)) return { kind: 'token' }
     const dk = resolveDeviceKey(qtoken)
     if (dk) return { kind: 'device', device: dk.name, deviceId: dk.id }
   }
