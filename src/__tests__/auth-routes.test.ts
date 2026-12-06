@@ -7,6 +7,7 @@ import { requiresAuth, parseCookies, SESSION_COOKIE_NAME } from '../web/auth-gat
 import { resolveSession, _clearSessionCacheForTest } from '../web/auth-sessions.js'
 import { _resetThrottleForTest } from '../web/login-throttle.js'
 import type { RouteContext } from '../web/routes/types.js'
+import { MAIN_AGENT_ID } from '../config.js'
 
 // Break-glass password resets in this suite hit the REAL notifier: auth.ts
 // fires notifySecurityEvent on a token-auth reset, and notify.ts reads the
@@ -85,6 +86,8 @@ function cookieToken(res: MockRes): string {
 }
 
 const TOKEN_AUTH: RouteContext['auth'] = { kind: 'token' }
+// B61: the break-glass reset is the MAIN agent's own token only
+const MAIN_TOKEN_AUTH: RouteContext['auth'] = { kind: 'token', actor: MAIN_AGENT_ID, project: 'acropora' }
 // Simulates a FUTURE credential kind (e.g. per-device keys) that the AuthResult
 // union does not carry yet: the allowlists must default-deny it everywhere.
 const DEVICE_AUTH = { kind: 'device' } as unknown as RouteContext['auth']
@@ -224,10 +227,26 @@ describe('POST /api/auth/password', () => {
     expect(login.res.statusCode).toBe(200)
   })
 
+  it('B61: another agent\'s token is refused on the break-glass path, the session path unchanged', async () => {
+    await seedUser('alice')
+    const agent = await call('POST', '/api/auth/password', {
+      auth: { kind: 'token', actor: 'webolvaso', project: 'acropora' },
+      body: { username: 'alice', new_password: 'agent-reset-pass' },
+    })
+    expect(agent.res.statusCode).toBe(403)
+    const login = await call('POST', '/api/auth/login', { body: { username: 'alice', password: GOOD_PW } })
+    expect(login.res.statusCode).toBe(200)
+    const own = await call('POST', '/api/auth/password', {
+      auth: { kind: 'session', user: 'alice' },
+      body: { current_password: GOOD_PW, new_password: 'session-new-pass' },
+    })
+    expect(own.res.statusCode).toBe(200)
+  })
+
   it('does NOT require current_password on the token break-glass path', async () => {
     await seedUser('alice')
     const ok = await call('POST', '/api/auth/password', {
-      auth: TOKEN_AUTH,
+      auth: MAIN_TOKEN_AUTH,
       body: { username: 'alice', new_password: 'token-reset-pass' },
     })
     expect(ok.res.statusCode).toBe(200)
@@ -253,7 +272,7 @@ describe('POST /api/auth/password', () => {
   it('enforces the password policy on the new password', async () => {
     await seedUser('alice')
     const short = await call('POST', '/api/auth/password', {
-      auth: TOKEN_AUTH,
+      auth: MAIN_TOKEN_AUTH,
       body: { username: 'alice', new_password: 'short' },
     })
     expect(short.res.statusCode).toBe(400)
@@ -342,7 +361,7 @@ describe('credential-kind allowlists (default-deny for future kinds)', () => {
 
   it('keeps the token break-glass reset working (allowlist did not over-tighten)', async () => {
     await seedUser('alice')
-    const reset = await call('POST', '/api/auth/password', { auth: TOKEN_AUTH, body: { username: 'alice', new_password: 'legit-reset-pw' } })
+    const reset = await call('POST', '/api/auth/password', { auth: MAIN_TOKEN_AUTH, body: { username: 'alice', new_password: 'legit-reset-pw' } })
     expect(reset.res.statusCode).toBe(200)
   })
 })
