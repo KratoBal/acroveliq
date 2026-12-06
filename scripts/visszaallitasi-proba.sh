@@ -43,7 +43,8 @@
 # host script must be the one in this tree" below), and the host is reinstalled only by a root step.
 
 set -uo pipefail
-ROOT="${PROBA_ROOT:-/home/marveen/marveen}"   # PROBA_ROOT: the tests' fake tree; empty in production
+ROOT=/home/marveen/marveen
+ROOT="${PROBA_ROOT:-$ROOT}"   # PROBA_ROOT: the vitest fake tree; empty in production (the shell test seds the line above)
 KEY=/home/marveen/.ssh/id_ed25519_csupor_backup
 NAS=AcroBot@100.98.191.44
 STAGE=fleet@100.88.199.87
