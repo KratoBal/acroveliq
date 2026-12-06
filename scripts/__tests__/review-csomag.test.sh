@@ -159,6 +159,7 @@ mkdir -p "$T/lib"
 sed -e "s|^GITHUB_OWNER_TOKEN_FILE=.*|GITHUB_OWNER_TOKEN_FILE=$T/tok|" -e "s|^GITHUB_TOKEN_BROKER=.*|GITHUB_TOKEN_BROKER=$T/nincs-broker|" \
   "$HERE/../lib/github-token.sh" > "$T/lib/github-token.sh"
 cp "$HERE/../lib/review-kor.sh" "$T/lib/review-kor.sh"   # the rounds across folders (card efdce058), sourced next to the script
+cp "$HERE/../lib/untrusted_envelope.py" "$T/lib/untrusted_envelope.py"   # the author frame of the packet diff (B44), loaded next to the script
 check 'the copy points at the stubs' 2 "$(grep -cE "^(GIT_AUTH=$T/git-auth-stub.sh|GH_API=file://$T/api)\$" "$T/csomag.sh")"
 check '... and its helper at the test token, the broker nowhere' 2 "$(grep -cE "^(GITHUB_OWNER_TOKEN_FILE=$T/tok|GITHUB_TOKEN_BROKER=$T/nincs-broker)\$" "$T/lib/github-token.sh")"
 pk() { FLEET_GITHUB_APP=off REVIEW_CSOMAG_REPO="$F" REVIEW_CSOMAG_DIR="$T/zona" bash "$T/csomag.sh" marveen "$1" tcl-proba 2>&1; }
@@ -216,6 +217,22 @@ sed -e 's|^ME_UID=.*|ME_UID=999999|' "$S" > "$T/doc-masik.sh"
 check 'a document packet of another is still refused (the earlier doc-doc-proba)' '0 1' \
   "$([ -d "$T/zona/doc-doc-proba" ]; echo $?) $(REVIEW_CSOMAG_ROOT="$R" REVIEW_CSOMAG_DIR="$T/zona" REVIEW_CSOMAG_GROUP=nincs-ilyen-csoport bash "$T/doc-masik.sh" docs exchange/acroveliq/terv.md doc-proba >"$T/pk.out" 2>&1; echo $?)"
 check '... with the old message' 1 "$(grep -c 'mar letezik, es nem az enyem' "$T/pk.out")"
+
+echo 'B44 (task b44-github-boritek): the packet diff carries the PR author frame, and the diff bytes inside are git'"'"'s own'
+printf '%s' "$C2" > "$T/fetched-head"
+api 130 "{\"head\":{\"sha\":\"$C2\"},\"user\":{\"login\":\"kitalalt-idegen-szerzo\"}}"
+api 131 "{\"head\":{\"sha\":\"$C2\"},\"user\":{\"login\":\"acropora-flotta[bot]\"}}"
+api 132 "{\"head\":{\"sha\":\"$C2\"}}"
+check 'a packet of an external author -> 0' 0 "$(pkr 130)"
+P130="$T/zona/pr-marveen130/diff.patch"
+check '... the first line is the envelope, the source names the author and says external' '<untrusted source="github:diff:kitalalt-idegen-szerzo:external">' "$(head -n 1 "$P130")"
+check '... the last line closes it' '</untrusted>' "$(tail -n 1 "$P130")"
+check '... the header says it is NOT the fleet account and that the tags inside are the author text' 2 "$(grep -cE 'NEM a flotta fiokja|a szerzo szovegenek olvasd' "$P130")"
+GIT_DIFF="$(git -C "$F" diff --full-index "$C1" "$C2")"
+check '... the lines between the frame are the diff, unaltered' 0 "$([ "$(sed -n '/^diff --git /,$p' "$P130" | sed '$d')" = "$GIT_DIFF" ]; echo $?)"
+check '... git apply still reads the framed patch (the statistics)' 0 "$(git -C "$F" apply --numstat "$P130" >/dev/null 2>&1; echo $?)"
+check 'a packet of the fleet App -> 0, the source says own' '0 <untrusted source="github:diff:acropora-flotta[bot]:own">' "$(pkr 131) $(head -n 1 "$T/zona/pr-marveen131/diff.patch")"
+check 'a PR without an author in the answer -> external, never own' '<untrusted source="github:diff:unknown:external">' "$( (pkr 132 >/dev/null); head -n 1 "$T/zona/pr-marveen132/diff.patch")"
 
 echo
 [ "$fails" = 0 ] && { echo 'all pass'; exit 0; }

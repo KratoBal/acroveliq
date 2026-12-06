@@ -69,8 +69,19 @@ REPO="${PR_REPO:-KratoBal/acropora-os}"
 [ "$#" -ge 1 ] || { echo "HASZNALAT: ci-naplo.sh <PR-szam> | --sha <sha> | --job <id>" >&2; exit 2; }
 
 GH_TOK="$(github_token "$REPO" olvas)" || exit 1
-TOKEN="$GH_TOK" REPO="$REPO" REPO_MEGADVA="${PR_REPO:+1}" python3 - "$@" <<'PY'
-import json, os, re, subprocess, sys, datetime, tempfile, time
+TOKEN="$GH_TOK" REPO="$REPO" REPO_MEGADVA="${PR_REPO:+1}" ENVELOPE_LIB="$(dirname "${BASH_SOURCE[0]}")/lib/untrusted_envelope.py" python3 - "$@" <<'PY'
+import importlib.util, json, os, re, subprocess, sys, datetime, tempfile, time
+
+# B44 (task b44-github-boritek): the names of the failing assertions, the TAP lines, the gate block and the failed step's name come
+# out of a CI log, and a CI log is produced by the PR's CODE (its tests, its workflow): what they print is its AUTHOR's text, and
+# the repositories are public. Each printed line goes into a one-line <untrusted> envelope that names the PR's author (own or
+# external); with `--sha` or `--job` the author is not known, and the envelope says unknown, external. The verdicts and counts are not text.
+_espec = importlib.util.spec_from_file_location("untrusted_envelope", os.environ["ENVELOPE_LIB"])
+_envelope = importlib.util.module_from_spec(_espec)
+_espec.loader.exec_module(_envelope)
+szerzo = None  # the login of the PR's author, set when a PR number is given
+def boritek(szoveg, fajta):
+    return _envelope.untrusted_github(szoveg, fajta, szerzo)
 
 tok, repo = os.environ["TOKEN"], os.environ["REPO"]
 API = "https://api.github.com/repos/" + repo
@@ -267,6 +278,7 @@ else:
         if not isinstance(pr, dict) or "number" not in pr:
             print("FAIL: a #%s nem kerdezheto le" % argv[0], file=sys.stderr); sys.exit(1)
         fej = pr["head"]["sha"]
+        szerzo = (pr.get("user") or {}).get("login")
         honnan = "a #%s feje (%s)" % (argv[0], pr.get("state"))
     futasok = api("/actions/runs?head_sha=" + fej)
     for run in (futasok or {}).get("workflow_runs", []):
@@ -326,7 +338,7 @@ for job_id, nev, verdikt in job_idk:
         if kapu:
             print("     === MERES-KAPU BLOKK ===")
             for sor in kapu:
-                print("       %s" % sor)
+                print("       %s" % boritek(sor, "ci-naplo-kapu"))
         else:
             print("     A KAPU BLOKKJA NEM SZEREPEL a naploban. Amit kerestem:")
             print("       MERES-KAPU, 'vart nyom:', 'megjelent:', 'rendben:', FAIL:, FIGYELEM:")
@@ -344,7 +356,7 @@ for job_id, nev, verdikt in job_idk:
                 print("     === TAP ALLITAS-SOROK (a naplo sorrendjeben, %d db) ==="
                       % len(tap))
                 for sor in tap:
-                    print("       %s" % sor)
+                    print("       %s" % boritek(sor, "ci-naplo-tap"))
             else:
                 print("     === TAP: %d allitas-sor, ebbol %d piros ==="
                       % (len(tap), len(pirosak)))
@@ -358,7 +370,7 @@ for job_id, nev, verdikt in job_idk:
                 print("     a zolden maradt pozitiv kontroll ugyanannyira bizonyitek, es")
                 print("     az a teljes naploban all (az utja lent).")
                 for sor in pirosak:
-                    print("       %s" % sor)
+                    print("       %s" % boritek(sor, "ci-naplo-tap"))
                 if not pirosak:
                     print("       (nulla piros -- ebben a jobban egyetlen allitas sem bukott)")
         else:
@@ -381,7 +393,7 @@ for job_id, nev, verdikt in job_idk:
     j = api("/actions/jobs/" + job_id)
     for lepes in (j or {}).get("steps") or []:
         if lepes.get("conclusion") not in ("success", "skipped", None):
-            print("     bukott lepes: %s" % lepes.get("name"))
+            print("     bukott lepes: %s" % boritek(lepes.get("name"), "ci-lepes"))
     futott, pirosak = lefutott_tesztek(cel)
     if futott is None:
         print("     LEFUTOTT TESZTEK: a naplo egyetlen osszegzo sort sem tartalmaz.")
@@ -400,7 +412,7 @@ for job_id, nev, verdikt in job_idk:
     if allitasok:
         print("     A BUKOTT ALLITASOK NEVE:")
         for futtato, szoveg in allitasok:
-            print("       [%s] %s" % (futtato, szoveg))
+            print("       [%s] %s" % (futtato, boritek(szoveg, "ci-teszt-nev")))
     else:
         # A NULLA MELLE ODAIRJUK, MIT KERESTUNK -- kulonben ugy nez ki, mintha a naplo
         # ures lenne, holott csak a mintank nem talalt semmit.

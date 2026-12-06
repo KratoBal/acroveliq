@@ -65,8 +65,13 @@ else REPO_FORRAS="ALAPERTELMEZES -- ha a commerce kell: --repo KratoBal/acropora
 [ "$#" -ge 1 ] || { echo "HASZNALAT: pr-allapotom.sh <PR-szam> [PR-szam ...]" >&2; exit 2; }
 
 GH_TOK="$(github_token "$REPO" olvas)" || exit 1
-TOKEN="$GH_TOK" REPO="$REPO" REPO_FORRAS="$REPO_FORRAS" python3 - "$@" <<'PY'
-import calendar, json, os, subprocess, sys, datetime, time
+TOKEN="$GH_TOK" REPO="$REPO" REPO_FORRAS="$REPO_FORRAS" ENVELOPE_LIB="$(dirname "${BASH_SOURCE[0]}")/lib/untrusted_envelope.py" python3 - "$@" <<'PY'
+import calendar, importlib.util, json, os, subprocess, sys, datetime, time
+# B44 (task b44-github-boritek): a branch name and the names of a PR's files are what the PR's AUTHOR wrote, and the repositories
+# are public: they go into a one-line <untrusted> envelope that names the author (own or external). The states and heads are not text.
+_espec = importlib.util.spec_from_file_location("untrusted_envelope", os.environ["ENVELOPE_LIB"])
+_envelope = importlib.util.module_from_spec(_espec)
+_espec.loader.exec_module(_envelope)
 
 tok, repo = os.environ["TOKEN"], os.environ["REPO"]
 
@@ -114,7 +119,8 @@ for szam in sys.argv[1:]:
     # A HAROM ADAT KULON, nem osszevonva: a state az elso, mert azt hagytam ki
     # mind a negy esetben.
     allapot = "MERGED" if d["merged"] else d["state"].upper()
-    sor = f"#{d['number']}  {allapot:6s}  fej={d['head']['sha'][:12]}  ag={d['head']['ref']}"
+    szerzo = (d.get("user") or {}).get("login")
+    sor = f"#{d['number']}  {allapot:6s}  fej={d['head']['sha'][:12]}  ag=" + _envelope.untrusted_github(d['head']['ref'], "pr-branch", szerzo)
     if d["merged"]:
         # A GITHUB UTC-BEN AD IDOT, ES EZ MAJDNEM HAMIS VADAT SZULT (murena merese,
         # 2026-09-08). A `merged_at` nyersen `03:19:51Z` alakban ment ki, jelzes nelkul.
@@ -151,9 +157,10 @@ for szam in sys.argv[1:]:
         nevek = [f["filename"] for f in fajlok] if isinstance(fajlok, list) else []
         sor += "\n        LEZARVA, NEM BEOLVASZTVA -- ez NEM mondja meg, bent van-e a munka."
         if nevek:
-            sor += "\n        a dontes modja (a fo agon, NEM a PR-ben keresve):"
-            for n in nevek[:3]:
-                sor += f"\n          git show origin/{agnev or 'main'}:{n} | grep <horgony>"
+            # the file names sit in ONE envelope (the author's text); the command below has a placeholder, not the names
+            sor += "\n        a PR fajljai (a szerzo szovege): " + _envelope.untrusted_github(" | ".join(nevek[:3]), "pr-fajlnevek", szerzo)
+            sor += "\n        a dontes modja (a fo agon, NEM a PR-ben keresve), a fenti fajlok mindegyikere:"
+            sor += f"\n          git show origin/{agnev or 'main'}:<fajl> | grep <horgony>"
             if len(nevek) > 3:
                 sor += f"\n          (... es meg {len(nevek) - 3} fajl)"
         else:

@@ -31,6 +31,8 @@ beforeAll(() => {
     .replace('GITHUB_OWNER_TOKEN_FILE=/home/marveen/marveen/store/.github-token\n', `GITHUB_OWNER_TOKEN_FILE=${join(root, 'store', '.github-token')}\n`)
     .replace('GITHUB_TOKEN_BROKER=/usr/local/sbin/fleet-github\n', `GITHUB_TOKEN_BROKER=${join(root, 'nincs-broker')}\n`))
   writeFileSync(join(root, 'store', '.github-token'), 'teszt-token\n')
+  // the envelope the script loads next to itself (B44: the CI log text is printed inside an <untrusted> envelope)
+  writeFileSync(join(root, 'scripts', 'lib', 'untrusted_envelope.py'), readFileSync(join(process.cwd(), 'scripts', 'lib', 'untrusted_envelope.py')))
   // the GitHub API, by path: no runs for any head, and the /commits answer from COMMIT_BODY
   writeFileSync(join(root, 'bin', 'curl'), `#!/usr/bin/env bash
 cat > /dev/null

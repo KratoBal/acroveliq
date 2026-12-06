@@ -188,7 +188,7 @@ GEPI_REVIEW="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/gepi-review-ellenor.p
 VERDICT_FEJ="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/verdict-fej-ellenor.py"
 # the token goes in the environment, not the argv (every agent's `ps` shows argv;
 # acrovelIQ P0-1); argv[3] stays a placeholder so the positions do not move
-PR_BEOLVASZT_TOK="$TOK" python3 - "$PR" "$REPO" "-" "$NEZ" "$TARTAS" "$FRISS_OK" "$BAZIS_OK" "$SORREND_OK" "$DUPLA_OK" "$KOZOS_OK" "$TASK" "$ESEMENY" "$GEPI_REVIEW" "$GEPI_OK" "$GEPI_REVIEW_KENYSZERIT" "$VERDICT_FEJ" "${VERDICT_OK:-}" << 'PYEOF'
+ENVELOPE_LIB="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/untrusted_envelope.py" PR_BEOLVASZT_TOK="$TOK" python3 - "$PR" "$REPO" "-" "$NEZ" "$TARTAS" "$FRISS_OK" "$BAZIS_OK" "$SORREND_OK" "$DUPLA_OK" "$KOZOS_OK" "$TASK" "$ESEMENY" "$GEPI_REVIEW" "$GEPI_OK" "$GEPI_REVIEW_KENYSZERIT" "$VERDICT_FEJ" "${VERDICT_OK:-}" << 'PYEOF'
 import json, os, re as _re, subprocess, sys, time
 pr, repo = sys.argv[1], sys.argv[2]
 # popped, so the curl, git and python children do not inherit it
@@ -234,6 +234,14 @@ if os.path.exists(tartas_fajl):
             print('   Ha felold, VEDD KI a sort -- a feloldas is mert lepes legyen,')
             print('   ne az, hogy epp maskepp emlekszem.')
             sys.exit(1)
+
+# B44 (task b44-github-boritek): a PR title and a commit subject are what their AUTHORS wrote, and the repositories are public:
+# where this script PRINTS one, it goes into a one-line <untrusted> envelope that names the author (own or external). The
+# decisions below read the raw values and are not touched by it.
+import importlib.util as _ilu
+_espec = _ilu.spec_from_file_location('untrusted_envelope', os.environ['ENVELOPE_LIB'])
+_envelope = _ilu.module_from_spec(_espec)
+_espec.loader.exec_module(_envelope)
 
 def api(method, path, body=None):
     # the header on stdin, not the argv: every agent's `ps` shows argv (P0-1)
@@ -346,7 +354,7 @@ _cim_szoveg = (d.get('title') or '')
 for _jel in ('NE OLVASZD BE', 'DO NOT MERGE', '[WIP]', 'NE OLVASSZ'):
     if _jel.lower() in _cim_szoveg.lower():
         print(f'NEM OLVASZTOK: a PR CIME tartast hordoz ({_jel}).')
-        print(f'   cim: {_cim_szoveg}')
+        print('   cim: ' + _envelope.untrusted_github(_cim_szoveg, 'pr-title', (d.get('user') or {}).get('login')))
         print('   A feloldas: vedd ki a jelet a cimbol, es nezd meg a tartas-listat is')
         print(f'   ({tartas_fajl}) -- a ketto kulon all.')
         sys.exit(1)
@@ -645,14 +653,14 @@ if not dupla_ok:
         _fo_targyak = {_targy(_c.get('commit', {}).get('message'))
                        for _c in json.loads(_fkt)}
         _fo_targyak.discard('')
-        _dupla = [(_c['sha'][:12], _targy(_c.get('commit', {}).get('message')))
+        _dupla = [(_c['sha'][:12], _targy(_c.get('commit', {}).get('message')), (_c.get('author') or {}).get('login'))
                   for _c in json.loads(_pkt)
                   if _targy(_c.get('commit', {}).get('message')) in _fo_targyak]
         if _dupla:
             print(f'NEM OLVASZTOK: a PR {len(_dupla)} olyan commitot hordoz, aminek a')
             print(f'   TARTALMA MAR A `{_bazis_ref}` AGON ALL (osszenyomva, mas azonosito alatt):')
-            for _s, _t in _dupla[:10]:
-                print(f'     {_s}  {_t[:72]}')
+            for _s, _t, _a in _dupla[:10]:
+                print(f'     {_s}  ' + _envelope.untrusted_github(_t[:72], 'commit-subject', _a))
             if len(_dupla) > 10:
                 print(f'     ... es meg {len(_dupla)-10}')
             print('   A base-atallitas a CELT valtoztatja meg, a TARTALMAT nem: az ag')

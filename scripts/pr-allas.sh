@@ -52,8 +52,13 @@ fi
 . "$(dirname "${BASH_SOURCE[0]}")/lib/github-token.sh"   # github_token <owner/repo> <role> (FLEET_GITHUB_APP)
 
 GH_TOK="$(github_token "$REPO" olvas)" || exit 1
-TOKEN="$GH_TOK" REPO="$REPO" REPO_FORRAS="$REPO_FORRAS" python3 - "$OUT" <<'PY'
-import json, os, subprocess, sys
+TOKEN="$GH_TOK" REPO="$REPO" REPO_FORRAS="$REPO_FORRAS" ENVELOPE_LIB="$(dirname "${BASH_SOURCE[0]}")/lib/untrusted_envelope.py" python3 - "$OUT" <<'PY'
+import importlib.util, json, os, subprocess, sys
+# B44 (task b44-github-boritek): a branch name and a commit subject are what their AUTHORS wrote, and the repositories are public:
+# each goes into a one-line <untrusted> envelope that names the author (own or external). The table's numbers and heads are not text.
+_espec = importlib.util.spec_from_file_location("untrusted_envelope", os.environ["ENVELOPE_LIB"])
+_envelope = importlib.util.module_from_spec(_espec)
+_espec.loader.exec_module(_envelope)
 out_path = sys.argv[1]
 tok, repo = os.environ["TOKEN"], os.environ["REPO"]
 repo_forras = os.environ.get("REPO_FORRAS", "ALAPERTELMEZES")
@@ -98,12 +103,12 @@ lines = [
     "es a lap egy korabbi allapotot mutat -- olyankor szolj, es ujrafuttatom.", "",
     "A lap POZITIV iranyban bizonyit: ha az agad ITT VAN, akkor van hozza PR. Negativ iranyban",
     "csak JELEZ: ha nincs itt, az lehet, hogy csak meg nem irtam ki.", "",
-    "main feje: `%s` -- %s" % (main["sha"][:8], main["commit"]["message"].splitlines()[0]), "",
+    "main feje: `%s` -- %s" % (main["sha"][:8], _envelope.untrusted_github(main["commit"]["message"].splitlines()[0], "commit-subject", (main.get("author") or {}).get("login"))), "",
     "| PR | ag | fej | allapot |", "|---|---|---|---|",
 ]
 for p in sorted(prs, key=lambda x: x["number"]):
-    lines.append("| #%d | `%s` | `%s` | %s |" % (
-        p["number"], p["head"]["ref"], p["head"]["sha"][:8],
+    lines.append("| #%d | %s | `%s` | %s |" % (
+        p["number"], _envelope.untrusted_github(p["head"]["ref"], "pr-branch", (p.get("user") or {}).get("login")), p["head"]["sha"][:8],
         "piszkozat" if p["draft"] else "nyitva"))
 # An agent running under its own OS user cannot write the shared file (it is acrobot's).
 # nautilus measured 2026-11-11 that the file "never refreshed" for it: the list was right,
