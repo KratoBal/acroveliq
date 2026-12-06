@@ -42,8 +42,9 @@ import {
   REMOTE_PORT,
   type ConnectionBundleInput,
 } from '../src/remote-enroll-core.js'
-import { enrollAuthorizedKey } from '../src/remote-enroll-fs.js'
+import { deviceKeyDbProblem, enrollAuthorizedKey } from '../src/remote-enroll-fs.js'
 import { WEB_PORT as ENV_WEB_PORT } from '../src/config.js'
+import { DB_FILENAME, STORE_DIR } from '../src/config.js'
 import { initDatabase } from '../src/db.js'
 import {
   DEVICE_KEY_NAME_RE,
@@ -181,6 +182,14 @@ async function main(): Promise<void> {
   } catch (err) {
     if (err instanceof RemoteEnrollError) fail(err.message)
     throw err
+  }
+
+  // The device key is issued into the dashboard's database at the END of this run, so whether that can work is
+  // settled FIRST, before the authorized_keys line is touched: a run as the wrong user, or on a machine whose
+  // dashboard never ran, changes nothing (see deviceKeyDbProblem).
+  if (args.includeDashboardToken) {
+    const problem = deviceKeyDbProblem(join(STORE_DIR, DB_FILENAME), process.getuid?.() ?? -1)
+    if (problem) fail(`${problem}; nothing was changed`)
   }
 
   const restrictedLine = buildRestrictedLine(parsed, args.webPort)

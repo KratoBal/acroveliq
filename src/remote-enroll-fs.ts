@@ -308,3 +308,34 @@ export async function removeEnrolledKey(opts: RemoveEnrolledOptions): Promise<Re
     releaseLock(fd, lockPath)
   }
 }
+
+/**
+ * Is the dashboard's database fit for the CLI to write a device key into it? null when it is, else the reason.
+ *
+ * The database runs in WAL mode, so a writer that is not the install's owner (a CLI run through sudo, as root)
+ * can create the `-wal` and `-shm` files owned by itself, and the dashboard's own writes then fail (barracuda,
+ * #475). The CLI therefore writes only as the user that owns the database file (and its `-wal`/`-shm` when they
+ * exist), and only into a database that is there: a missing one would be created empty by the open, and means
+ * the dashboard never ran on this machine.
+ */
+export function deviceKeyDbProblem(
+  dbPath: string,
+  uid: number,
+  uidOf: (file: string) => number = (file) => statSync(file).uid,
+): string | null {
+  if (!existsSync(dbPath)) {
+    return `the dashboard's database (${dbPath}) does not exist: the dashboard has never run here, so there is nowhere to issue the key; start the dashboard first`
+  }
+  for (const file of [dbPath, `${dbPath}-wal`, `${dbPath}-shm`]) {
+    if (!existsSync(file)) continue
+    const owner = uidOf(file)
+    if (owner !== uid) {
+      return (
+        `${file} belongs to uid ${owner}, but this process runs as uid ${uid}: writing a device key as another user ` +
+        'can leave the database\'s WAL files owned by the wrong user and break the dashboard\'s own writes. ' +
+        'Run this command as the install\'s owner (the user that runs the dashboard), without sudo.'
+      )
+    }
+  }
+  return null
+}

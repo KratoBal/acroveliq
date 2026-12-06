@@ -1,9 +1,11 @@
-import { readFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { getDb, initDatabase } from '../db.js'
+import { deviceKeyDbProblem } from '../remote-enroll-fs.js'
 import { actorOf } from '../web/auth-principals.js'
 import {
   DEVICE_KEY_NAME_RE,
@@ -113,5 +115,53 @@ describe('scripts/remote-access-enroll.ts issues the key LAST', () => {
 
   it('--no-dashboard-token skips the issue entirely', () => {
     expect(src).toMatch(/if \(args\.includeDashboardToken\) \{\s*try \{\s*initDatabase\(\)/)
+  })
+})
+
+describe('deviceKeyDbProblem: the CLI writes only into the dashboard\'s own database, as its owner (barracuda, #475)', () => {
+  let dir = ''
+  afterEach(() => { if (dir) rmSync(dir, { recursive: true, force: true }); dir = '' })
+  const db = () => {
+    dir = mkdtempSync(join(tmpdir(), 'b3-db-'))
+    const p = join(dir, 'claudeclaw.db')
+    writeFileSync(p, '')
+    return p
+  }
+  const me = process.getuid!()
+
+  it('a database owned by the caller is fine', () => {
+    expect(deviceKeyDbProblem(db(), me)).toBeNull()
+  })
+
+  it('a database owned by someone else stops with a named error (a foreign-owned file, as under sudo)', () => {
+    const p = db()
+    const reason = deviceKeyDbProblem(p, me + 1)
+    expect(reason).toContain(`belongs to uid ${me}`)
+    expect(reason).toContain('as the install\'s owner')
+  })
+
+  it('a foreign-owned -wal file is caught as well, although the database file itself is the caller\'s', () => {
+    const p = db()
+    writeFileSync(`${p}-wal`, '')
+    // the owners are told per file: the database is the caller's, its -wal (as left by a root run) is not
+    const reason = deviceKeyDbProblem(p, me, (file) => (file.endsWith('-wal') ? me + 1 : me))
+    expect(reason).toContain('claudeclaw.db-wal')
+    expect(reason).toContain(`belongs to uid ${me + 1}`)
+    // the same files, all the caller's: fine
+    expect(deviceKeyDbProblem(p, me, () => me)).toBeNull()
+  })
+
+  it('a missing database is an error too (the open would create an empty one)', () => {
+    dir = mkdtempSync(join(tmpdir(), 'b3-db-'))
+    expect(deviceKeyDbProblem(join(dir, 'claudeclaw.db'), me)).toContain('does not exist')
+  })
+
+  it('the CLI settles it BEFORE it touches authorized_keys, and only when it will issue a key', () => {
+    const src = readFileSync(join(process.cwd(), 'scripts/remote-access-enroll.ts'), 'utf8')
+    const check = src.indexOf('deviceKeyDbProblem(join(STORE_DIR, DB_FILENAME)')
+    const enroll = src.indexOf('await enrollAuthorizedKey(')
+    expect(check).toBeGreaterThan(0)
+    expect(enroll).toBeGreaterThan(check)
+    expect(src.slice(check - 80, check)).toContain('args.includeDashboardToken')
   })
 })
