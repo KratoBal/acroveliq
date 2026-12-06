@@ -137,8 +137,12 @@ repón és az `acropora-ai-agent`-en; írás nem történt. A mérés tanulsága
   rulesetek módosítása (adminisztrátori jog) Balázs listáján áll.
 - **A használat nyoma** (nem jogmérés): 2026-12-06-án mind a négy repón az utolsó beolvadt PR-ok szerzője és beolvasztója is
   `acropora-flotta[bot]`.
-- **A tulajdonosi token (`store/.github-token`)** 2026-12-06-án (acrobot mérése) már nincs a `store/`-ban: a 6. lépés
-  eredménye áll, a „fájl olvasói” lista mellett ez a sor a visszavonás bizonyítéka.
+- **A tulajdonosi tokenek visszavonása** (acrobot mérése, 2026-12-06): a `store/.github-token` és a
+  `store/.github-token-commerce` NÉV alatt nincs fájl, de mindkettő átnevezve áll (`.github-token.visszavonva-2026-10-19`,
+  `.github-token-commerce.visszavonva-2026-10-19`), tehát az érték a lemezen még megvan. A fájl hiánya vagy átnevezése NEM
+  bizonyítja a visszavonást. A bizonyíték a GitHub válasza: `token-visszavonas-ellenor.sh github <fájl> --var` mindkét
+  fájlra HTTP 401, ELUTASÍTVA (acrobot, 2026-12-06 19:34). Hogy a két fájl törölhető-e (a lemezen tartott, visszavont token is
+  felesleges kockázat), acrobot és Balázs döntése.
 - **Nem mérhető ügynök-oldalról** (és ki mérheti): az installáció `permissions` mezője és teljes repó-listája (App JWT, root-kulcs,
   Balázs a GitHub Installed Apps oldalán), a ruleset megkerülő listája (Balázs), a munkafolyamat-fájl írása és minden írási
   képesség (a bróker naplója és a kód: `ROLE_PERMISSIONS`, `NEVER`).
