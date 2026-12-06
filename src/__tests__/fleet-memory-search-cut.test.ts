@@ -22,7 +22,7 @@ const fleetPy = join(root, 'seed-skills', 'fleet-helper', 'scripts', 'fleet.py')
 let server: Server
 let port = 0
 let requests: string[] = []
-let answer: { rows: number; capped?: string } = { rows: 0 }
+let answer: { rows: number; capped?: string; framed?: string } = { rows: 0 }
 
 beforeAll(async () => {
   mkdirSync(join(root, 'scripts', 'lib'), { recursive: true })
@@ -42,6 +42,7 @@ beforeAll(async () => {
     const rows = Array.from({ length: answer.rows }, (_, i) => ({ id: i + 1, content: `emlek ${i + 1}` }))
     const headers: Record<string, string> = { 'Content-Type': 'application/json' }
     if (answer.capped) headers['X-Limit-Capped'] = answer.capped
+    if (answer.framed) headers['X-Stored-Text-Framed'] = answer.framed
     res.writeHead(200, headers)
     res.end(JSON.stringify(rows))
   })
@@ -94,6 +95,17 @@ describe.each([
     expect(JSON.parse(r.out)).toHaveLength(50)
     expect(r.err).toMatch(/FIGYELEM: a lista elerte a limitet \(50 sor\)/)
     expect(r.out).not.toMatch(/FIGYELEM/)
+  })
+
+  it('B45: rows the server framed <untrusted> (X-Stored-Text-Framed): a notice on stderr, stdout still the JSON array; none framed, no notice', async () => {
+    answer = { rows: 3, framed: '2' }
+    const framed = await run()
+    answer = { rows: 3 }
+    const plain = await run()
+    expect(JSON.parse(framed.out)).toHaveLength(3)
+    expect(framed.err).toMatch(/FIGYELEM: 2 talalat tartalma <untrusted source="memory:SZERZO"> keretben jon/)
+    expect(framed.out).not.toMatch(/FIGYELEM/)
+    expect(plain.err).not.toMatch(/untrusted/)
   })
 
   it('a list the server capped (X-Limit-Capped): says it is cut', async () => {
