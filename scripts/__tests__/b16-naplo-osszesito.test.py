@@ -48,9 +48,9 @@ def line(minute, prefix, src, dst, proto, dpt=None, sec='01'):
             f'TOS=0x00 PREC=0x00 TTL=64 ID=1 DF PROTO={proto}{port} WINDOW=64240 RES=0x00 SYN URGP=0\n')
 
 
-def run(journal, szamlalo):
+def run(journal, szamlalo, up=100.0):
     out = io.StringIO()
-    code = o.main(io.StringIO(journal), {'B16_SZAMLALO': szamlalo}, out)
+    code = o.main(io.StringIO(journal), {'B16_SZAMLALO': szamlalo}, out, up)
     return code, out.getvalue()
 
 
@@ -84,6 +84,14 @@ code, out = run(noise, '')
 check('no counters at all -> ERVENYTELEN, 2', code == 2, out)
 code, out = run(noise, counters(in_seen=0, fwd_seen=0))
 check('hooked in but zero packets seen -> NEZZUK MEG, 1 (a wrong interface looks like silence)', code == 1 and 'rossz interfeszen' in out, out)
+
+# barracuda, #491 review: the kernel logged, the journal lost the lines -> never MEHET
+code, out = run(noise, counters(in_log=5))
+check('kernel logged 5, journal 0 -> NEZZUK MEG, 1, never MEHET', code == 1 and 'MEHET' not in out.split('ITELET')[1] and 'egy sor sem jott vissza' in out, out)
+code, out = run(noise, counters(), up=6.0)
+check('the host up for less than the window -> NEZZUK MEG, 1 (a reboot and a re-run start a shorter window)', code == 1 and 'kevesebb, mint 24' in out.split('ITELET')[1], out)
+code, out = run(noise, counters(), up=-1.0)
+check('an uptime below the window, even an odd one, never gives MEHET', code == 1, out)
 
 print(f'{len(failed)} failed')
 sys.exit(1 if failed else 0)
