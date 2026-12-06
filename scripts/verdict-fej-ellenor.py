@@ -24,6 +24,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(HERE, 'lib'))
 from dashboard_token import read_token  # noqa: E402
+from event_ref import unwrap_event_text  # noqa: E402
 
 REVIEWERS = {'barracuda'}
 REPO_RE = re.compile(r'^(?!.*\.\.)[\w.-]+/[\w.-]+$', re.ASCII)
@@ -71,10 +72,13 @@ def latest_verdict(items, repo, pr):
     for i in items:
         if not isinstance(i, dict) or i.get('source') != 'event' or i.get('kind') != 'verdict' or i.get('actor') not in REVIEWERS:
             continue
-        m = VERDICT_RE.match(i.get('ref') or '')
+        # the reviewer reads the web: since #472 its ref comes framed; the strict unwrap (lib/event_ref.py) gives the
+        # text the server framed for THIS actor, anything else stays as it came and does not match
+        ref = unwrap_event_text(i.get('ref') or '', i.get('actor'))
+        m = VERDICT_RE.match(ref)
         if not m or canonical(m.group(2)) != canonical(repo) or int(m.group(3)) != pr:
             continue
-        found.append(((i.get('at') or 0, i.get('id') or 0), m.group(1), m.group(4) or '', i.get('ref')))
+        found.append(((i.get('at') or 0, i.get('id') or 0), m.group(1), m.group(4) or '', ref))
     if not found:
         return None
     found.sort(key=lambda f: f[0])

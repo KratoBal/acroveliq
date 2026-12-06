@@ -253,7 +253,9 @@ fi
 
 T="$(mktemp -d)" || exit 1
 trap 'rm -rf "$T"' EXIT
-if ! bash "$FLEET_API" task-timeline "$TASK" > "$T/before" 2>&1; then
+# --gepi: a webolvaso reviewer sajat ref-je a szerver kereteben jon (B45, #472); a gepi mod szigoruan kibontja
+# (scripts/lib/event_ref.py), kulonben a bajtra osszevetes 0-t talal (barracuda 67587, acrobot 67590)
+if ! bash "$FLEET_API" task-timeline "$TASK" --gepi > "$T/before" 2>&1; then
   echo "FAIL: a feladat idovonala nem olvashato ($TASK): $(head -c 300 "$T/before")" >&2; exit 1
 fi
 grep -q '  esemeny  review_requested ' "$T/before" \
@@ -328,7 +330,7 @@ n0="$(count_ref "$REF" "$T/before")"; a0="$(mine "$T/before")"
 if ! bash "$FLEET_API" task-event "$TASK" verdict "$ACTOR" "" "$REF" > "$T/resp" 2>&1; then
   echo "FAIL: a verdict esemeny nem ment at: $(head -c 300 "$T/resp")" >&2; exit 1
 fi
-if ! bash "$FLEET_API" task-timeline "$TASK" > "$T/after" 2>&1; then
+if ! bash "$FLEET_API" task-timeline "$TASK" --gepi > "$T/after" 2>&1; then
   echo "FAIL: beirva, de az idovonal visszaolvasasa nem sikerult: $(head -c 300 "$T/after")" >&2; exit 1
 fi
 n1="$(count_ref "$REF" "$T/after")"; a1="$(mine "$T/after")"
