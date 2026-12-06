@@ -34,6 +34,13 @@
 // for a session's context, not for a page, so nothing is cut there.
 //
 // Pure: `db` and `now` are passed in, so a test runs it on an in-memory database.
+//
+// STORED TEXT IS FRAMED BY ITS WRITER (Security Baseline B45, task b45-overview-open-matters): with `trust` given
+// (the route passes it for a token reader), a memory's content, a handoff question and a card title come back the
+// way their own read paths give them (memory-provenance.ts, task-handoff-frame.ts, card-provenance.ts): framed
+// <untrusted source="<kind>:<writer>"> when the writer is unknown, reads the web, is an unverified claim, or the
+// lookup fails. A task's title, goal and last event reference are not framed here (no writer is recorded for them),
+// nor are the decision rows (decisions.ts): both are named in the PR as the next step.
 
 import type Database from 'better-sqlite3'
 
@@ -41,6 +48,8 @@ import { decisionItems, type DecisionItems } from './decisions.js'
 import { allTasks, type ListedTask } from './task-usage.js'
 import { latestTaskHandoff } from './task-handoff.js'
 import { DEFAULT_PROJECT_ID, projectResolver } from './projects.js'
+import { framingReason, frameStoredText, writerFramingReason, type StoredTextTrustContext } from './stored-text-trust.js'
+import { frameCardText } from './card-provenance.js'
 
 /** Last-event kinds after which a task is not open any more. */
 export const CLOSED_KINDS = new Set(['done', 'merged', 'deployed', 'cancelled', 'failed', 'partial'])
@@ -66,6 +75,8 @@ export interface OpenMattersOptions {
   budgetChars?: number
   /** Whose hot memories are read; the channel session is the main agent's. */
   memoryAgent?: string
+  /** Frame stored text by its writer (B45); the route passes it for a token reader, the owner's session reads it as it is. */
+  trust?: StoredTextTrustContext
 }
 
 export interface OpenMattersMemory { id: number; content: string; created_at: number }
@@ -118,22 +129,25 @@ export function waitsOn(t: Pick<ListedTask, 'last_kind' | 'last_ref' | 'assignee
   }
 }
 
-type Question = OpenMattersQuestion
+type Question = OpenMattersQuestion & { author: string }
 
 function questionsOf(db: Database.Database, taskId: string): Question[] {
   if (!tableExists(db, 'task_handoffs')) return []
   const h = latestTaskHandoff(db, taskId)
   if (!h || !Array.isArray(h.record.open_questions)) return []
   return (h.record.open_questions as unknown[]).flatMap((q, index): Question[] => {
-    if (typeof q === 'string' && q.trim()) return [{ task: taskId, handoff: h.id, index, from: '?', what: q }]
+    if (typeof q === 'string' && q.trim()) return [{ task: taskId, handoff: h.id, index, from: '?', what: q, author: h.agent }]
     if (q && typeof q === 'object') {
       const o = q as Record<string, unknown>
       if (typeof o.what === 'string' && o.what.trim())
-        return [{ task: taskId, handoff: h.id, index, from: typeof o.from === 'string' && o.from.trim() ? o.from : '?', what: o.what }]
+        return [{ task: taskId, handoff: h.id, index, from: typeof o.from === 'string' && o.from.trim() ? o.from : '?', what: o.what, author: h.agent }]
     }
     return []
   })
 }
+
+interface MemoryRow extends OpenMattersMemory { agent_id: string; written_by?: string | null; written_verified?: number | null }
+interface CardRow { id: string; title: string; assignee: string | null; priority: string; updated_at: number; text_written_by?: string | null; text_written_verified?: number | null }
 
 export function buildOpenMatters(db: Database.Database, opts: OpenMattersOptions): OpenMatters {
   const budget = opts.budgetChars ?? DEFAULT_BUDGET_CHARS
@@ -154,31 +168,46 @@ export function buildOpenMatters(db: Database.Database, opts: OpenMattersOptions
     : []
   const questions = tasks.flatMap((t) => questionsOf(db, t.id))
   const hasMemories = tableExists(db, 'memories') && columnExists(db, 'memories', 'keywords')
+  const memWriter = hasMemories && columnExists(db, 'memories', 'written_by') ? ', written_by, written_verified' : ''
   const taggedHot = (tag: string) => hasMemories
     ? (db
         .prepare(
-          `SELECT id, content, created_at FROM memories
+          `SELECT id, content, created_at, agent_id${memWriter} FROM memories
            WHERE agent_id = ? AND category = 'hot' AND (',' || replace(lower(keywords), ' ', '') || ',') LIKE ?
            ORDER BY created_at DESC, id DESC`,
         )
-        .all(memoryAgent, `%,${tag},%`) as OpenMattersMemory[])
+        .all(memoryAgent, `%,${tag},%`) as MemoryRow[])
     : []
+  // B45: a memory as its own read path gives it (memory-provenance.ts): the recorded writer, or the scope's agent
+  // for a row from before the column; only the content is the writer's text
+  const trust = opts.trust
+  // the text is cut BEFORE it is framed, so a cut never drops the closing tag
+  const memText = (m: MemoryRow, text: string): string =>
+    trust && writerFramingReason(m, m.agent_id, trust) !== null ? frameStoredText('memory', m.written_by || m.agent_id, text) : text
+  const memory = (m: MemoryRow): OpenMattersMemory => ({ id: m.id, content: memText(m, m.content), created_at: m.created_at })
+  // a handoff question is its handoff's text (task-handoff-frame.ts): framed by the record's author
+  const questionText = (q: Question, text: string): string =>
+    trust && framingReason(q.author, trust) !== null ? frameStoredText('handoff', q.author, text) : text
+  const present = (q: Question): OpenMattersQuestion =>
+    ({ task: q.task, handoff: q.handoff, index: q.index, from: questionText(q, q.from), what: questionText(q, q.what) })
   // memories and kanban cards carry no project: with a project filter they belong to the wide
   // "Flotta és közös" (which also holds the older, mixed matters), not to os, commerce or reefclub
   const noProjectRows = !opts.project || opts.project === DEFAULT_PROJECT_ID
   const owes = noProjectRows ? taggedHot(OWES_TAG) : []
   const owedIds = new Set(owes.map((m) => m.id))
   const decisions = noProjectRows ? taggedHot(DECISION_TAG).filter((d) => !owedIds.has(d.id)) : []
+  const cardWriter = tableExists(db, 'kanban_cards') && columnExists(db, 'kanban_cards', 'text_written_by') ? ', text_written_by, text_written_verified' : ''
   const cards = noProjectRows && tableExists(db, 'kanban_cards')
     ? (db
         .prepare(
-          `SELECT id, title, assignee, priority, updated_at FROM kanban_cards
+          `SELECT id, title, assignee, priority, updated_at${cardWriter} FROM kanban_cards
            WHERE status = 'waiting' AND archived_at IS NULL
            ORDER BY CASE priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'normal' THEN 2 ELSE 3 END,
                     updated_at DESC, id`,
         )
-        .all() as { id: string; title: string; assignee: string | null; priority: string; updated_at: number }[])
+        .all() as CardRow[])
     : []
+  const cardTitle = (c: CardRow): string => (trust ? frameCardText(c, oneLine(c.title, 90), trust) : oneLine(c.title, 90))
 
   const lines: string[] = []
   let used = 0
@@ -199,7 +228,7 @@ export function buildOpenMatters(db: Database.Database, opts: OpenMattersOptions
   put('')
   put(`## Amivel Acrobot tartozik Balazsnak (${owes.length}, kulcsszo: ${OWES_TAG})`)
   for (const m of owes) {
-    const line = `- [emlek ${m.id}] ${oneLine(m.content, 200)}`
+    const line = `- [emlek ${m.id}] ${memText(m, oneLine(m.content, 200))}`
     if (room(line)) put(line); else omitted.owes.push(m.id)
   }
 
@@ -214,7 +243,7 @@ export function buildOpenMatters(db: Database.Database, opts: OpenMattersOptions
   put('')
   put(`## Kerdesek, amikre varunk (${questions.length})`)
   for (const q of questions) {
-    const line = `- [${q.task}, atadas ${q.handoff}] ${q.from}: ${oneLine(q.what, 160)}`
+    const line = `- [${q.task}, atadas ${q.handoff}] ${questionText(q, q.from)}: ${questionText(q, oneLine(q.what, 160))}`
     // the index is the question's place in THAT task's latest handoff, the one handoff-read brings
     if (room(line)) put(line); else omitted.questions.push(`${q.task}#${q.index}`)
   }
@@ -222,14 +251,14 @@ export function buildOpenMatters(db: Database.Database, opts: OpenMattersOptions
   put('')
   put(`## Dontesre varo emlekek (${decisions.length}, kulcsszo: ${DECISION_TAG})`)
   for (const d of decisions) {
-    const line = `- [emlek ${d.id}] ${oneLine(d.content, 200)}`
+    const line = `- [emlek ${d.id}] ${memText(d, oneLine(d.content, 200))}`
     if (room(line)) put(line); else omitted.decisions.push(d.id)
   }
 
   put('')
   put(`## Varakozo kartyak (${cards.length})`)
   for (const c of cards) {
-    const line = `- [${c.id.slice(0, 8)}] ${oneLine(c.title, 90)} | ${c.priority}${c.assignee ? `, ${c.assignee}` : ''}`
+    const line = `- [${c.id.slice(0, 8)}] ${cardTitle(c)} | ${c.priority}${c.assignee ? `, ${c.assignee}` : ''}`
     if (room(line)) put(line); else omitted.cards.push(c.id.slice(0, 8))
   }
 
@@ -254,7 +283,8 @@ export function buildOpenMatters(db: Database.Database, opts: OpenMattersOptions
     counts: { owes: owes.length, tasks: tasks.length, questions: questions.length, decisions: decisions.length, cards: cards.length },
     omitted,
     items: {
-      owes, decisions, balazs_questions: questions.filter((q) => fromBalazs(q.from)),
+      // the Balazs filter reads the RAW `from`; what is handed out is framed like the rest
+      owes: owes.map(memory), decisions: decisions.map(memory), balazs_questions: questions.filter((q) => fromBalazs(q.from)).map(present),
       dontes: tableExists(db, 'approvals')
         ? dontesOfProject(decisionItems(db, opts.now, tasks.map((t) => t.id)))
         : { pending: [], discuss: [], discord_replied: [], expired: [], recent: [], recent_discord: [] },
