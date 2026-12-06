@@ -58,25 +58,24 @@ describe('no migrated file reads the shared dashboard token', () => {
   })
 })
 
-describe('the enrollment bundle never carries an agent\'s token or the shared one (acrobot and barracuda on #473)', () => {
-  it('a token the caller names (DASHBOARD_TOKEN, one issued for the device) is carried', () => {
-    expect(dashboardTokenDecision(true, 'tok_eszkoz')).toEqual({ include: true, token: 'tok_eszkoz' })
+describe('the enrollment bundle carries a key issued for the device, never an agent\'s token or the shared one (acrobot and barracuda on #473; card 1b7759d6)', () => {
+  it('a key that was issued is carried', () => {
+    expect(dashboardTokenDecision(true, 'mvdk_eszkoz')).toEqual({ include: true, token: 'mvdk_eszkoz' })
   })
 
-  it('without one the bundle FAILS, and the reason asks for a token of the device\'s own, naming the escape hatch', () => {
+  it('without one the bundle FAILS, and the reason names the escape hatch', () => {
     const d = dashboardTokenDecision(true, null) as { ok: false; reason: string }
     expect(d.ok).toBe(false)
-    expect(d.reason).toContain('DASHBOARD_TOKEN')
-    expect(d.reason).toContain('OWN name')
     expect(d.reason).toContain('--no-dashboard-token')
+    expect(d.reason).toContain('THIS device')
     expect(d.reason).not.toContain('.dashboard-token')
     expect(d.reason).not.toContain('store/tokens')
   })
 
-  it('the script reads no token file at all: only DASHBOARD_TOKEN', () => {
+  it('the script reads no token file and no token variable: the credential is the key it issues', () => {
     const code = codeLines(read('scripts/remote-access-enroll.ts')).join('\n')
-    expect(code).not.toMatch(/store['"/,\s]+tokens|MAIN_AGENT_ID|\.dashboard-token/)
-    expect(code).toContain('process.env.DASHBOARD_TOKEN')
+    expect(code).not.toMatch(/store['"/,\s]+tokens|MAIN_AGENT_ID|\.dashboard-token|DASHBOARD_TOKEN/)
+    expect(code).toContain('issueDeviceKeyForInstall(')
   })
 })
 

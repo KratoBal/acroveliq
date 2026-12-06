@@ -56,8 +56,8 @@ export type DashboardTokenDecision =
  * gets the dashboard URL out of band) -- fine.
  *
  * But `includeToken=true` with NO token present is NOT fine: it means the
- * caller named no token for the device (DASHBOARD_TOKEN): the bundle never carries an agent's token or the
- * shared one, so there is nothing to fall back to. A token-free bundle emitted here is unusable
+ * device key was issued: the bundle never carries an agent's token or the shared one, so there is nothing
+ * to fall back to. A token-free bundle emitted here is unusable
  * -- the device cannot reach the dashboard -- so this FAILS HARD rather than
  * degrading silently. This mirrors the host-key check, which already fails hard
  * for the same "unusable, don't emit it silently" reason; the token is simply
@@ -74,10 +74,10 @@ export function dashboardTokenDecision(
     return {
       ok: false,
       reason:
-        'no dashboard access token was given for the device (DASHBOARD_TOKEN is unset). A bundle never carries an ' +
-        'agent\'s token, nor the shared one: the device needs a token issued under its OWN name, with a role of its own, ' +
-        'and that one is named explicitly here with DASHBOARD_TOKEN. To deliberately emit a token-free bundle (the ' +
-        'device gets the dashboard URL out of band), pass --no-dashboard-token.',
+        'no device key was issued, so the bundle would carry no dashboard credential and be unusable on the ' +
+        'device. A bundle carries only a key issued for THIS device (never an agent\'s token or the shared one); ' +
+        'to deliberately emit a token-free bundle (the device gets the dashboard URL out of band), ' +
+        'pass --no-dashboard-token.',
     }
   }
   return { include: true, token }

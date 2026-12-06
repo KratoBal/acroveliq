@@ -9,6 +9,7 @@
 //   npm run remote-enroll -- --host 203.0.113.10 --port 2222 "<public key line>"
 //   npm run remote-enroll -- --web-port 3421 "<public key line>"
 //   npm run remote-enroll -- --no-dashboard-token "<public key line>"
+//   npm run remote-enroll -- --name "Balazs iPhone" --expires-days 90 "<public key line>"
 //
 // --port is the SSH port; --web-port is the dashboard port the enrolled key may
 // tunnel to (permitopen) AND the port encoded in the bundle. It defaults to the
@@ -17,7 +18,7 @@
 // (INSTUX1): the tunnel opens a dead port and the app reports "dashboard not
 // running" forever.
 //
-// The bundle includes the dashboard bearer token (named in DASHBOARD_TOKEN, a token issued for the device) by
+// The bundle includes a dashboard key issued for THIS device (a device key, bound to its enrollment id) by
 // default so the connecting app can authenticate against the dashboard. Such a
 // bundle is a SECRET: hand it over on a private channel only, never by email.
 // Pass --no-dashboard-token to emit a token-free bundle (the device user must
@@ -43,6 +44,13 @@ import {
 } from '../src/remote-enroll-core.js'
 import { enrollAuthorizedKey } from '../src/remote-enroll-fs.js'
 import { WEB_PORT as ENV_WEB_PORT } from '../src/config.js'
+import { initDatabase } from '../src/db.js'
+import {
+  DEVICE_KEY_NAME_RE,
+  defaultDeviceName,
+  issueDeviceKeyForInstall,
+  type MintedDeviceKey,
+} from '../src/web/auth-device-keys.js'
 
 interface Args {
   keyLine?: string
@@ -50,6 +58,9 @@ interface Args {
   port: number
   webPort: number
   includeDashboardToken: boolean
+  /** the device's name for its key (default: remote-<start of its enrollment id>) */
+  name?: string
+  expiresInDays?: number
 }
 
 /** Dashboard port default: the install's actual WEB_PORT, read from the same
@@ -77,6 +88,17 @@ function parseArgs(argv: string[]): Args {
       out.host = v
     } else if (a === '--no-dashboard-token') {
       out.includeDashboardToken = false
+    } else if (a === '--name') {
+      const v = argv[++i]
+      if (!v) fail('--name requires a value')
+      if (!DEVICE_KEY_NAME_RE.test(v)) fail('--name: 1-64 chars, letters, digits, space, . _ -')
+      out.name = v
+    } else if (a === '--expires-days') {
+      const v = argv[++i]
+      if (!v) fail('--expires-days requires a value')
+      const n = Number(v)
+      if (!Number.isFinite(n) || n <= 0 || n > 3650) fail('--expires-days must be 1..3650')
+      out.expiresInDays = n
     } else if (a === '--port') {
       const v = argv[++i]
       if (!v) fail('--port requires a value')
@@ -147,19 +169,6 @@ function obtainHostKey(): { body: string; source: string } | null {
   })
 }
 
-/**
- * The dashboard bearer token a bundle carries: ONLY what the caller names explicitly, in DASHBOARD_TOKEN. The
- * bundle goes to another device, so it must never carry an agent's token (it would write as that agent, with its
- * trusted identity, and revoking the device would mean rotating the agent's token) and never the shared
- * store/.dashboard-token (B3, acrobot and barracuda on #473). The device needs a token issued under its own name,
- * with a role of its own; until that exists, the caller gives one here, or passes --no-dashboard-token.
- * Returns null when none is given; the caller then fails hard.
- */
-function readDashboardToken(): string | null {
-  const fromEnv = process.env.DASHBOARD_TOKEN?.trim()
-  return fromEnv ? fromEnv : null
-}
-
 async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2))
   if (args.keyLine === undefined) {
@@ -221,19 +230,36 @@ async function main(): Promise<void> {
     webPort: args.webPort,
   }
 
-  // Token-bundle decision (INSTNODE806): a token was requested by default, so a
-  // MISSING token is a hard failure (the dashboard has not written one -- it is
-  // not running), not a silent degrade to an unusable token-free bundle. This is
-  // the same "unusable -- fail hard instead of emitting it silently" rule the
-  // host-key check above already applies. `--no-dashboard-token` still emits a
-  // deliberate token-free bundle.
-  const tokenDecision = dashboardTokenDecision(args.includeDashboardToken, readDashboardToken())
+  // The credential a bundle carries is a DEVICE KEY issued for THIS device (B3, card 1b7759d6): it writes as
+  // `device:<name>` (the access matrix's D column), is bound to the device's marveen-remote:<uuid> id, and is
+  // revoked alone (with its authorized_keys line) from the dashboard. Never an agent's token (the device would
+  // write as that agent and revoking it would rotate the agent's token) and never the shared one. Pairing the same
+  // device again replaces its key. The key is issued LAST, after the host key resolved, so a failure above leaves
+  // no key behind; if the issue itself fails (no database), the bundle is not emitted: a token-free bundle is
+  // unusable (INSTNODE806), the same "fail hard" rule as the host-key check.
+  let issued: { minted: MintedDeviceKey; replacedId: number | null } | null = null
+  if (args.includeDashboardToken) {
+    try {
+      initDatabase()
+      issued = issueDeviceKeyForInstall(args.name ?? defaultDeviceName(parsed.installId), parsed.installId, {
+        expiresInDays: args.expiresInDays,
+      })
+    } catch (err) {
+      fail(`could not issue the device key (${err instanceof Error ? err.message : String(err)}); the bundle is not emitted`)
+    }
+  }
+  const tokenDecision = dashboardTokenDecision(args.includeDashboardToken, issued?.minted.key ?? null)
   if ('ok' in tokenDecision) {
     fail(tokenDecision.reason)
   } else if (tokenDecision.include) {
     bundleInput.dashboardToken = tokenDecision.token
     process.stderr.write(
-      'NOTE: this bundle contains the dashboard access token. Treat it as a secret: ' +
+      `Device key issued: "${issued!.minted.name}" (id ${issued!.minted.id}, bound to marveen-remote:${parsed.installId}` +
+        `${issued!.replacedId !== null ? `, replaces key id ${issued!.replacedId}` : ''}). Revoke it from the dashboard ` +
+        '(Settings > device keys): that also removes this device\'s SSH line.\n',
+    )
+    process.stderr.write(
+      'NOTE: this bundle contains the device\'s dashboard key. Treat it as a secret: ' +
         'hand it over on a private channel, never by email or shared chat. ' +
         'Use --no-dashboard-token to emit a token-free bundle.\n',
     )
