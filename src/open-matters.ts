@@ -39,8 +39,8 @@
 // (the route passes it for a token reader), a memory's content, a handoff question and a card title come back the
 // way their own read paths give them (memory-provenance.ts, task-handoff-frame.ts, card-provenance.ts): framed
 // <untrusted source="<kind>:<writer>"> when the writer is unknown, reads the web, is an unverified claim, or the
-// lookup fails. A task's title, goal and last event reference are not framed here (no writer is recorded for them),
-// nor are the decision rows (decisions.ts): both are named in the PR as the next step.
+// lookup fails. A task's title and goal by their recorded writer, its last event reference by the event's actor
+// (task-provenance.ts). The decision rows (decisions.ts) are framed in their own slice.
 
 import type Database from 'better-sqlite3'
 
@@ -50,6 +50,7 @@ import { latestTaskHandoff } from './task-handoff.js'
 import { DEFAULT_PROJECT_ID, projectResolver } from './projects.js'
 import { framingReason, frameStoredText, writerFramingReason, type StoredTextTrustContext } from './stored-text-trust.js'
 import { frameCardText } from './card-provenance.js'
+import { frameEventRef, frameTaskText } from './task-provenance.js'
 
 /** Last-event kinds after which a task is not open any more. */
 export const CLOSED_KINDS = new Set(['done', 'merged', 'deployed', 'cancelled', 'failed', 'partial'])
@@ -235,8 +236,11 @@ export function buildOpenMatters(db: Database.Database, opts: OpenMattersOptions
   put('')
   put(`## Nyitott feladatok (${tasks.length})`)
   for (const t of tasks) {
-    const line = `- [${t.id}] ${oneLine(t.title ?? t.goal, 90) || '(nincs cim)'} | utolso: ${t.last_kind ?? 'nincs esemeny'}` +
-      `${t.last_ref ? ` (${oneLine(t.last_ref, 50)})` : ''}, ${at(t.last_at ?? t.created_at)} | var: ${waitsOn(t)}`
+    // B45: the task's text by its writer, the ref by its actor (task-provenance.ts); cut first, then framed
+    const title = oneLine(t.title ?? t.goal, 90)
+    const ref = t.last_ref ? oneLine(t.last_ref, 50) : ''
+    const line = `- [${t.id}] ${(trust ? frameTaskText(t, title, trust) : title) || '(nincs cim)'} | utolso: ${t.last_kind ?? 'nincs esemeny'}` +
+      `${ref ? ` (${trust ? frameEventRef({ actor: t.last_actor, actor_verified: t.last_actor_verified }, ref, trust) : ref})` : ''}, ${at(t.last_at ?? t.created_at)} | var: ${waitsOn(t)}`
     if (room(line)) put(line); else omitted.tasks.push(t.id)
   }
 
@@ -286,7 +290,7 @@ export function buildOpenMatters(db: Database.Database, opts: OpenMattersOptions
       // the Balazs filter reads the RAW `from`; what is handed out is framed like the rest
       owes: owes.map(memory), decisions: decisions.map(memory), balazs_questions: questions.filter((q) => fromBalazs(q.from)).map(present),
       dontes: tableExists(db, 'approvals')
-        ? dontesOfProject(decisionItems(db, opts.now, tasks.map((t) => t.id)))
+        ? dontesOfProject(decisionItems(db, opts.now, tasks.map((t) => t.id), undefined, trust))
         : { pending: [], discuss: [], discord_replied: [], expired: [], recent: [], recent_discord: [] },
     },
   }
