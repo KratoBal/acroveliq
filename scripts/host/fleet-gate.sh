@@ -621,17 +621,34 @@ case "$OP" in
   # dokumentumok/<date>.tar.gz, and tavoli/... for the other host's copy.
   backup-db)
     # backup-db <key> <db> <user>: pg_dump to <db>/<today>.dump, then the TOC
-    # count from pg_restore --list; prints "<db> <bytes> <toc>", fails on 0
+    # count from pg_restore --list; prints "<db> <bytes> <toc>", fails on 0.
+    # A GOOD dump of today is never written over, and a dump that dies halfway never becomes today's file (B57, task
+    # b57-backup-db-atomikus): the dump goes to a `.part` file next to it, is checked (its TOC must be > 0), and only then `mv -n`
+    # puts it in place. A second run the same day finds today's good file and reports it (nothing is dumped again); today's file
+    # is replaced only when it is itself broken (TOC 0: a dump that died halfway under the old rule, which wrote straight into it).
     args 3
     in_targets "${W[1]}:${W[2]}:${W[3]}" "$DUMP_TARGETS" || deny "'backup-db': ez a konténer, adatbázis és felhasználó nincs a listán"
     C="$(resolve "${W[1]}")" || exit 2
     allow backup-db "${W[1]}" "${W[2]}" "${W[3]}"
     dir="$BACKUP_ROOT/${W[2]}"; file="$dir/$(date +%F).dump"
     mkdir -p "$dir" || exit 1
-    "$DOCKER" exec "$C" pg_dump -U "${W[3]}" -d "${W[2]}" -Fc > "$file" || { echo "fleet-gate: a pg_dump hibával tért vissza" >&2; exit 1; }
-    toc=$("$DOCKER" exec -i "$C" pg_restore --list < "$file" | grep -c '^')
+    if [ -f "$file" ]; then
+      have=$("$DOCKER" exec -i "$C" pg_restore --list < "$file" | grep -c '^')
+      if [ "${have:-0}" -gt 0 ]; then
+        echo "fleet-gate: a mai mentés már megvan és ép, nem írom felül" >&2
+        echo "${W[2]} $(stat -c %s "$file") $have"
+        exit 0
+      fi
+      echo "fleet-gate: a mai fájl hibás (üres tartalomjegyzék): újra készül" >&2
+    fi
+    part="$(mktemp "$file.part.XXXXXX")" || exit 1
+    "$DOCKER" exec "$C" pg_dump -U "${W[3]}" -d "${W[2]}" -Fc > "$part" || { rm -f "$part"; echo "fleet-gate: a pg_dump hibával tért vissza" >&2; exit 1; }
+    toc=$("$DOCKER" exec -i "$C" pg_restore --list < "$part" | grep -c '^')
+    [ "$toc" -gt 0 ] || { rm -f "$part"; echo "fleet-gate: a dump tartalomjegyzéke üres, nem lett a mai mentés" >&2; exit 1; }
+    # only a BROKEN file of today reaches the next line (a good one returned above)
+    [ ! -f "$file" ] || rm -f "$file"
+    mv -n "$part" "$file" && [ ! -e "$part" ] || { rm -f "$part"; echo "fleet-gate: a mentés nem került a helyére" >&2; exit 1; }
     echo "${W[2]} $(stat -c %s "$file") $toc"
-    [ "$toc" -gt 0 ] || exit 1
     ;;
   backup-docstore)
     # the document store (card 976dd43f): a FULL archive when the newest one is older than DOCSTORE_FULL_DAYS, else the
@@ -721,6 +738,8 @@ case "$OP" in
     find "$BACKUP_ROOT" -name '*.dump' -mtime +14 -print -delete
     find "$BACKUP_ROOT" -path '*/dokumentumok/*' -name '*.tar.gz' ! -name '*.full.tar.gz' -mtime +7 -print -delete
     find "$BACKUP_ROOT" -path '*/dokumentumok/*' \( -name '*.full.tar.gz' -o -name '*.lista' \) -mtime +14 -print -delete
+    # a `.part` file a killed run left behind (backup-db and backup-put write through one), a day later
+    find "$BACKUP_ROOT" -name '*.part.*' -mtime +1 -print -delete
     ;;
   hosti-kerj|hosti-vegrehajt|hosti-allapot|hosti-kep|hosti-naplo)
     # hosti-kerj <projekt> <ige> <commit|-> <kero> | hosti-vegrehajt <R> <discord-uzenet-id> | hosti-allapot [<R>]

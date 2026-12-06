@@ -48,6 +48,7 @@ import {
   getDeviceKey,
 } from '../auth-device-keys.js'
 import { removeBridgeSshAccess, sshDirOverride } from '../bridge-enroll.js'
+import { deviceKeyAdminAllowed } from '../device-key-admin.js'
 import {
   createDashboardUser,
   getDashboardUser,
@@ -58,6 +59,7 @@ import {
   logConfigChange,
 } from '../../db.js'
 import { notifySecurityEvent } from '../../notify.js'
+import { tokenAgent } from '../actor-claims.js'
 import type { RouteContext } from './types.js'
 
 const LOGIN_BODY_MAX_BYTES = 8 * 1024
@@ -111,7 +113,9 @@ const USER_ADMIN_KINDS = ['token', 'session'] as const
 // Who may mint/list/revoke device keys. Deliberately the SAME operator set --
 // and deliberately NOT 'device': a device key that could mint further keys
 // would turn one leaked device into unlimited, unexpiring access.
-const DEVICE_KEY_ADMIN_KINDS = ['token', 'session'] as const
+// Listing the device keys (names and times, no secret) stays open to the token and the session; ISSUING and REVOKING
+// is deviceKeyAdminAllowed (device-key-admin.ts): the session and the main agent only.
+const DEVICE_KEY_LIST_KINDS = ['token', 'session'] as const
 
 const DEVICE_KEY_MAX_EXPIRY_DAYS = 3650
 
@@ -251,15 +255,21 @@ export async function tryHandleAuth(ctx: RouteContext): Promise<boolean> {
         return true
       }
     } else if (auth?.kind === 'token') {
-      // Bearer break-glass: may omit current_password but must name the target.
-      // EXPLICITLY token-only -- a reset without the current password is the
-      // strongest action here and must never leak to weaker credential kinds.
-      const username = str(body.username)
-      user = username ? getDashboardUser(username) : undefined
-      if (!user) {
-        json(res, { error: 'User not found' }, 404)
-        return true
-      }
+      // THE HTTP BREAK-GLASS IS OFF (B61, task b61-break-glass-ki). It reset any dashboard user's password without the
+      // current one; #481 narrowed it to the main agent's token, and Balazs's principle in #478 (owner actions from the
+      // session only, not even the main agent's token) closes it: the main agent reads outside text (B29), so its token
+      // is reachable by injection. Every token is refused, the password is not touched, the attempt goes to the config
+      // log and to the owner's channel. Recovery stays on the host: `npm run dashboard-user -- reset-password <user>`
+      // (a forgotten password) or `npm run dashboard-user -- security:reset` (the panic button), from a shell.
+      const caller = tokenAgent(auth)
+      const target = (str(body.username) ?? '').slice(0, 64)
+      logConfigChange('security.break_glass_password_reset_denied', null, target || null, caller ?? `token:${auth.actor ?? 'ismeretlen'}`)
+      logger.warn({ caller: caller ?? auth.actor ?? null }, 'password reset by bearer token refused: the HTTP break-glass is off')
+      // the target name is the caller's text: only name characters reach the owner's channel
+      const shown = target.replace(/[^\w.@-]/g, '?') || '?'
+      void notifySecurityEvent(`🔑 Elutasított jelszó-reset a dashboardon: a(z) "${caller ?? 'közös token'}" token a(z) "${shown}" felhasználó jelszavát próbálta átállítani. A jelszó NEM változott: tokennel HTTP-n nem állítható. Elfelejtett jelszónál, shellből: npm run dashboard-user -- reset-password <felhasználó>`)
+      json(res, FORBIDDEN_KIND, 403)
+      return true
     } else {
       json(res, FORBIDDEN_KIND, 403)
       return true
@@ -276,16 +286,6 @@ export async function tryHandleAuth(ctx: RouteContext): Promise<boolean> {
     // Revoke every other session of this user; keep the caller's own if present.
     const presented = parseCookies(req.headers.cookie)[SESSION_COOKIE_NAME]
     revokeAllForUser(user.id, presented ?? undefined)
-    if (auth?.kind === 'token') {
-      // Break-glass reset (no current_password proven): leave a durable audit
-      // row and ping the operator's channel. Only the username goes into the
-      // trail, never credential material. Fire-and-forget: the reset must
-      // succeed with or without a wired channel (notifySecurityEvent is
-      // silent when none is configured).
-      logConfigChange('security.break_glass_password_reset', null, user.username, 'token')
-      logger.warn({ username: user.username }, 'break-glass password reset via bearer token')
-      void notifySecurityEvent(`🔑 Break-glass jelszó-reset a dashboardon: "${user.username}" jelszavát a hozzáférési tokennel állították át. Ha nem te voltál, futtasd: npm run dashboard-user -- security:reset`)
-    }
     json(res, { ok: true })
     return true
   }
@@ -335,7 +335,7 @@ export async function tryHandleAuth(ctx: RouteContext): Promise<boolean> {
   }
 
   if (path === '/api/auth/device-keys' && method === 'GET') {
-    if (!kindAllowed(auth, DEVICE_KEY_ADMIN_KINDS)) {
+    if (!kindAllowed(auth, DEVICE_KEY_LIST_KINDS)) {
       json(res, FORBIDDEN_KIND, 403)
       return true
     }
@@ -344,7 +344,7 @@ export async function tryHandleAuth(ctx: RouteContext): Promise<boolean> {
   }
 
   if (path === '/api/auth/device-keys' && method === 'POST') {
-    if (!kindAllowed(auth, DEVICE_KEY_ADMIN_KINDS)) {
+    if (!deviceKeyAdminAllowed(auth)) {
       json(res, FORBIDDEN_KIND, 403)
       return true
     }
@@ -379,7 +379,7 @@ export async function tryHandleAuth(ctx: RouteContext): Promise<boolean> {
 
   const deviceKeyMatch = /^\/api\/auth\/device-keys\/(\d+)$/.exec(path)
   if (deviceKeyMatch && method === 'DELETE') {
-    if (!kindAllowed(auth, DEVICE_KEY_ADMIN_KINDS)) {
+    if (!deviceKeyAdminAllowed(auth)) {
       json(res, FORBIDDEN_KIND, 403)
       return true
     }

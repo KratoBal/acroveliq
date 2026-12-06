@@ -21,7 +21,7 @@ import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, renameS
 import { dirname, join } from 'node:path'
 import { MAIN_AGENT_ID, PROJECT_ROOT, WEB_PORT } from '../src/config.js'
 import {
-  modeFromStatuses, modeInEnv, parseHistory, probesFor, PROBE_UNRULED_PATH, restartDashboard, runSwitch,
+  modeFromStatuses, modeInEnv, parseHistory, probesFor, PROBE_UNRULED_PATH, restartDashboard, runSwitch, sharedTokenRevokedInEnv,
   type Probe, type SwitchDeps, type SwitchRecord,
 } from '../src/web/access-mode-switch.js'
 import { localDay } from '../src/web/auth-principals.js'
@@ -114,7 +114,10 @@ async function allapot(): Promise<number> {
   // the RUNNING mode, measured: the dashboard reads the setting once at start
   const forL = await probe({ name: 'L', caller: 'L', path: PROBE_UNRULED_PATH, expected: 0 })
   const forA = await probe({ name: 'A', caller: 'A', path: PROBE_UNRULED_PATH, expected: 0 })
-  const running = modeFromStatuses(forL, forA)
+  const revoked = sharedTokenRevokedInEnv(deps.readEnv())
+  // B3: a 401 for the shared token is its revocation; naplo and legacy-szukitett then differ for no token, the .env decides
+  const running = modeFromStatuses(forL, forA, env.mode)
+  process.stdout.write(`közös token: ${forL === 401 ? 'VISSZAVONVA (401)' : `elfogadva (${forL})`}; a .env szerint ${revoked ? 'visszavonva (LEGACY_DASHBOARD_TOKEN=ki)' : 'elfogadva'}${(forL === 401) !== revoked ? '  ELTÉR: újraindítás még nem történt, vagy a .env más' : ''}\n`)
   process.stdout.write(`futó állás (mérve): ${running ?? `NEM ÉRTELMEZHETŐ (közös token ${forL}, fő ágens ${forA})`}${running && running !== env.mode ? `  ELTÉR a .env-től: újraindítás még nem történt, vagy a .env más` : ''}\n`)
   const history = parseHistory(deps.readHistory()).slice(-3)
   process.stdout.write(history.length ? `napi preflight (utolsó ${history.length}):\n${history.map((h) => `  ${new Date(h.ts * 1000).toISOString()} ${h.verdict}`).join('\n')}\n` : 'napi preflight: nincs előzmény (napi.tortenet)\n')
@@ -122,7 +125,7 @@ async function allapot(): Promise<number> {
     const last = readFileSync(LOG_FILE, 'utf-8').trim().split('\n').slice(-3)
     process.stdout.write(`utolsó átállítások (store/access-mode.log):\n${last.map((l) => `  ${l}`).join('\n')}\n`)
   }
-  const probeList = probesFor(running ?? env.mode, deps.today())
+  const probeList = probesFor(running ?? env.mode, deps.today(), revoked)
   process.stdout.write(`olvasó próbák, amit az átállítás utána fut: ${probeList.map((p) => `${p.caller} ${p.path} -> ${p.expected}`).join('; ')}\n`)
   return running === env.mode && running !== null ? 0 : 1
 }

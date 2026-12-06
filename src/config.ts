@@ -286,6 +286,14 @@ export const MAIN_AGENT_ID = env['MAIN_AGENT_ID'] ?? 'marveen'
 // The access check's position (acrovelIQ P0-1, src/web/access-enforcement.ts):
 // naplo (default), legacy-szukitett or kikenyszerit. Read once at start.
 export const ACCESS_MODE_SETTING = env['ACCESS_MODE']
+// The shared dashboard token's retirement (Security Baseline B3, task b3-kozos-token-visszavonas; Balazs 2026-12-06
+// 20:37:06 UTC): `ki` and the gate accepts the shared store/.dashboard-token nowhere (header or SSE query); anything else,
+// or unset, accepts it as before. Every agent has its own token, a device its key, the owner a session. Read once at start.
+export const LEGACY_DASHBOARD_TOKEN_SETTING = env['LEGACY_DASHBOARD_TOKEN']
+/** Is the shared dashboard token accepted? Only the exact word `ki` (any case, spaces trimmed) turns it off. */
+export function sharedTokenAccepted(setting: string | undefined): boolean {
+  return (setting ?? '').trim().toLowerCase() !== 'ki'
+}
 // The `done` guard of the task records (TC-Lite L1, src/task-usage.ts): off,
 // naplo (default) or kenyszerit, the same words as ACCESS_MODE. Read once at start.
 export const TASK_CORE_MODE_SETTING = env['TASK_CORE_MODE']

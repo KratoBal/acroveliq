@@ -365,7 +365,7 @@ describe('access enforcement: through the gate', () => {
   it('ACCESS-WIRED: web.ts runs the gate after the auth gate and before the first handler', () => {
     const source = readFileSync(join(process.cwd(), 'src', 'web.ts'), 'utf-8')
     const at = (needle: string) => source.indexOf(needle)
-    const auth = at('resolveAuth(req, url, path, method, DASHBOARD_TOKEN)')
+    const auth = at('resolveAuth(req, url, path, method, DASHBOARD_TOKEN, SHARED_TOKEN_ACCEPTED)')
     const gate = at('if (await accessGate({ auth, method, path, url, req, res }, access.mode, accessDeps)) return')
     const firstHandler = at('if (await tryHandle')
     const networkInfo = at("if (path === '/api/network-info'")

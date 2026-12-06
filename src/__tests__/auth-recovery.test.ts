@@ -16,6 +16,8 @@ import {
   _clearSessionCacheForTest,
 } from '../web/auth-sessions.js'
 import type { RouteContext } from '../web/routes/types.js'
+import { MAIN_AGENT_ID } from '../config.js'
+const MAIN_TOKEN: RouteContext['auth'] = { kind: 'token', actor: MAIN_AGENT_ID, project: 'acropora' }
 
 // AUTHPLAN1 #5 -- recovery paths. Contract under test:
 //   - securityReset revokes every device key AND every browser session in one
@@ -116,17 +118,33 @@ describe('securityReset', () => {
 })
 
 describe('HTTP break-glass password reset audit', () => {
-  it('writes an audit row with the target username on the token path', async () => {
+  it('B61: the main agent\'s token is refused too (the break-glass is off), and the attempt is audited with the caller', async () => {
     const mk = await call('POST', '/api/auth/users', { auth: { kind: 'token' }, body: { username: 'alice', password: GOOD_PW } })
     expect(mk.statusCode).toBe(201)
-    const r = await call('POST', '/api/auth/password', { auth: { kind: 'token' }, body: { username: 'alice', new_password: GOOD_PW + 'x' } })
-    expect(r.statusCode).toBe(200)
-    const rows = auditRows('security.break_glass_password_reset')
-    expect(rows).toHaveLength(1)
-    expect(rows[0]!).toEqual({ key: 'security.break_glass_password_reset', new_value: 'alice', actor: 'token' })
+    const r = await call('POST', '/api/auth/password', { auth: MAIN_TOKEN, body: { username: 'alice', new_password: GOOD_PW + 'x' } })
+    expect(r.statusCode).toBe(403)
+    expect(auditRows('security.break_glass_password_reset')).toHaveLength(0)
+    expect(auditRows('security.break_glass_password_reset_denied')).toEqual([
+      { key: 'security.break_glass_password_reset_denied', new_value: 'alice', actor: MAIN_AGENT_ID },
+    ])
     // Never credential material in the trail.
     const all = JSON.stringify(getDb().prepare('SELECT * FROM config_change_log').all())
     expect(all).not.toContain(GOOD_PW)
+  })
+
+  it('B61: another agent\'s token or the shared token is refused (403), the password unchanged, and the attempt is logged with the caller', async () => {
+    await call('POST', '/api/auth/users', { auth: { kind: 'token' }, body: { username: 'carol', password: GOOD_PW } })
+    getDb().prepare('DELETE FROM config_change_log').run()
+    const agent = await call('POST', '/api/auth/password', { auth: { kind: 'token', actor: 'webolvaso', project: 'acropora' }, body: { username: 'carol', new_password: GOOD_PW + 'y' } })
+    const shared = await call('POST', '/api/auth/password', { auth: { kind: 'token', actor: 'legacy' }, body: { username: 'carol', new_password: GOOD_PW + 'z' } })
+    expect([agent.statusCode, shared.statusCode]).toEqual([403, 403])
+    expect(auditRows('security.break_glass_password_reset')).toHaveLength(0)
+    expect(auditRows('security.break_glass_password_reset_denied')).toEqual([
+      { key: 'security.break_glass_password_reset_denied', new_value: 'carol', actor: 'webolvaso' },
+      { key: 'security.break_glass_password_reset_denied', new_value: 'carol', actor: 'token:legacy' },
+    ])
+    const login = await call('POST', '/api/auth/login', { body: { username: 'carol', password: GOOD_PW } })
+    expect(login.statusCode).toBe(200)
   })
 
   it('does NOT audit a normal session-path password change as break-glass', async () => {

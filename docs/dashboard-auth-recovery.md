@@ -62,13 +62,23 @@ párosított kulcsokat is visszavonja, de az SSH-sorokat nem bántja -- azok a
 kulcs nélkül csak egy zárt alagutat adnak, és a következő párosítás
 install-id alapján felülírja őket.
 
-## HTTP break-glass (token birtokában)
+## HTTP break-glass: KIKAPCSOLVA (B61, 2026-12-06)
 
-A dashboard-token birtokosa a `POST /api/auth/password` végponton
-`current_password` nélkül, `username` megadásával állíthat át jelszót. Ez is
-auditált (`security.break_glass_password_reset`) és csatorna-értesítést küld.
-Csak `token` hitelesítéssel érhető el -- session, eszközkulcs vagy federation
-principal 403-at kap.
+A `POST /api/auth/password` tokennel már SEMMILYEN token birtokában nem állít
+jelszót: a fő ágensé sem. Balázs elve (#478): tulajdonosi művelet csak a
+tulajdonos session-jéből; a fő ágens külső szöveget olvas (Discord, Telegram,
+levél, B29), tehát a tokenje injekcióval elérhető. Egy tokenes kísérlet 403-at
+kap, a jelszó nem változik, a kísérlet a `security.break_glass_password_reset_denied`
+sorba kerül a hívó nevével, és a tulajdonos csatornája értesítést kap.
+
+A helyreállítás a gépen marad, shellből:
+
+```
+npm run dashboard-user -- reset-password <felhasznalo>   # elfelejtett jelszó
+npm run dashboard-user -- security:reset                 # vészhelyzeti reset (fent)
+```
+
+A session-ből a saját jelszó cseréje változatlan (a jelenlegi jelszóval).
 
 ## Audit
 

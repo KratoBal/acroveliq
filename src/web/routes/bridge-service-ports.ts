@@ -31,6 +31,7 @@ import { WEB_PORT } from '../../config.js'
 import { validateBridgeServicePorts, extractServicePorts, COMMENT_PREFIX, ACCEPTED_KEY_TYPE } from '../../remote-enroll-core.js'
 import { updateEnrolledServicePorts } from '../../remote-enroll-fs.js'
 import { getDeviceKey } from '../auth-device-keys.js'
+import { deviceKeyAdminAllowed } from '../device-key-admin.js'
 import { sshDirOverride } from '../bridge-enroll.js'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
@@ -50,7 +51,7 @@ function resolveSshDir(): string {
 }
 
 /** The caller's install scope, or null with the response already written. */
-function resolveInstallId(ctx: RouteContext, explicit: string | undefined): string | null {
+function resolveInstallId(ctx: RouteContext, explicit: string | undefined, write = false): string | null {
   const { res, auth } = ctx
   if (auth?.kind === 'device') {
     if (auth.deviceId === undefined) {
@@ -73,6 +74,13 @@ function resolveInstallId(ctx: RouteContext, explicit: string | undefined): stri
     return info.installId
   }
   if (auth?.kind === 'token' || auth?.kind === 'session') {
+    // CHANGING a paired device's permitopen list (what it may tunnel to) is as much an administration of the device
+    // as issuing its key: the session and the main agent only, not any agent's token (B3, device-key-admin.ts).
+    // Reading the list stays open to the token kind.
+    if (write && !deviceKeyAdminAllowed(auth)) {
+      json(res, { error: 'Forbidden for this credential type' }, 403)
+      return null
+    }
     if (!explicit) {
       json(res, { error: 'install_id is required for token/session callers' }, 400)
       return null
@@ -128,7 +136,7 @@ export async function tryHandleBridgeServicePorts(ctx: RouteContext): Promise<bo
     return true
   }
 
-  const installId = resolveInstallId(ctx, typeof body.install_id === 'string' ? body.install_id : undefined)
+  const installId = resolveInstallId(ctx, typeof body.install_id === 'string' ? body.install_id : undefined, true)
   if (installId === null) return true
 
   // Accept [{name, port}] (the Bridge's shape -- names enrich the ledger) or
