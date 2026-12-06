@@ -34,14 +34,31 @@ case "$FCS_MODE" in
 esac
 
 python3 - <<'PYEOF'
-import json, os, sys, time, urllib.parse, urllib.request, urllib.error
+import json, os, re, sys, time, urllib.parse, urllib.request, urllib.error
 from datetime import datetime, timedelta, timezone
 
 ROOT = os.environ["FCS_ROOT"]
 MODE = os.environ["FCS_MODE"]
 STORE = os.path.join(ROOT, "store")
-GRAPH = "https://graph.facebook.com/v21.0"
-CAL = "https://www.googleapis.com/calendar/v3/calendars/primary/events"
+sys.path.insert(0, os.path.join(ROOT, "scripts", "lib"))
+import fb_graph  # a lista VEGEIG olvasasa (a sajat kurzorunkkal), lasd a modul fejleceet
+
+
+def pinned(name, default):
+    """A kotott cim, vagy (CSAK a teszthez) egy helyi: minden mas megtagadva. A token nem mehet masik hostra."""
+    value = os.environ.get(name)
+    if value is None:
+        return default
+    value = value.rstrip("/")
+    if value == default.rstrip("/") or re.match(r"^http://(127\.0\.0\.1|localhost)(:\d+)?(/.*)?$", value):
+        return value
+    print("FAIL %s nem engedett (csak a kotott cim vagy egy helyi, tesztelesi cim)" % name, file=sys.stderr)
+    raise SystemExit(1)
+
+
+GRAPH = pinned("FCS_GRAPH_BASE", "https://graph.facebook.com/v21.0")
+CAL = pinned("FCS_CAL_BASE", "https://www.googleapis.com/calendar/v3/calendars/primary/events")
+TOKEN_URL = pinned("FCS_GOOGLE_TOKEN_URL", "https://oauth2.googleapis.com/token")
 
 # Mennyi multat vigyunk be. A kampany-lista 2021-ig visszamegy, es egy ot eve
 # lezart kampany a naptarban nem informacio, hanem zaj. A hatart KIIRJUK a
@@ -114,7 +131,7 @@ def google_token():
         "grant_type": "refresh_token",
     }).encode()
     try:
-        r = json.load(urllib.request.urlopen("https://oauth2.googleapis.com/token", body, timeout=30))
+        r = json.load(urllib.request.urlopen(TOKEN_URL, body, timeout=30))
     except urllib.error.HTTPError as e:
         die("a Google token frissitese nem sikerult: " + e.read().decode()[:200])
     if "access_token" not in r:
@@ -134,11 +151,16 @@ ad_account = rd(".fb-ad-account")   # a fajl MAR tartalmazza az `act_` elotagot
 
 wanted = {}   # acropora_ref -> naptar-esemeny torzs
 
-posts = graph("%s/scheduled_posts" % page_id, {
-    "fields": "id,message,scheduled_publish_time",
-    "limit": 100,
-    "access_token": fb_token,
-}).get("data", [])
+# A LISTAK VEGEIG OLVASVA, ES KIMONDVA, HOGY TELJES-E. Egy lekeres csak az elso 100-at adta, es a 101. posztnak megfelelo naptar-bejegyzes
+# "a forrasa mar nincs meg" lett, vagyis TOROLVE (task fb-naptar-lapozas). Hiányos olvasasbol nem torlunk: lasd lent.
+def read_all(path, fields):
+    items, complete, error, first_failed = fb_graph.read_listing(GRAPH, fb_token, path, fields)
+    if first_failed:
+        die("Graph olvasas elbukott (%s): %s" % (path.split("/")[-1], error))
+    return items, complete, error
+
+
+posts, posts_complete, posts_error = read_all("%s/scheduled_posts" % page_id, "id,message,scheduled_publish_time")
 
 for p in posts:
     ts = p.get("scheduled_publish_time")
@@ -157,11 +179,8 @@ for p in posts:
     }
 
 cutoff = datetime.now(timezone.utc) - timedelta(days=PAST_DAYS)
-campaigns = graph("%s/campaigns" % ad_account, {
-    "fields": "id,name,effective_status,start_time,stop_time",
-    "limit": 100,
-    "access_token": fb_token,
-}).get("data", [])
+campaigns, campaigns_complete, campaigns_error = read_all("%s/campaigns" % ad_account, "id,name,effective_status,start_time,stop_time")
+sources_complete = posts_complete and campaigns_complete
 
 skipped_old = 0
 for c in campaigns:
@@ -266,6 +285,11 @@ for ref, body in sorted(wanted.items()):
 # dontotte el, hogy nem baleset tortent. Ezert a torles oka MOST MAR mert adat, nem
 # az olvaso feltevese.
 published_gone = 0
+skipped_deletes = 0
+if not sources_complete and orphans:
+    # EGY HIANYOS FORRAS-LISTABOL NEM DERUL KI, MI TUNT EL: ami a hianyzo reszben volt, az most "elarvult" lenne. Nem torlunk semmit.
+    skipped_deletes = len(orphans)
+    orphans = []
 for ref, ev in orphans:
     reason = "a forrasa mar nincs meg"
     if ref.startswith("fbpost:"):
@@ -291,7 +315,14 @@ print("")
 print("MOD: %s" % ("VEGREHAJTVA" if MODE == "apply" else "CSAK TERV, semmi nem valtozott"))
 print("forras: %d idozitett poszt, %d kampany a %d napos ablakban (%d regi kampany kihagyva)"
       % (len(posts), len(campaigns) - skipped_old, PAST_DAYS, skipped_old))
+print("olvasas: idozitett posztok %s, kampanyok %s"
+      % ("TELJES" if posts_complete else "HIANYOS (%s)" % posts_error,
+         "TELJES" if campaigns_complete else "HIANYOS (%s)" % campaigns_error))
 print("letrehoz: %d | modosit: %d | valtozatlan: %d | torol: %d" % (created, updated, unchanged, deleted))
 if deleted:
     print("ebbol MEGJELENT: %d (nem veszteseg) | egyeb ok: %d" % (published_gone, deleted - published_gone))
+if skipped_deletes:
+    print("TOROL KIMARADT: %d naptar-bejegyzes forrasa nem latszik, de a Facebook-olvasas HIANYOS volt, ezert egyet sem torolt a szkript" % skipped_deletes)
+# a hianyos olvasas nem sikeres futas: a kilepesi kod ezt mondja, hogy az utemezo is lassa
+sys.exit(0 if sources_complete else 1)
 PYEOF
