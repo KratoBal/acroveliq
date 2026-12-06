@@ -127,6 +127,10 @@ describe('the verdict', () => {
       google: { configured: true, classState: 'not_found', last: { at: '2026-12-03T17:30:00.000Z', outcome: 'not_found', code: null }, lastSuccessAt: null, last24h: {} },
     }))
     expect(first.code).toBe(0)
+    // the OK line says WHY a not_found is no alarm, so that it is not read as a missed one (task wallet-google-not-found)
+    expect(first.out).toContain('Google osztaly not_found, utolso: not_found 2026-12-03T17:30:00.000Z (meg nem volt sikeres frissites: az osztalyt az elso Google-mentes hozza letre, ez nem riasztas)')
+    // and the explanation is only for a not_found: a clean `exists` line carries none
+    expect(judge(summary()).out).not.toContain('Google-mentes')
   })
 
   it('a Google rejection or failure is shown but does not alert (it would stay "last" for days with nothing to do)', () => {
