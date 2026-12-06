@@ -46,7 +46,9 @@ RIASZT, KUSZOBOKKAL ES INDOKKAL (a kuszobok a fajl elejen allo allandok):
      elviszi, es az 1. szabaly csak UTANA szolna (a push-hiba kodja nem a lejaratot nevezi meg). A 30 nap eleg egy ujitasra (Apple
      fejlesztoi portal, uj PEM, ujrainditas: a konfig az indulaskor toltodik be). A mezo a `GET /health/wallet` `apple.certificates`
      agabol jon (acropora-os #3252); a regi vegpontnal (a mezo nelkul) NEM riaszt, csak az OK sor vegen jelzi, hogy a lejarat nem
-     merheto (mint az `oldestOpenAt` regi alakja). A mobil APNs kulcs (.p8) nem tanusitvany, ennek nincs lejarata, ez nem resze.
+     merheto (mint az `oldestOpenAt` regi alakja). Ha az Apple be van allitva (`apple.configured` igaz), de a `certificates` null, az is RIASZT: a vegpont ezt nem adhatja (az
+     appleReady a betoltott konfigot kivanja), tehat a lejarat csendben nem merodne.
+     A mobil APNs kulcs (.p8) nem tanusitvany, ennek nincs lejarata, ez nem resze.
 
 AMIT NEM RIASZT (kimondva, hogy ne az legyen a kerdes):
   - A KIKAPCSOLT WALLET (`switches.walletEnabled` hamis): alapbol OK, a sor vegen "Wallet KI" jelzessel. SZANDEKOS: a figyelo nem tudhatja,
@@ -182,6 +184,10 @@ def itelet(summary, require_wallet=False):
             cert_text = '; Apple tanusitvany ' + ', '.join(shown)
     elif apple.get('configured') and 'certificates' not in apple:
         cert_text = '; Apple tanusitvany lejarata nem merheto (a vegpont meg nem adja)'
+    elif apple.get('configured') and 'certificates' in apple:
+        # the endpoint says Apple is ready AND has no certificates: appleReady needs the loaded Apple config, so this cannot be a real state
+        # (barracuda on #441): the expiry would silently go unmeasured
+        alerts.append('az Apple be van allitva (apple.configured igaz), de a vegpont nem ad tanusitvany-lejaratot (apple.certificates null): a lejarat nem merodik')
 
     switches = summary.get('switches') or {}
     if require_wallet and not switches.get('walletEnabled'):

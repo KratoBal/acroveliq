@@ -271,6 +271,14 @@ describe('the verdict', () => {
     expect(off.out).not.toContain('tanusitvany')
   })
 
+  it('Apple configured but certificates null alerts (the endpoint cannot say that: the expiry would silently go unmeasured); Apple not configured with null stays silent', () => {
+    const broken = judge(summary({ apple: { ...summary().apple, certificates: null } }))
+    expect(broken.code).toBe(1)
+    expect(broken.out).toContain('apple.certificates null')
+    const off = judge(summary({ apple: { ...summary().apple, configured: false, certificates: null } }))
+    expect(off.code).toBe(0)
+  })
+
   it('both certificates near the end are one RIASZT line with both, and a push alert joins them', () => {
     const { code, out } = judge(
       summary({
