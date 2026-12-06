@@ -67,16 +67,32 @@ def what(cfg):
     return kind, urlsplit(str(cfg.get('url') or '')).hostname or '?'
 
 
-FOUND = []  # (line, name, cfg): the raw entries, for --ellenoriz only (never printed whole)
+FOUND = []  # (line, name, cfg): the entries as Claude Code will match them, for --ellenoriz only (never printed whole)
 
 
-def servers(agent, source, block, out):
+def plugin_expanded(cfg, root):
+    """A plugin's server as Claude Code checks it: ${CLAUDE_PLUGIN_ROOT} is replaced by the plugin's path in the command
+    and in every argument when the plugin loads (2.1.301, the plugin MCP loader), BEFORE the policy check."""
+    if not isinstance(cfg, dict) or not root:
+        return cfg
+    sub = lambda v: v.replace('${CLAUDE_PLUGIN_ROOT}', root) if isinstance(v, str) else v
+    out = dict(cfg)
+    if 'command' in out:
+        out['command'] = sub(out['command'])
+    if isinstance(out.get('args'), list):
+        out['args'] = [sub(x) for x in out['args']]
+    return out
+
+
+def servers(agent, source, block, out, checked=True, root=None):
+    """`checked`: the server can start (a plugin only when it is enabled), so the guard must find it covered."""
     if isinstance(block, dict):
         for name, cfg in sorted(block.items()):
             kind, w = what(cfg)
-            line = f'{agent} {source} {name} {kind} {w}'
+            line = f'{agent} {source} {name} {kind} {w}' + ('' if checked else ' (kikapcsolt plugin, nem indul)')
             out.append(line)
-            FOUND.append((line, name, cfg))
+            if checked:
+                FOUND.append((line, name, plugin_expanded(cfg, root)))
 
 
 def covered(name, cfg, policy):
@@ -87,7 +103,10 @@ def covered(name, cfg, policy):
         if e.get('serverName') == name or (url and e.get('serverUrl') == url.split('?')[0]) or (url and e.get('serverUrl') == url):
             return True
     for e in policy.get('allowedMcpServers') or []:
-        if cmd is not None and e.get('serverCommand') == cmd:
+        allowed = e.get('serverCommand')
+        # Claude Code expands an entry's ${...} from the session's env, which holds no CLAUDE_PLUGIN_ROOT (and the guard
+        # does not know the rest): an entry with a variable is never counted as a match (2.1.301, the policy check)
+        if cmd is not None and isinstance(allowed, list) and not any('${' in str(x) for x in allowed) and allowed == cmd:
             return True
         if url and e.get('serverUrl') in (url, url.split('?')[0]):
             return True
@@ -112,11 +131,14 @@ def agent_lines(agent, home_cfg, project_mcp, plugins_json, settings_files):
                 if entry.get(key):
                     out.append(f'{agent} kapcsolo project:{proj} {key}={json.dumps(entry[key])}')
     servers(agent, 'mcpjson', (read_json(project_mcp) or {}).get('mcpServers'), out)
+    enabled = {}  # plugin -> on/off by its full id; a later settings file (project over user, local over project) wins
     for sf in settings_files:
         s = read_json(sf) or {}
         for key in ('enableAllProjectMcpServers', 'enabledMcpjsonServers', 'enabledPlugins'):
             if key in s:
                 out.append(f'{agent} kapcsolo {sf} {key}={json.dumps(s[key], sort_keys=True)}')
+        if isinstance(s.get('enabledPlugins'), dict):
+            enabled.update({k: bool(v) for k, v in s['enabledPlugins'].items()})
     inst = (read_json(plugins_json) or {}).get('plugins') or {}
     for plugin, entries in sorted(inst.items()):
         for e in entries if isinstance(entries, list) else []:
@@ -130,7 +152,9 @@ def agent_lines(agent, home_cfg, project_mcp, plugins_json, settings_files):
                 if isinstance(block, str):  # plugin.json may name a file instead of listing servers
                     block = (read_json(os.path.join(path, block)) or {})
                     block = block.get('mcpServers', block)
-                servers(agent, f'plugin:{plugin}', block, out)
+                # skipped only when its FULL id is explicitly off: the main agent's worker config runs discord while its
+                # settings name no such key (measured 2026-12-06), so an unknown plugin is checked, never assumed off
+                servers(agent, f'plugin:{plugin}', block, out, checked=enabled.get(plugin, True), root=path)
     return out
 
 
@@ -139,18 +163,28 @@ def main(argv=None):
     ap.add_argument('--gyoker', default='/home/marveen/marveen')
     ap.add_argument('--router-config', default='/home/marveen/.claude.json')
     ap.add_argument('--ellenoriz', metavar='MANAGED_SETTINGS')
+    ap.add_argument('--worker-config', default='/home/marveen/.acrobot-worker/.claude-config',
+                    help="the main agent's second Claude Code config directory (its channel worker), when it exists")
+    ap.add_argument('--csak', action='append', default=[], metavar='NEV',
+                    help='only these (acrobot, acrobot-worker, an agent name): the router can then check its own without root')
     a = ap.parse_args(argv)
+    want = (lambda n: n in a.csak) if a.csak else (lambda n: True)
     FOUND.clear()
     failed.clear()
     lines = []
     router_dir = os.path.dirname(a.router_config)
-    lines += agent_lines('acrobot', a.router_config, os.path.join(a.gyoker, '.mcp.json'),
+    if want('acrobot'):
+        lines += agent_lines('acrobot', a.router_config, os.path.join(a.gyoker, '.mcp.json'),
                          os.path.join(router_dir, '.claude', 'plugins', 'installed_plugins.json'),
-                         [os.path.join(router_dir, '.claude', 'settings.json'), os.path.join(a.gyoker, '.claude', 'settings.json')])
+                             [os.path.join(router_dir, '.claude', 'settings.json'), os.path.join(a.gyoker, '.claude', 'settings.json')])
+    w = a.worker_config
+    if want('acrobot-worker') and os.path.isdir(w):
+        lines += agent_lines('acrobot-worker', os.path.join(w, '.claude.json'), os.path.join(os.path.dirname(w), '.mcp.json'),
+                             os.path.join(w, 'plugins', 'installed_plugins.json'), [os.path.join(w, 'settings.json')])
     agents = os.path.join(a.gyoker, 'agents')
     for name in sorted(os.listdir(agents)):
         d = os.path.join(agents, name)
-        if os.path.islink(d) or not os.path.isdir(os.path.join(d, '.claude-config')):
+        if os.path.islink(d) or not os.path.isdir(os.path.join(d, '.claude-config')) or not want(name):
             continue
         cfg = os.path.join(d, '.claude-config')
         lines += agent_lines(name, os.path.join(cfg, '.claude.json'), os.path.join(d, '.mcp.json'),
