@@ -63,7 +63,10 @@ SEC_GROUPS="1007:sec-dashboard 1008:sec-github 1009:sec-fb 1010:sec-unas 1011:se
 # Every agent needs the dashboard token and the OAuth token; the rest is per role.
 SEC_MEMBERS_korall="sec-dashboard sec-claude-oauth"
 SEC_MEMBERS_polip="sec-dashboard sec-claude-oauth sec-unas"
-SEC_MEMBERS_barracuda="sec-dashboard sec-claude-oauth sec-fb sec-unas logs-acropora"
+# barracuda, 2026-12-06 (B50-1, Balazs "L mehet", msg 1579241077460705352): sec-fb and sec-unas out. A web-reading
+# reviewer has no use for the Facebook and UNAS keys; its profile no longer allows the scripts that read them.
+# This list only ADDS (usermod -aG below): the live membership goes with the root gpasswd -d step of the PR.
+SEC_MEMBERS_barracuda="sec-dashboard sec-claude-oauth logs-acropora"
 SEC_MEMBERS_murena="sec-dashboard sec-claude-oauth sec-github sec-expo logs-acropora"
 # nautilus, felvéve 2026-08-24: a lista négy ágenssel készült, ő 08-23-án jött, és
 # a bootstrap ezért egy konténer-újrateremtés után NEM hozta volna vissza a felhasználóját.
