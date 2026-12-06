@@ -812,6 +812,18 @@ export function initDatabase(dbPathOverride?: string): void {
 
   // Migration (Security Baseline B45): WHO WROTE a comment, as the server knows it (the credential, not the body):
   // `author` stays the display name the writer gave; `written_by` / `written_verified` are what the framing asks.
+  // The same for a CARD's text (title, description): the writer of the last write of either, recorded by the server.
+  // A card from before the column has no recorded writer (NULL): "unrecorded", and the readers leave it as it is.
+  try {
+    db.exec('ALTER TABLE kanban_cards ADD COLUMN text_written_by TEXT')
+  } catch {
+    // column already exists
+  }
+  try {
+    db.exec('ALTER TABLE kanban_cards ADD COLUMN text_written_verified INTEGER NOT NULL DEFAULT 0')
+  } catch {
+    // column already exists
+  }
   for (const table of ['kanban_comments', 'idea_comments']) {
     try {
       db.exec(`ALTER TABLE ${table} ADD COLUMN written_by TEXT`)
@@ -1874,6 +1886,10 @@ export interface KanbanCard {
   measured_at: number | null
   measure_result: 'OK' | 'DIVERGED' | 'UNKNOWN' | null
   measure_note: string | null
+  /** B45: who wrote the title/description last, as the server recorded it (null: unrecorded, a card from before it). */
+  text_written_by?: string | null
+  /** B45: 1 when the credential, not the request body, named the writer. */
+  text_written_verified?: number
 }
 
 export const KANBAN_MEASURE_RESULTS = ['OK', 'DIVERGED', 'UNKNOWN'] as const
@@ -1917,7 +1933,7 @@ export function createKanbanCard(card: {
   parent_id?: string
   due_date?: number
   basis?: string
-}): void {
+}, writer?: MemoryWriter): void {
   const now = Math.floor(Date.now() / 1000)
   const status = card.status ?? 'planned'
   const maxRow = db.prepare(
@@ -1926,13 +1942,13 @@ export function createKanbanCard(card: {
   const sortOrder = (maxRow?.m ?? -1) + 1
 
   db.prepare(
-    `INSERT INTO kanban_cards (id, title, description, status, assignee, priority, project, parent_id, due_date, sort_order, created_at, updated_at, basis)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    `INSERT INTO kanban_cards (id, title, description, status, assignee, priority, project, parent_id, due_date, sort_order, created_at, updated_at, basis, text_written_by, text_written_verified)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).run(
     card.id, card.title, card.description ?? null, status,
     card.assignee ?? null, card.priority ?? 'normal',
     card.project ?? null, card.parent_id ?? null, card.due_date ?? null, sortOrder, now, now,
-    card.basis?.trim() || null
+    card.basis?.trim() || null, writer?.by ?? null, writer?.verified ? 1 : 0
   )
 }
 
@@ -1957,15 +1973,21 @@ export function stampKanbanMeasure(
   ).changes > 0
 }
 
-export function updateKanbanCard(id: string, fields: Partial<Omit<KanbanCard, 'id' | 'created_at'>>): boolean {
+export function updateKanbanCard(id: string, fields: Partial<Omit<KanbanCard, 'id' | 'created_at'>>, writer?: MemoryWriter): boolean {
   const card = getKanbanCard(id)
   if (!card) return false
   const now = Math.floor(Date.now() / 1000)
   const f = { ...card, ...fields, updated_at: now }
+  // B45: the writer of the card's TEXT moves to this caller when the title or the description changed (and clears when no
+  // writer is given); a body can never set it, only this function does (the SET list below names the columns itself)
+  const textChanged = f.title !== card.title || f.description !== card.description
+  const textBy = textChanged ? (writer?.by ?? null) : (card.text_written_by ?? null)
+  const textVerified = textChanged ? (writer?.verified ? 1 : 0) : (card.text_written_verified ?? 0)
   return db.prepare(
-    `UPDATE kanban_cards SET title=?, description=?, status=?, assignee=?, priority=?, project=?, parent_id=?, due_date=?, sort_order=?, updated_at=?, archived_at=?
+    `UPDATE kanban_cards SET title=?, description=?, status=?, assignee=?, priority=?, project=?, parent_id=?, due_date=?, sort_order=?, updated_at=?, archived_at=?,
+     text_written_by=?, text_written_verified=?
      WHERE id=?`
-  ).run(f.title, f.description, f.status, f.assignee, f.priority, f.project, f.parent_id, f.due_date, f.sort_order, f.updated_at, f.archived_at, id).changes > 0
+  ).run(f.title, f.description, f.status, f.assignee, f.priority, f.project, f.parent_id, f.due_date, f.sort_order, f.updated_at, f.archived_at, textBy, textVerified, id).changes > 0
 }
 
 export function getChildCards(parentId: string): KanbanCard[] {
