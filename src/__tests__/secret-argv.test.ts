@@ -35,6 +35,8 @@ function run(script: string, args: string[]): { argv: string; stdin: string; cal
   writeFileSync(join(root, 'scripts', 'lib', 'github-token.sh'),
     lib.replace('GITHUB_OWNER_TOKEN_FILE=/home/marveen/marveen/store/.github-token\n', `GITHUB_OWNER_TOKEN_FILE=${join(root, 'store', '.github-token')}\n`)
       .replace('GITHUB_TOKEN_BROKER=/usr/local/sbin/fleet-github\n', `GITHUB_TOKEN_BROKER=${join(root, 'nincs-broker')}\n`))
+  // the envelope module the script loads next to itself (B44)
+  copyFileSync(join(REPO, 'scripts', 'lib', 'untrusted_envelope.py'), join(root, 'scripts', 'lib', 'untrusted_envelope.py'))
   const shim = join(root, 'bin', 'curl')
   writeFileSync(shim, `#!/usr/bin/env bash\nprintf '%s\\n' "$*" >> "${root}/argv.log"\ncat >> "${root}/stdin.log"\necho '{}'\n`)
   chmodSync(shim, 0o755)

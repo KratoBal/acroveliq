@@ -212,11 +212,16 @@ tok = os.environ.pop("GH_TOK", "").strip()
 r = subprocess.run(["curl", "-s", "-H", "@-", "-H", "Accept: application/vnd.github+json", os.environ["URL"]],
                    input="Authorization: Bearer " + tok + chr(10), capture_output=True, text=True)
 try:
-    sha = json.loads(r.stdout)["head"]["sha"]
+    pr = json.loads(r.stdout)
+    sha = pr["head"]["sha"]
 except Exception:
     sys.exit(1)
 print(sha)
+# B44: the author of the PR (a login or empty) is the second line; the first line stays the head the checks below compare
+print(((pr.get("user") or {}).get("login") or "").replace(chr(10), " ")[:80])
 ')"
+PR_AUTHOR="${API_HEAD#*$'\n'}"; [ "$PR_AUTHOR" = "$API_HEAD" ] && PR_AUTHOR=""
+API_HEAD="${API_HEAD%%$'\n'*}"
 if ! [[ "$API_HEAD" =~ ^[0-9a-f]{40}$ ]]; then
   echo "FAIL: a PR fejet nem tudom ellenorizni: az API nem adott head.sha-t ($SLUG#$PR)" >&2
   rmdir "$D" 2>/dev/null; exit 1
@@ -244,5 +249,10 @@ else
   printf "%s PR %s %s\npr: %s\ntask_id: %s\nfej: %s\nmerge-base: %s\norigin/main: %s\n" "$1" "$PR" "$LABEL" "$PRREF" "$TASK" "$H" "$B" "$M" > "$D/README.md"
 fi
 # --full-index: a binary file's content is its blob ids, and review-fej-diff.py accepts only full, 40 hex ids
-git diff --full-index "$B" "$H" > "$OUT"
+# B44 (task b44-github-boritek): the diff is the PR author's text, and the repositories are public. The frame (header lines before
+# the first `diff --git`, a closing tag as the last line) names the author, own or external; the diff's own bytes stay as git made
+# them, because review-fej-diff.py compares them with GitHub's diff of the head. A failed frame stops the packet, not the frame.
+ENVELOPE_LIB="$(dirname "${BASH_SOURCE[0]}")/lib/untrusted_envelope.py"
+{ python3 "$ENVELOPE_LIB" diff-head "$PR_AUTHOR" && git diff --full-index "$B" "$H" && python3 "$ENVELOPE_LIB" diff-foot; } > "$OUT" \
+  || { echo "FAIL: a diff nem irhato ($OUT)" >&2; rm -f "$OUT"; exit 1; }
 echo "$OUT ($(git diff --shortstat "$B" "$H"))"

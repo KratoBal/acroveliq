@@ -57,8 +57,15 @@ futtat() {
   _repo="$1"; shift
   # a broker token covers ONE repository: asked again for each one searched
   _tok="$(github_token "$_repo" olvas)" || return 1
-  TOKEN="$_tok" REPO="$_repo" python3 - "$@" <<'PY'
-import json, os, subprocess, sys, datetime, unicodedata, time
+  TOKEN="$_tok" REPO="$_repo" ENVELOPE_LIB="$(dirname "${BASH_SOURCE[0]}")/lib/untrusted_envelope.py" python3 - "$@" <<'PY'
+import importlib.util, json, os, subprocess, sys, datetime, unicodedata, time
+
+# B44 (task b44-github-boritek): a PR title and the names of its files are what the PR's AUTHOR wrote, and the repositories are
+# public: they are PRINTED inside one-line <untrusted> envelopes that name the author (own or external). The matching below reads
+# the raw values and is not touched.
+_espec = importlib.util.spec_from_file_location("untrusted_envelope", os.environ["ENVELOPE_LIB"])
+_envelope = importlib.util.module_from_spec(_espec)
+_espec.loader.exec_module(_envelope)
 
 tok, repo = os.environ["TOKEN"], os.environ["REPO"]
 
@@ -177,9 +184,10 @@ def kiir(p, fajlok, nyitva):
     # merese, 2026-09-08: ket ido kulonbsege csak azonos bazison lelet, es a ket
     # ora eltolas epp azert veszelyes, mert HIHETO marad.)
     jel = "NYITVA " if nyitva else p["merged_at"][:10] + "Z "
-    print(f"\n#{p['number']}  {jel}{p['title']}")
+    szerzo = (p.get("user") or {}).get("login")
+    print(f"\n#{p['number']}  {jel}" + _envelope.untrusted_github(p['title'], "pr-title", szerzo))
     for f in fajlok[:20]:
-        print(f"    {f}")
+        print("    " + _envelope.untrusted_github(f, "pr-fajlnev", szerzo))
     if len(fajlok) > 20:
         print(f"    ... es meg {len(fajlok) - 20} fajl")
 
