@@ -5,11 +5,10 @@ import { mkdtempSync, rmSync, readFileSync, existsSync, writeFileSync, mkdirSync
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomBytes, randomUUID } from 'node:crypto'
-import { MAIN_AGENT_ID } from '../config.js'
 import { initDatabase, getDb } from '../db.js'
 
-// pairing and revoking a device key: the session and the main agent only (B3), so the tests call as the main agent
-const MAIN_AUTH = { kind: 'token' as const, actor: MAIN_AGENT_ID, project: 'acropora' }
+// pairing and revoking a device key: the owner's session only (B3), so the tests call as the session
+const MAIN_AUTH = { kind: 'session' as const, user: 'op' }
 import { bridgeEnroll, removeBridgeSshAccess, RemoteEnrollError, type BridgeEnrollDeps } from '../web/bridge-enroll.js'
 import { decodeBundle, removeAuthorizedKey, RESTRICT_OPTIONS } from '../remote-enroll-core.js'
 import { resolveAuth } from '../web/auth-gate.js'

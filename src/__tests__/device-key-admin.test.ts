@@ -16,12 +16,13 @@ import type { RouteContext } from '../web/routes/types.js'
 
 /*
   Security Baseline B3, task b3-eszkoz-kulcs-kiado: issuing and revoking a device key (and the pairing that adds an
-  SSH line) is the owner's session and the MAIN agent's own token. Before, the whole `token` kind could do it: any
-  agent's token, a web-reading agent's included, could issue a key that writes as `device:<name>`, an identity
-  outside the agent's trust profile and outside the stored-text framing (B45).
+  SSH line, and changing a paired device's service ports) is the owner's logged-in SESSION only: the main agent's
+  token included (Balázs, 2026-12-06 20:29:47 UTC, msg 1579233418913513644, "b"). Before, the whole `token` kind could
+  do it: any agent's token, a web-reading agent's included, could issue a key that writes as `device:<name>`, an
+  identity outside the agent's trust profile and outside the stored-text framing (B45).
   What turns these red: any other agent's token, the shared token, a device or a federation peer getting through
-  the gate; a refused call that still changed something; the main agent or the session refused; the matrix and the
-  handler disagreeing.
+  the gate (the MAIN agent's token among them); a refused call that still changed something; the session refused; the
+  matrix and the handler disagreeing.
 */
 
 const WEB_READER: RouteContext['auth'] = { kind: 'token', actor: 'kutato-web', project: 'acropora' }
@@ -35,6 +36,7 @@ const FEDERATION: RouteContext['auth'] = { kind: 'federation', peer: 'p' }
 const OTHER_PROJECT_MAIN: RouteContext['auth'] = { kind: 'token', actor: MAIN_AGENT_ID, project: 'masik-projekt' }
 
 const DENIED = [
+  ['the main agent\'s own token (the owner decided: the session only)', MAIN],
   ['a web-reading agent\'s token', WEB_READER],
   ['another agent\'s token', OTHER_AGENT],
   ['the shared token', SHARED],
@@ -44,10 +46,7 @@ const DENIED = [
   ['the main agent\'s name in ANOTHER project', OTHER_PROJECT_MAIN],
   ['no credential', undefined],
 ] as const
-const ALLOWED = [
-  ['the owner\'s session', SESSION],
-  ['the main agent\'s own token', MAIN],
-] as const
+const ALLOWED = [['the owner\'s logged-in session', SESSION]] as const
 
 function mkRes() {
   return {
@@ -94,9 +93,10 @@ describe('deviceKeyAdminAllowed', () => {
   for (const [name, auth] of ALLOWED) it(`allows ${name}`, () => expect(deviceKeyAdminAllowed(auth)).toBe(true))
   for (const [name, auth] of DENIED) it(`refuses ${name}`, () => expect(deviceKeyAdminAllowed(auth)).toBe(false))
 
-  it('the main agent is the one named by the argument (no name hard-wired)', () => {
-    expect(deviceKeyAdminAllowed({ kind: 'token', actor: 'masik-fo', project: 'acropora' }, 'masik-fo')).toBe(true)
-    expect(deviceKeyAdminAllowed(MAIN, 'masik-fo')).toBe(false)
+  it('no agent name, whichever it is, makes a token pass', () => {
+    for (const actor of [MAIN_AGENT_ID, 'nautilus', 'barracuda', 'masik-fo']) {
+      expect(deviceKeyAdminAllowed({ kind: 'token', actor, project: 'acropora' })).toBe(false)
+    }
   })
 })
 
@@ -200,12 +200,12 @@ describe('the access matrix says what the handler holds', () => {
     ['POST', '/api/security/bridge-enroll'],
   ]
   for (const [method, path] of routes) {
-    it(`${method} ${path}: session and main agent yes, another agent, the shared token and a device no`, () => {
+    it(`${method} ${path}: the session yes, the main agent, another agent, the shared token and a device no (the matrix is as it was: administration)`, () => {
       const rule = ROUTE_RULES.find((r) => r.method === method && r.path === path)
       expect(rule).toBeDefined()
       const { grants, group } = accessOf(rule!)
-      expect({ S: grants.S, A: grants.A, G: grants.G, L: grants.L, D: grants.D }).toEqual({ S: 'yes', A: 'yes', G: 'no', L: 'no', D: 'no' })
-      expect(group).toBe('device-key-admin')
+      expect({ S: grants.S, A: grants.A, G: grants.G, L: grants.L, D: grants.D }).toEqual({ S: 'yes', A: 'no', G: 'no', L: 'no', D: 'no' })
+      expect(group).toBe('administration')
     })
   }
 

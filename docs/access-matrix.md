@@ -171,12 +171,12 @@ vagy a `legacy-szukitett` állás előtt ezeket kell eldönteni vagy lemérni:
 | GET | `/api/auth/users` | OLVASO | ✓ | ✓ | ✓ | ✗ | ✓ | class:OLVASO |  |
 | POST | `/api/auth/users` | KRITIKUS | ✓ | ✗ | ✗ | ✗ | ✗ | administration |  |
 | GET | `/api/auth/device-keys` | OLVASO | ✓ | ✓ | ✓ | ✗ | ✓ | class:OLVASO |  |
-| POST | `/api/auth/device-keys` | KRITIKUS | ✓ | ✓ | ✗ | ✗ | ✗ | device-key-admin |  |
-| DELETE | `/api/auth/device-keys/:id` | KRITIKUS | ✓ | ✓ | ✗ | ✗ | ✗ | device-key-admin |  |
+| POST | `/api/auth/device-keys` | KRITIKUS | ✓ | ✗ | ✗ | ✗ | ✗ | administration |  |
+| DELETE | `/api/auth/device-keys/:id` | KRITIKUS | ✓ | ✗ | ✗ | ✗ | ✗ | administration |  |
 | DELETE | `/api/auth/users/:username` | KRITIKUS | ✓ | ✗ | ✗ | ✗ | ✗ | administration |  |
-| POST | `/api/security/bridge-enroll` | KRITIKUS | ✓ | ✓ | ✗ | ✗ | ✗ | device-key-admin |  |
+| POST | `/api/security/bridge-enroll` | KRITIKUS | ✓ | ✗ | ✗ | ✗ | ✗ | administration |  |
 | GET | `/api/bridge/service-ports` | OLVASO | ✓ | ✓ | ✓ | ✗ | ✓ | class:OLVASO |  |
-| PUT | `/api/bridge/service-ports` | KRITIKUS | ✓ | ✓ | ✗ | ✗ | ✗ | device-key-admin |  |
+| PUT | `/api/bridge/service-ports` | KRITIKUS | ✓ | ✗ | ✗ | ✗ | ✗ | administration |  |
 | GET | `/api/profiles` | OLVASO | ✓ | ✓ | ✓ | ✗ | ✓ | class:OLVASO |  |
 | GET | `/api/kanban` | OLVASO | ✓ | ✓ | ✓ | ✓ | ✓ | class:OLVASO |  |
 | GET | `/api/kanban/heartbeat-summary` | OLVASO | ✓ | ✓ | ✓ | ✗ | ✓ | class:OLVASO |  |
@@ -418,7 +418,6 @@ Az L oszlopban csak ezek ✓, akármit ad a csoport vagy az osztály (a többi s
 - **memory-write**: an agent writes its own namespace (plan 3). `shared` is a category: the record still names its writer, so that must be the caller. A missing agent_id is the main agent's, so it is not "own"
 - **daily-log-write**: an agent writes its own daily log (plan 3)
 - **kanban-card-change**: an agent changes the cards assigned to it (plan 3); it hands one on only to the main agent, the escalation the dispatch asks for (assigning is the main agent's job, acrobot 28671); creating a card and commenting stay open; the measurement (last measured field) rewrites the card's own basis and result, so it follows the card's owner too
-- **device-key-admin**: issuing and revoking a device key, the pairing that adds an SSH line, and changing a paired device's permitopen list: the session and the main agent only, never another agent's token, the shared token or a device (B3, device-key-admin.ts holds it in the handler in every access mode)
 - **administration**: profiles, autonomy, settings, updates, migration, vault, security, connectors, federation: only the session (plan 3)
 - **voice-directive-self**: an agent's own voice message: the transcript of its own channel's file and its reply directive, which carries no token (the reply reads the caller's own); it used to return the SHARED token (barracuda, #20), so the session only, and the agents' own hook got 403
 - **class:NYILVANOS** (ha egy csoport sem illik): no authentication at all

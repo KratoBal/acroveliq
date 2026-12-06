@@ -243,17 +243,6 @@ const GROUPS: Group[] = [
     why: 'an agent changes the cards assigned to it (plan 3); it hands one on only to the main agent, the escalation the dispatch asks for (assigning is the main agent\'s job, acrobot 28671); creating a card and commenting stay open; the measurement (last measured field) rewrites the card\'s own basis and result, so it follows the card\'s owner too',
   },
   {
-    name: 'device-key-admin',
-    match: any(
-      is('POST', '/api/auth/device-keys'),
-      is('DELETE', '/api/auth/device-keys/:id'),
-      is('POST', '/api/security/bridge-enroll'),
-      is('PUT', '/api/bridge/service-ports'),
-    ),
-    grants: g('yes', 'yes', 'no', 'no', 'no'),
-    why: 'issuing and revoking a device key, the pairing that adds an SSH line, and changing a paired device\'s permitopen list: the session and the main agent only, never another agent\'s token, the shared token or a device (B3, device-key-admin.ts holds it in the handler in every access mode)',
-  },
-  {
     name: 'administration',
     // the vault's non-reading routes too (GET /api/vault/scan writes)
     match: (r) => (ADMIN_MODULES.has(r.module) && writes(r)) || (r.path.startsWith('/api/vault') && r.class !== 'OLVASO'),

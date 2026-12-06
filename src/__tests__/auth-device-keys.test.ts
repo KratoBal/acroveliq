@@ -1,7 +1,6 @@
 import { describe, it, expect, beforeAll, beforeEach } from 'vitest'
 import type http from 'node:http'
 import { Readable } from 'node:stream'
-import { MAIN_AGENT_ID } from '../config.js'
 import { initDatabase, getDb } from '../db.js'
 import { resolveAuth } from '../web/auth-gate.js'
 import { tryHandleAuth } from '../web/routes/auth.js'
@@ -86,8 +85,8 @@ async function call(
 }
 
 const TOKEN_AUTH: RouteContext['auth'] = { kind: 'token' }
-// issuing and revoking a key is the session's and the MAIN AGENT's (B3, device-key-admin.ts): the shared token no longer is
-const MAIN_AUTH: RouteContext['auth'] = { kind: 'token', actor: MAIN_AGENT_ID, project: 'acropora' }
+// issuing and revoking a key is the owner's SESSION only (B3, device-key-admin.ts): no token is
+const MAIN_AUTH: RouteContext['auth'] = { kind: 'session', user: 'op' }
 
 beforeAll(() => {
   process.env.NODE_ENV = 'test'
