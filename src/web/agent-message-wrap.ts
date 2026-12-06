@@ -15,6 +15,7 @@ import {
   sanitizeOriginNote,
 } from '../prompt-safety.js'
 import { isTrustedPeer } from '../team-trust.js'
+import { SESSION_WRITER } from '../stored-text-trust.js'
 import { MAIN_AGENT_ID } from '../config.js'
 import { logger } from '../logger.js'
 import { isKnownAgent } from './agent-config.js'
@@ -126,7 +127,7 @@ export function wrapAgentMessageForDelivery(
 // empty sender) gets its content in an <untrusted> frame. `trust` says which, in every case. The RESULT is the
 // RECEIVER's text (it closes the message), so it is classified the other way round (to_agent as the sender).
 // ---------------------------------------------------------------------------------------------------------------------
-export type MailboxTrust = AgentMessageCategory | 'unknown-sender' | 'unknown-author'
+export type MailboxTrust = AgentMessageCategory | 'unknown-sender' | 'unknown-author' | 'owner-session'
 
 interface MailboxRow {
   from_agent: string; to_agent: string; content: string; result?: string | null
@@ -152,8 +153,12 @@ export function frameMessageForReader<T extends MailboxRow>(msg: T): T & { trust
     // /api/messages/:id; the sender closes its own undelivered one with message-close). It is framed by
     // the author the credential named (barracuda, #459). No verified author (the server wrote it, a row
     // from before result_by, the shared token): framed, with a trust that says the author is unknown.
+    // The owner's own dashboard session (a verified `session` writer, stored-text-trust.ts) is left as
+    // written, as every stored text reads it back.
     const author = msg.result_verified === 1 && msg.result_by ? msg.result_by : null
-    const result = author
+    const result = author === SESSION_WRITER
+      ? { trust: 'owner-session' as const, text: msg.result }
+      : author
       ? frameField(author, msg.from_agent, msg.result)
       : { trust: 'unknown-author' as const, text: wrapUntrusted('message-result:unknown-author', msg.result) }
     out.result = result.text
