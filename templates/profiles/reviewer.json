@@ -108,7 +108,9 @@
       "Bash(bash ${HOME}/marveen/scripts/medusa-stage.sh:*)",
       "Bash(bash ${HOME}/marveen/scripts/karanten-olvas.sh:*)",
       "Read(${HOME}/work/acropora-commerce/**)",
-      "Read(/${HOME}/work/acropora-commerce/**)"
+      "Read(/${HOME}/work/acropora-commerce/**)",
+      "Read(/${AGENT_HOME}/.review-fej/**)",
+      "Read(${AGENT_HOME}/.review-fej/**)"
     ],
     "deny": [
       "Read(${HOME}/marveen/.channels-config/**)",
@@ -140,7 +142,27 @@
       "Bash(bash ${HOME}/marveen/scripts/fleet-api.sh kiadas:*)",
       "Bash(bash ${HOME}/marveen/scripts/fleet-api.sh task-new:*)",
       "Bash(bash ${HOME}/marveen/scripts/fleet-api.sh task-session:*)",
-      "Bash(bash ${HOME}/marveen/scripts/fleet-api.sh handoff-write:*)"
+      "Bash(bash ${HOME}/marveen/scripts/fleet-api.sh handoff-write:*)",
+      "Write(${AGENT_DIR}/.mcp.json)",
+      "Write(/${AGENT_DIR}/.mcp.json)",
+      "Edit(${AGENT_DIR}/.mcp.json)",
+      "Edit(/${AGENT_DIR}/.mcp.json)",
+      "Write(${AGENT_DIR}/.claude/settings.json)",
+      "Write(/${AGENT_DIR}/.claude/settings.json)",
+      "Edit(${AGENT_DIR}/.claude/settings.json)",
+      "Edit(/${AGENT_DIR}/.claude/settings.json)",
+      "Write(${AGENT_DIR}/.claude/settings.local.json)",
+      "Write(/${AGENT_DIR}/.claude/settings.local.json)",
+      "Edit(${AGENT_DIR}/.claude/settings.local.json)",
+      "Edit(/${AGENT_DIR}/.claude/settings.local.json)",
+      "Write(${AGENT_DIR}/.claude-config/settings.json)",
+      "Write(/${AGENT_DIR}/.claude-config/settings.json)",
+      "Edit(${AGENT_DIR}/.claude-config/settings.json)",
+      "Edit(/${AGENT_DIR}/.claude-config/settings.json)",
+      "Write(${AGENT_DIR}/.claude-config/.claude.json)",
+      "Write(/${AGENT_DIR}/.claude-config/.claude.json)",
+      "Edit(${AGENT_DIR}/.claude-config/.claude.json)",
+      "Edit(/${AGENT_DIR}/.claude-config/.claude.json)"
     ],
     "directories": [
       "${HOME}/marveen"

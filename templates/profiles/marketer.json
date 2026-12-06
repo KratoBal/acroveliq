@@ -18,7 +18,8 @@
       "WebSearch(*)",
       "Bash(/usr/bin/ps:*)",
       "Bash(bash ${HOME}/marveen/scripts/keres.sh:*)",
-      "Bash(bash ${HOME}/marveen/scripts/tartalom.sh:*)"
+      "Bash(bash ${HOME}/marveen/scripts/tartalom.sh:*)",
+      "Bash(bash ${HOME}/marveen/scripts/karanten-olvas.sh:*)"
     ],
     "deny": [
       "Read(${HOME}/.ssh/**)",
@@ -28,7 +29,27 @@
       "Read(**/.env)",
       "Bash(sudo:*)",
       "Bash(rm:*)",
-      "Bash(curl -X POST:*)"
+      "Bash(curl -X POST:*)",
+      "Write(${AGENT_DIR}/.mcp.json)",
+      "Write(/${AGENT_DIR}/.mcp.json)",
+      "Edit(${AGENT_DIR}/.mcp.json)",
+      "Edit(/${AGENT_DIR}/.mcp.json)",
+      "Write(${AGENT_DIR}/.claude/settings.json)",
+      "Write(/${AGENT_DIR}/.claude/settings.json)",
+      "Edit(${AGENT_DIR}/.claude/settings.json)",
+      "Edit(/${AGENT_DIR}/.claude/settings.json)",
+      "Write(${AGENT_DIR}/.claude/settings.local.json)",
+      "Write(/${AGENT_DIR}/.claude/settings.local.json)",
+      "Edit(${AGENT_DIR}/.claude/settings.local.json)",
+      "Edit(/${AGENT_DIR}/.claude/settings.local.json)",
+      "Write(${AGENT_DIR}/.claude-config/settings.json)",
+      "Write(/${AGENT_DIR}/.claude-config/settings.json)",
+      "Edit(${AGENT_DIR}/.claude-config/settings.json)",
+      "Edit(/${AGENT_DIR}/.claude-config/settings.json)",
+      "Write(${AGENT_DIR}/.claude-config/.claude.json)",
+      "Write(/${AGENT_DIR}/.claude-config/.claude.json)",
+      "Edit(${AGENT_DIR}/.claude-config/.claude.json)",
+      "Edit(/${AGENT_DIR}/.claude-config/.claude.json)"
     ],
     "directories": [
       "${HOME}/marveen"

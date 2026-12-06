@@ -1,5 +1,5 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { PROJECT_ROOT } from '../config.js'
 
 // Each profile is a JSON file under templates/profiles/ with an allow/deny
@@ -74,8 +74,11 @@ export function loadProfileTemplate(id: string): ProfileTemplate {
   return HARDCODED_DEFAULT_PROFILE
 }
 
+// ${AGENT_HOME} is the agent's own OS user's home: /home/agent-<name> (fleet-provision.py keeps every agent user there).
+// A template names it with the placeholder, never with one agent's literal path (template-identity-hygiene.test.ts).
 export function resolveProfilePlaceholders(value: string, ctx: { HOME: string; AGENT_DIR: string }): string {
   return value
+    .replace(/\$\{AGENT_HOME\}/g, `/home/agent-${basename(ctx.AGENT_DIR)}`)
     .replace(/\$\{HOME\}/g, ctx.HOME)
     .replace(/\$\{AGENT_DIR\}/g, ctx.AGENT_DIR)
     .replace(/\$\{WORKDIR\}/g, ctx.AGENT_DIR)

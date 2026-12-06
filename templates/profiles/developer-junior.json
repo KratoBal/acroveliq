@@ -34,7 +34,27 @@
       "Bash(git push --force:*)",
       "Bash(git push -f:*)",
       "Bash(git push origin main:*)",
-      "Bash(git push origin master:*)"
+      "Bash(git push origin master:*)",
+      "Write(${AGENT_DIR}/.mcp.json)",
+      "Write(/${AGENT_DIR}/.mcp.json)",
+      "Edit(${AGENT_DIR}/.mcp.json)",
+      "Edit(/${AGENT_DIR}/.mcp.json)",
+      "Write(${AGENT_DIR}/.claude/settings.json)",
+      "Write(/${AGENT_DIR}/.claude/settings.json)",
+      "Edit(${AGENT_DIR}/.claude/settings.json)",
+      "Edit(/${AGENT_DIR}/.claude/settings.json)",
+      "Write(${AGENT_DIR}/.claude/settings.local.json)",
+      "Write(/${AGENT_DIR}/.claude/settings.local.json)",
+      "Edit(${AGENT_DIR}/.claude/settings.local.json)",
+      "Edit(/${AGENT_DIR}/.claude/settings.local.json)",
+      "Write(${AGENT_DIR}/.claude-config/settings.json)",
+      "Write(/${AGENT_DIR}/.claude-config/settings.json)",
+      "Edit(${AGENT_DIR}/.claude-config/settings.json)",
+      "Edit(/${AGENT_DIR}/.claude-config/settings.json)",
+      "Write(${AGENT_DIR}/.claude-config/.claude.json)",
+      "Write(/${AGENT_DIR}/.claude-config/.claude.json)",
+      "Edit(${AGENT_DIR}/.claude-config/.claude.json)",
+      "Edit(/${AGENT_DIR}/.claude-config/.claude.json)"
     ]
   }
 }
