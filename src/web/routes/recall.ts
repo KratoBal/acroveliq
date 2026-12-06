@@ -4,6 +4,7 @@ import { json } from '../http-helpers.js'
 import { presentMemory } from '../../memory-provenance.js'
 import { presentComment } from '../../comment-provenance.js'
 import { presentCardRow } from '../../card-provenance.js'
+import { presentRowText } from '../../row-provenance.js'
 import { storedTrust } from '../stored-trust.js'
 import type { RouteContext } from './types.js'
 
@@ -242,11 +243,13 @@ function formatRecallResult(
   const comments = result.comments?.map((c) => presentComment(c, 'kanban-comment', trust, present.frame))
   // the board cards of a search hit: the title framed by the card's recorded writer (card-provenance.ts)
   const cards = result.cards?.map((c) => presentCardRow(c, trust, present.frame))
-  const framedCount = memories.filter((m) => m.provenance.framed).length + (comments?.filter((c) => c.provenance.framed).length ?? 0) + (cards?.filter((c) => 'provenance' in c).length ?? 0)
+  // the daily log rows of a hit, framed by their recorded writer (row-provenance.ts)
+  const logs = result.logs.map((l) => presentRowText(l, 'daily-log', ['content'], trust, present.frame))
+  const framedCount = logs.filter((l) => l.provenance.framed).length + memories.filter((m) => m.provenance.framed).length + (comments?.filter((c) => c.provenance.framed).length ?? 0) + (cards?.filter((c) => 'provenance' in c).length ?? 0)
   if (framedCount > 0) present.res.setHeader?.('X-Stored-Text-Framed', String(framedCount))
   return {
     dateRange: result.dateRange,
-    logs: result.logs.map(l => ({
+    logs: logs.map(l => ({
       ...l,
       created_label: new Date(l.created_at * 1000).toLocaleString('hu-HU', { timeZone: TZ }),
     })),

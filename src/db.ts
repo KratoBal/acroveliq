@@ -812,6 +812,17 @@ export function initDatabase(dbPathOverride?: string): void {
 
   // Migration (Security Baseline B45): WHO WROTE a comment, as the server knows it (the credential, not the body):
   // `author` stays the display name the writer gave; `written_by` / `written_verified` are what the framing asks.
+  // The same for a DAILY LOG row (B45, slice 4c): `agent_id` is whose log it is, `written_by` who wrote the entry.
+  try {
+    db.exec('ALTER TABLE daily_logs ADD COLUMN written_by TEXT')
+  } catch {
+    // column already exists
+  }
+  try {
+    db.exec('ALTER TABLE daily_logs ADD COLUMN written_verified INTEGER NOT NULL DEFAULT 0')
+  } catch {
+    // column already exists
+  }
   // The same for a CARD's text (title, description): the writer of the last write of either, recorded by the server.
   // A card from before the column has no recorded writer (NULL): "unrecorded", and the readers leave it as it is.
   try {
@@ -1588,17 +1599,19 @@ export function updateMemory(id: number, content: string, category?: string, age
 
 // --- Daily logs ---
 
-export function appendDailyLog(agentId: string, content: string): void {
+export function appendDailyLog(agentId: string, content: string, writer?: MemoryWriter): void {
   const now = Math.floor(Date.now() / 1000)
   // Budapest calendar day, not UTC -- otherwise an entry written 00:00-02:00
   // local time lands on the previous day and the "ma" recall query misses it.
   // en-CA formats as YYYY-MM-DD.
   const today = new Date().toLocaleDateString('en-CA', { timeZone: APP_TZ })
-  db.prepare('INSERT INTO daily_logs (agent_id, date, content, created_at) VALUES (?, ?, ?, ?)').run(agentId, today, content, now)
+  db.prepare('INSERT INTO daily_logs (agent_id, date, content, created_at, written_by, written_verified) VALUES (?, ?, ?, ?, ?, ?)').run(agentId, today, content, now, writer?.by ?? null, writer?.verified ? 1 : 0)
 }
 
-export function getDailyLog(agentId: string, date: string): { id: number; content: string; created_at: number }[] {
-  return db.prepare('SELECT id, content, created_at FROM daily_logs WHERE agent_id = ? AND date = ? ORDER BY created_at ASC').all(agentId, date) as { id: number; content: string; created_at: number }[]
+export interface DailyLogEntry { id: number; agent_id: string; content: string; created_at: number; written_by?: string | null; written_verified?: number }
+
+export function getDailyLog(agentId: string, date: string): DailyLogEntry[] {
+  return db.prepare('SELECT id, agent_id, content, created_at, written_by, written_verified FROM daily_logs WHERE agent_id = ? AND date = ? ORDER BY created_at ASC').all(agentId, date) as DailyLogEntry[]
 }
 
 export function getDailyLogDates(agentId: string, limit: number = 14): string[] {
@@ -1608,7 +1621,7 @@ export function getDailyLogDates(agentId: string, limit: number = 14): string[] 
 // --- Session Recall ---
 
 export interface RecallResult {
-  logs: { id: number; agent_id: string; date: string; content: string; created_at: number }[]
+  logs: { id: number; agent_id: string; date: string; content: string; created_at: number; written_by?: string | null; written_verified?: number }[]
   memories: Memory[]
   // Board hits. Present only on the SEARCH path (recallSearch); the date-range
   // path leaves them empty, because a card has no single "this happened on" day
@@ -1640,8 +1653,8 @@ function escapeLike(s: string): string {
 
 export function recallByDateRange(from: string, to: string, agentId?: string): RecallResult {
   const logSql = agentId
-    ? 'SELECT id, agent_id, date, content, created_at FROM daily_logs WHERE date >= ? AND date <= ? AND agent_id = ? ORDER BY date ASC, created_at ASC'
-    : 'SELECT id, agent_id, date, content, created_at FROM daily_logs WHERE date >= ? AND date <= ? ORDER BY date ASC, created_at ASC'
+    ? 'SELECT id, agent_id, date, content, created_at, written_by, written_verified FROM daily_logs WHERE date >= ? AND date <= ? AND agent_id = ? ORDER BY date ASC, created_at ASC'
+    : 'SELECT id, agent_id, date, content, created_at, written_by, written_verified FROM daily_logs WHERE date >= ? AND date <= ? ORDER BY date ASC, created_at ASC'
   const logParams = agentId ? [from, to, agentId] : [from, to]
   const logs = db.prepare(logSql).all(...logParams) as RecallResult['logs']
 
@@ -1684,8 +1697,8 @@ export function recallSearch(query: string, agentId?: string, limit = 50): Recal
   }
 
   const logSql = agentId
-    ? "SELECT id, agent_id, date, content, created_at FROM daily_logs WHERE content LIKE ? ESCAPE '\\' AND agent_id = ? ORDER BY date DESC, created_at DESC LIMIT ?"
-    : "SELECT id, agent_id, date, content, created_at FROM daily_logs WHERE content LIKE ? ESCAPE '\\' ORDER BY date DESC, created_at DESC LIMIT ?"
+    ? "SELECT id, agent_id, date, content, created_at, written_by, written_verified FROM daily_logs WHERE content LIKE ? ESCAPE '\\' AND agent_id = ? ORDER BY date DESC, created_at DESC LIMIT ?"
+    : "SELECT id, agent_id, date, content, created_at, written_by, written_verified FROM daily_logs WHERE content LIKE ? ESCAPE '\\' ORDER BY date DESC, created_at DESC LIMIT ?"
   const logPat = `%${escaped}%`
   const logs = agentId
     ? db.prepare(logSql).all(logPat, agentId, limit) as RecallResult['logs']
@@ -3424,6 +3437,9 @@ export interface AuditLogEntry {
   file_size?: number | null
   // diary (daily_logs + memories)
   agent_id?: string
+  /** B45: the writer the server recorded for the row (null: unrecorded), and whether the credential named it. */
+  written_by?: string | null
+  written_verified?: number
   content?: string
   category?: string
   keywords?: string
@@ -3480,26 +3496,26 @@ export function queryAuditLog(opts: {
 
   if (active.includes('diary')) {
     // daily_logs
-    let logSql = 'SELECT id, agent_id, content, created_at FROM daily_logs WHERE 1=1'
+    let logSql = 'SELECT id, agent_id, content, created_at, written_by, written_verified FROM daily_logs WHERE 1=1'
     const logParams: unknown[] = []
     if (from)  { logSql += ' AND created_at >= ?'; logParams.push(from) }
     if (to)    { logSql += ' AND created_at <= ?'; logParams.push(to) }
     if (agent) { logSql += ' AND agent_id = ?'; logParams.push(agent) }
     if (q)     { logSql += ' AND content LIKE ?'; logParams.push(`%${q}%`) }
     logSql += ' ORDER BY created_at DESC, id DESC LIMIT ?'; logParams.push(limit)
-    const logRows = db.prepare(logSql).all(...logParams) as Array<{ id: number; agent_id: string; content: string; created_at: number }>
-    for (const r of logRows) parts.push({ id: r.id, source: 'diary', created_at: r.created_at, agent_id: r.agent_id, content: r.content, entry_type: 'log' })
+    const logRows = db.prepare(logSql).all(...logParams) as Array<{ id: number; agent_id: string; content: string; created_at: number; written_by: string | null; written_verified: number }>
+    for (const r of logRows) parts.push({ id: r.id, source: 'diary', created_at: r.created_at, agent_id: r.agent_id, content: r.content, entry_type: 'log', written_by: r.written_by, written_verified: r.written_verified })
 
     // memories
-    let memSql = 'SELECT id, agent_id, content, category, keywords, created_at FROM memories WHERE 1=1'
+    let memSql = 'SELECT id, agent_id, content, category, keywords, created_at, written_by, written_verified FROM memories WHERE 1=1'
     const memParams: unknown[] = []
     if (from)  { memSql += ' AND created_at >= ?'; memParams.push(from) }
     if (to)    { memSql += ' AND created_at <= ?'; memParams.push(to) }
     if (agent) { memSql += ' AND agent_id = ?'; memParams.push(agent) }
     if (q)     { memSql += ' AND (content LIKE ? OR keywords LIKE ?)'; memParams.push(`%${q}%`, `%${q}%`) }
     memSql += ' ORDER BY created_at DESC, id DESC LIMIT ?'; memParams.push(limit)
-    const memRows = db.prepare(memSql).all(...memParams) as Array<{ id: number; agent_id: string; content: string; category: string; keywords: string | null; created_at: number }>
-    for (const r of memRows) parts.push({ id: r.id, source: 'diary', created_at: r.created_at, agent_id: r.agent_id, content: r.content, category: r.category, keywords: r.keywords ?? undefined, entry_type: 'memory' })
+    const memRows = db.prepare(memSql).all(...memParams) as Array<{ id: number; agent_id: string; content: string; category: string; keywords: string | null; created_at: number; written_by: string | null; written_verified: number }>
+    for (const r of memRows) parts.push({ id: r.id, source: 'diary', created_at: r.created_at, agent_id: r.agent_id, content: r.content, category: r.category, keywords: r.keywords ?? undefined, entry_type: 'memory', written_by: r.written_by, written_verified: r.written_verified })
   }
 
   // Merge and sort by created_at DESC, then id DESC as tiebreaker
