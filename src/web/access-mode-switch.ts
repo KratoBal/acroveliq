@@ -186,13 +186,15 @@ export interface Probe {
  * request through it is a 404, where it holds the caller it is a 403 (the matrix is default-deny for
  * a route no rule answers). Nothing here writes.
  */
-export function probesFor(mode: AccessMode, today: string): Probe[] {
+export function probesFor(mode: AccessMode, today: string, sharedRevoked = false): Probe[] {
   const unruled: Record<AccessMode, [number, number]> = {
     naplo: [404, 404], // [L, A]
     'legacy-szukitett': [403, 404],
     kikenyszerit: [403, 403],
   }
-  const [forL, forA] = unruled[mode]
+  // B3: a revoked shared token (LEGACY_DASHBOARD_TOKEN=ki) is no credential at all: the gate answers 401 in every mode
+  const [modeL, forA] = unruled[mode]
+  const forL = sharedRevoked ? 401 : modeL
   return [
     { name: 'shared token, route no rule answers', caller: 'L', path: PROBE_UNRULED_PATH, expected: forL },
     { name: 'main agent token, route no rule answers', caller: 'A', path: PROBE_UNRULED_PATH, expected: forA },
@@ -203,8 +205,17 @@ export function probesFor(mode: AccessMode, today: string): Probe[] {
   ]
 }
 
-/** The mode the answers of the first two probes (the unruled route) show. Null when they fit none. */
-export function modeFromStatuses(forL: number, forA: number): AccessMode | null {
+/**
+ * The mode the answers of the first two probes (the unruled route) show. Null when they fit none.
+ * A 401 for the shared token is its revocation (B3): then naplo and legacy-szukitett differ only for a token that is
+ * gone, the main agent's answer cannot tell them apart, and `configured` (the .env's mode) decides between the two.
+ */
+export function modeFromStatuses(forL: number, forA: number, configured?: AccessMode): AccessMode | null {
+  if (forL === 401) {
+    if (forA === 403) return 'kikenyszerit'
+    if (forA === 404) return configured === 'naplo' || configured === 'legacy-szukitett' ? configured : null
+    return null
+  }
   for (const mode of ACCESS_MODES) {
     const probes = probesFor(mode, '2000-01-01')
     if (probes[0]!.expected === forL && probes[1]!.expected === forA) return mode
@@ -293,9 +304,25 @@ export interface SwitchOutcome {
   finalMode: AccessMode | null
 }
 
+/** Does this `.env` text revoke the shared token (LEGACY_DASHBOARD_TOKEN=ki, the last line wins, as src/env.ts reads)? */
+export function sharedTokenRevokedInEnv(envText: string): boolean {
+  let raw: string | undefined
+  for (const line of envText.split('\n')) {
+    const trimmed = line.trim()
+    if (!trimmed || trimmed.startsWith('#')) continue
+    const eq = trimmed.indexOf('=')
+    if (eq === -1 || trimmed.slice(0, eq).trim() !== 'LEGACY_DASHBOARD_TOKEN') continue
+    let value = trimmed.slice(eq + 1).trim()
+    if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) value = value.slice(1, -1)
+    raw = value
+  }
+  // the same rule as config.ts sharedTokenAccepted (this module reads no config): only `ki` revokes
+  return (raw ?? '').trim().toLowerCase() === 'ki'
+}
+
 async function probeAll(mode: AccessMode, deps: SwitchDeps): Promise<string[]> {
   const failed: string[] = []
-  for (const p of probesFor(mode, deps.today())) {
+  for (const p of probesFor(mode, deps.today(), sharedTokenRevokedInEnv(deps.readEnv()))) {
     const got = await deps.probe(p)
     if (got !== p.expected) failed.push(`${p.name} (${p.path}): ${got}, expected ${p.expected}`)
   }
@@ -351,7 +378,7 @@ export async function runSwitch(req: SwitchRequest, deps: SwitchDeps): Promise<S
   const failed = await probeAll(plan.to, deps)
   if (failed.length === 0) {
     deps.record(recordOf(deps, plan.kind, plan.from, plan.to, req, plan.preflight, 'ok'))
-    lines.push(`restarted; ${probesFor(plan.to, deps.today()).length} probes agree with ${plan.to}`)
+    lines.push(`restarted; ${probesFor(plan.to, deps.today(), sharedTokenRevokedInEnv(deps.readEnv())).length} probes agree with ${plan.to}`)
     return { ok: true, lines, plan, finalMode: plan.to }
   }
 

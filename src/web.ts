@@ -5,7 +5,7 @@ import { readEnvFile } from './env.js'
 import { tmpdir } from 'node:os'
 import { execFileSync } from 'node:child_process'
 import { runLsof } from './lsof.js'
-import { PROJECT_ROOT, WEB_HOST, DASHBOARD_PUBLIC_URL, DASHBOARD_ALLOWED_ORIGINS, MAIN_AGENT_ID, ACCESS_MODE_SETTING, ACROVELIQ_HOST, ACROVELIQ_PORT_SETTING, ACROVELIQ_BIND_SETTING } from './config.js'
+import { PROJECT_ROOT, WEB_HOST, DASHBOARD_PUBLIC_URL, DASHBOARD_ALLOWED_ORIGINS, MAIN_AGENT_ID, ACCESS_MODE_SETTING, LEGACY_DASHBOARD_TOKEN_SETTING, sharedTokenAccepted, ACROVELIQ_HOST, ACROVELIQ_PORT_SETTING, ACROVELIQ_BIND_SETTING } from './config.js'
 import { acroveliqAllows, acroveliqBindAddress, isAcroveliqRequest, parseAcroveliqHost, parseAcroveliqPort } from './web/acroveliq-host.js'
 import { loadOrCreateDashboardToken } from './web/dashboard-auth.js'
 import { resolveAuth, requiresAuth, isFederationWireEndpoint, type AuthResult } from './web/auth-gate.js'
@@ -115,6 +115,9 @@ export function startWebServer(port = 3420): http.Server {
   ensureDirs()
 
   const DASHBOARD_TOKEN = loadOrCreateDashboardToken()
+  // B3: the shared token revoked (LEGACY_DASHBOARD_TOKEN=ki) is matched nowhere, and its bootstrap URL is not printed
+  const SHARED_TOKEN_ACCEPTED = sharedTokenAccepted(LEGACY_DASHBOARD_TOKEN_SETTING)
+  if (!SHARED_TOKEN_ACCEPTED) logger.info('the shared dashboard token is revoked (LEGACY_DASHBOARD_TOKEN=ki): agents use their own tokens')
   // the access check's position, once (acrovelIQ P0-1, PR 3b)
   const access = parseAccessMode(ACCESS_MODE_SETTING)
   if (access.problem) logger.error(access.problem)
@@ -188,7 +191,7 @@ export function startWebServer(port = 3420): http.Server {
     // fleet curl call keeps working with users present or absent. requiresAuth()
     // decides whether a missing principal is a 401 (gated /api/* + fleet
     // manifest) or a public probe (auth status/login, avatars).
-    const auth: AuthResult = resolveAuth(req, url, path, method, DASHBOARD_TOKEN)
+    const auth: AuthResult = resolveAuth(req, url, path, method, DASHBOARD_TOKEN, SHARED_TOKEN_ACCEPTED)
     if (requiresAuth(path, method) && auth.kind === 'none') {
       if (isFederationWireEndpoint(path, method)) {
         // 401s are otherwise silent; federation-endpoint auth failures are the
@@ -358,6 +361,10 @@ export function startWebServer(port = 3420): http.Server {
     // structured log would otherwise carry a root-equivalent credential.
     // Print the bootstrap URL directly to stderr instead so it shows in the
     // interactive terminal but does not land in the pino log stream.
+    if (!SHARED_TOKEN_ACCEPTED) {
+      process.stderr.write(`\nDashboard: http://127.0.0.1:${port}/ (log in with a dashboard user; the shared token is revoked)\n\n`)
+      return
+    }
     const bootstrapUrl = `http://127.0.0.1:${port}/?token=${DASHBOARD_TOKEN}`
     process.stderr.write(
       `\nDashboard access URL (paste into browser, token is stored afterward):\n  ${bootstrapUrl}\n\n`
