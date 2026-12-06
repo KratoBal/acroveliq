@@ -36,12 +36,12 @@ akkor az éles, ha a próba-sor (lent) minden sora zöld rajta.
 | `kep <kulcs>` | a futó konténer FIX mezői egy sorban: név, kép-hivatkozás (a commit-címke), kép-azonosító, létrehozás, indulás, állapot, újraindítási szám, egészség. A sablont a kapu építi; a `Config.Env`, `Mounts`, `Cmd`, `Entrypoint` és a `Labels` nincs benne. A kulcs az `app-log` listája; a stage gépen nincs lista (a stage alkalmazások nevei Balázs adatai), ott elutasítva | éles |
 | `hosti-kep <projekt>`, `hosti-naplo <projekt> [sorok]` | a hosti végrehajtó két olvasó igéje (`docs/hosti-vegrehajto.md`): a projekt kép- és konténer-mezői, illetve szolgáltatásainak naplója (1 és 1000 sor között, alapból 200) a `naplo-szuro`n át; a kapu csak az alakot ellenőrzi | éles |
 | `restore-probe` | eldobható `postgres:16-alpine` hálózat nélkül, memória-, CPU- és folyamat-korláttal, a dump a stdin-ről, egy rögzített számláló-lekérdezés, utána törlés; a képet a kapu nem tölti le | stage |
-| `backup-db <kulcs> <adatbázis> <felhasználó>` | `~/backups/<adatbázis>/<mai dátum>.dump`, utána `pg_restore --list` szám | mindkettő |
+| `backup-db <kulcs> <adatbázis> <felhasználó>` | `~/backups/<adatbázis>/<mai dátum>.dump`, utána `pg_restore --list` szám. **Atomikus** (B57): a dump előbb `.part` fájlba megy, a tartalomjegyzéke > 0 kell legyen, és csak akkor kerül `mv -n`-nel a helyére; a mai ÉP mentést nem írja felül (egy második futás a meglévőt jelenti), a mai HIBÁS (üres tartalomjegyzékű) fájlt viszont újra elkészíti; a fájl 0600. **Következmény (barracuda, #483): a `backup-db` a NAP mentése, nem friss pillanatkép**: egy második futás ugyanazon a napon a reggeli dumpot adja vissza, tehát aki egy kockázatos lépés (migráció, kézi adatjavítás) ELŐTT friss mentést akar, ezzel nem kap; ahhoz később külön nevű ige kell (például `backup-db-most`, időbélyeges fájlnévvel). Ma a `backup-db`-t csak a napi ütemezett feladat hívja | mindkettő |
 | `backup-docstore` | hetente egy TELJES csomag (`<nap>.full.tar.gz`), a többi napon csak a KÜLÖNBSÉG a héthez képest (`<nap>.diff.tar.gz`), és minden nap a tár teljes listája (`<nap>.lista`), a fájlszám egyezésével; lásd „A dokumentumtár mentése” | éles |
 | `backup-get dump <adatbázis> <dátum>`, `backup-get docstore <dátum> full\|diff\|lista` | egy meglévő mentés a stdout-ra (a `docstore <dátum>` rész nélkül a váltás előtti napok egyetlen `<dátum>.tar.gz` csomagja) | ahol a mentés készül |
 | `backup-sum dump <adatbázis> <dátum>`, `backup-sum docstore <dátum> full\|diff\|lista` | ugyanannak a mentésnek a sha256-ja és mérete | ahol a mentés készül |
 | `backup-put dump <adatbázis> <dátum> <sha256>`, `backup-put docstore <dátum> full\|diff\|lista <sha256>` | a stdin előbb ideiglenes fájlba, és csak akkor lesz a `~/backups/tavoli/` alatti végleges másolat, ha a sha256-ja a forrásé; eltérésnél törli és hibával lép ki. Csak a mai vagy a tegnapi dátum, legfeljebb 2 GB, és csak ha a lemezen a korlát kétszerese szabad; meglévőt soha nem ír felül | a másik gép |
-| `backup-prune` | a dumpok 14, a dokumentumtár napi különbségei (és a váltás előtti napi csomagok) 7, a heti teljes csomagjai és a listák 14 nap után törlődnek: amíg egy különbség megvan, a teljese is | mindkettő |
+| `backup-prune` | (a `.part` fájlokat egy nap után is törli) a dumpok 14, a dokumentumtár napi különbségei (és a váltás előtti napi csomagok) 7, a heti teljes csomagjai és a listák 14 nap után törlődnek: amíg egy különbség megvan, a teljese is | mindkettő |
 
 A konténert a kapu a neve **elejéből** oldja fel (a Coolify az alkalmazás uuid-jával kezdi), a
 futók közül, így egy újratelepítés után is megtalálja.
@@ -552,7 +552,7 @@ install -o root -g root -m 0644 /tmp/quote-templates-sync.mjs /usr/local/lib/fle
 install -o root -g root -m 0755 /tmp/naplo-szuro.py /usr/local/lib/fleet-gate/naplo-szuro
 install -o root -g root -m 0755 /tmp/docstore-csomag.py /usr/local/lib/fleet-gate/docstore-csomag
 install -o root -g root -m 0755 /tmp/docstore-visszaallit.py /usr/local/lib/fleet-gate/docstore-visszaallit
-echo 'a9238381b90486f72a6da0de333b767e9451a071c65137267d71ac9e0e5c58b2  /usr/local/sbin/fleet-gate' | sha256sum -c
+echo '28a733db64e7d5372a4019f6da78f499864ba0916872c298d26edcb48bd94837  /usr/local/sbin/fleet-gate' | sha256sum -c
 echo 'd958d5a4050ebbf52610ca70f3574a3e572bf349751fbd7b011411a68a322834  /usr/local/lib/fleet-gate/quote-templates-sync.mjs' | sha256sum -c
 echo '0508545f523d15461b0e9224fcc626f4ad51c09d3a127f2bdd042f6ad0752caa  /usr/local/lib/fleet-gate/naplo-szuro' | sha256sum -c
 echo 'd91fb3d777553d9b8a928e8dadc215a0b479a5c8b93d8c61f9d78b86ac2effdb  /usr/local/lib/fleet-gate/docstore-csomag' | sha256sum -c

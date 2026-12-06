@@ -24,7 +24,7 @@
 //     of the last applied list, or more than its cap in one run; the expiry day not alive through itself.
 import { describe, it, expect, afterAll } from 'vitest'
 import { spawnSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { createHash } from 'node:crypto'
@@ -73,8 +73,8 @@ function world(host: string) {
   "ps --format {{.Names}}") printf '%s\\n' ${OS_DB}-163020 ${AI_DB}-091011 ${STAGE_OS_DB}-200500 ${API}-120000 coolify-db xdfswedgxuehokvymhjotpfs-1 ${WEB}-120100 ;;
   "ps -a --format {{.Names}}") printf '%s\\n' restore-proba-ai-old coolify-db ;;
   "ps --format {{.Names}}|{{.Image}}|{{.Status}}") echo "${OS_DB}-163020|img|Up" ;;
-  *" pg_dump "*) printf 'DUMPDATA' ;;
-  *" pg_restore --list"|*" pg_restore -l") cat > /dev/null; printf '1; a\\n2; b\\n3; c\\n' ;;
+  *" pg_dump "*) if [ -f "${dir}/dump-fail" ]; then printf 'HALF'; exit 1; elif [ -f "${dir}/dump-broken" ]; then printf 'BROKEN'; else printf 'DUMPDATA'; fi ;;
+  *" pg_restore --list"|*" pg_restore -l") body="$(cat)"; if [ "$body" = BROKEN ]; then :; else printf '1; a\\n2; b\\n3; c\\n'; fi ;;
   *" pg_restore --no-owner "*) cat > /dev/null ;;
   *" tar -C /data -cf - document-store") tar -C "${store}" -cf - document-store ;;
   *" find /data/document-store -type f") find "${store}/document-store" -type f ;;
@@ -388,6 +388,74 @@ describe('fleet-gate: what passes', () => {
       [db.code, db.out.trim(), docs.code, docs.out.trim().split(' ').slice(2), got.out, [hash, bytes], put.code, again.code, stored, docsPut.code, old.code, leftovers],
       'GATE-BACKUP',
     ).toEqual([0, 'acropora 8 3', 0, ['2', '2', 'full', '2'], 'DUMPDATA', [sha('DUMPDATA'), '8'], 0, 2, 'DUMPDATA', 0, 2, ''])
+  })
+
+  /*
+    backup-db IS ATOMIC (B57, task b57-backup-db-atomikus). WHAT TURNS THIS RED: a good dump of today written over by a second run
+    (the old `pg_dump > file`); a dump that dies halfway, or has an empty table of contents, becoming today's file (or leaving a
+    `.part` file); a broken file of today that cannot be replaced by a good dump; a failing run damaging the file that was there;
+    a stale `.part` file the prune does not remove.
+  */
+  it('GATE-BACKUP-DB-NOOVERWRITE: a good dump of today is reported, not dumped again and not written over', () => {
+    const p = world(PROD)
+    const file = join(p.backups, 'acropora', `${today()}.dump`)
+    const first = p.run(`backup-db ${OS_DB} acropora acropora`)
+    writeFileSync(file, 'DUMPDATA-DER-ELSO-NAPI-JO-MENTES') // a good dump (its table of contents is read by the stub)
+    const second = p.run(`backup-db ${OS_DB} acropora acropora`)
+    const dumps = second.calls.filter((c) => c.includes('[pg_dump]')).length
+    const parts = spawnSync('find', [p.backups, '-name', '*.part*'], { encoding: 'utf-8' }).stdout.trim()
+    expect(
+      [first.code, second.code, second.out.trim(), readFileSync(file, 'utf-8'), dumps, second.err.includes('nem írom felül'), parts],
+      'GATE-BACKUP-DB-NOOVERWRITE',
+    ).toEqual([0, 0, 'acropora 32 3', 'DUMPDATA-DER-ELSO-NAPI-JO-MENTES', 0, true, ''])
+  })
+
+  it('GATE-BACKUP-DB-HALFWAY: a dump that dies halfway, or has an empty table of contents, never becomes today\'s file and leaves nothing', () => {
+    for (const [flag, label] of [['dump-fail', 'died halfway'], ['dump-broken', 'empty table of contents']] as const) {
+      const p = world(PROD)
+      writeFileSync(join(p.dir, flag), '')
+      const r = p.run(`backup-db ${OS_DB} acropora acropora`)
+      const file = join(p.backups, 'acropora', `${today()}.dump`)
+      const left = spawnSync('find', [p.backups, '-name', '*.part*'], { encoding: 'utf-8' }).stdout.trim()
+      expect([r.code, existsSync(file), left], `GATE-BACKUP-DB-HALFWAY (${label})`).toEqual([1, false, ''])
+    }
+  })
+
+  it('GATE-BACKUP-DB-BROKEN: a broken file of today is replaced by a good dump, and a failing run leaves it as it was', () => {
+    const p = world(PROD)
+    const file = join(p.backups, 'acropora', `${today()}.dump`)
+    mkdirSync(join(p.backups, 'acropora'), { recursive: true })
+    writeFileSync(file, 'BROKEN') // a dump that died halfway under the old rule
+    writeFileSync(join(p.dir, 'dump-fail'), '')
+    const failing = p.run(`backup-db ${OS_DB} acropora acropora`)
+    const afterFail = readFileSync(file, 'utf-8')
+    rmSync(join(p.dir, 'dump-fail'))
+    const good = p.run(`backup-db ${OS_DB} acropora acropora`)
+    const left = spawnSync('find', [p.backups, '-name', '*.part*'], { encoding: 'utf-8' }).stdout.trim()
+    expect(
+      [failing.code, afterFail, good.code, good.out.trim(), readFileSync(file, 'utf-8'), left],
+      'GATE-BACKUP-DB-BROKEN',
+    ).toEqual([1, 'BROKEN', 0, 'acropora 8 3', 'DUMPDATA', ''])
+  })
+
+  it('GATE-BACKUP-DB-MODE: the dump file is not group- or world-readable (it holds password hashes)', () => {
+    const p = world(PROD)
+    p.run(`backup-db ${OS_DB} acropora acropora`)
+    expect(statSync(join(p.backups, 'acropora', `${today()}.dump`)).mode & 0o777, 'GATE-BACKUP-DB-MODE').toBe(0o600)
+  })
+
+  it('GATE-BACKUP-PRUNE-PART: the prune removes a `.part` file a killed run left a day ago, and keeps a fresh one', () => {
+    const p = world(PROD)
+    const dir = join(p.backups, 'acropora')
+    mkdirSync(dir, { recursive: true })
+    const stale = join(dir, '2026-01-01.dump.part.AbCdEf')
+    const fresh = join(dir, `${today()}.dump.part.GhIjKl`)
+    writeFileSync(stale, 'x')
+    writeFileSync(fresh, 'y')
+    const old = new Date(Date.now() - 3 * 86400 * 1000)
+    utimesSync(stale, old, old)
+    const r = p.run('backup-prune')
+    expect([r.code, existsSync(stale), existsSync(fresh)], 'GATE-BACKUP-PRUNE-PART').toEqual([0, false, true])
   })
 
   it('GATE-BACKUP-INTACT: a copy whose sha256 is not the source\'s (cut off halfway, or another file) is thrown away, and the right one can still come', () => {
