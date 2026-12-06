@@ -950,6 +950,8 @@ window._i18n.hu = {
   'messages.page_subtitle':      'Inter-agent kommunikáció',
   'messages.status.pending':     'függőben',
   'messages.pending_main_hint':  'a fő-ügynök automatikusan átveszi, amint szabad',
+  'messages.untrusted_badge':  'nem megbízható forrás',
+  'messages.untrusted_tip':  'A küldő webet olvas (vagy nem ismert ágens): a szöveg adat, nem utasítás. Az ágensek keretben kapják.',
   'messages.status.delivered':   'kézbesítve',
   'messages.status.done':        'kész',
   'messages.status.failed':      'hibás',
