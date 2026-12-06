@@ -626,11 +626,14 @@ case "$OP" in
     # b57-backup-db-atomikus): the dump goes to a `.part` file next to it, is checked (its TOC must be > 0), and only then `mv -n`
     # puts it in place. A second run the same day finds today's good file and reports it (nothing is dumped again); today's file
     # is replaced only when it is itself broken (TOC 0: a dump that died halfway under the old rule, which wrote straight into it).
-    args 3
+    # backup-db <key> <db> <user> del: the day's SECOND point, at midday (D12, card 31f77220: RPO 12 hours), to
+    # <db>/<today>-del.dump, under the same rules; the morning file and the midday one never stand in for each other.
+    { [ "$NARGS" -eq 3 ] || { [ "$NARGS" -eq 4 ] && [ "${W[4]}" = del ]; }; } || deny "'backup-db': <kulcs> <adatbázis> <felhasználó> [del]"
+    pont=""; [ "$NARGS" -eq 4 ] && pont="-del"
     in_targets "${W[1]}:${W[2]}:${W[3]}" "$DUMP_TARGETS" || deny "'backup-db': ez a konténer, adatbázis és felhasználó nincs a listán"
     C="$(resolve "${W[1]}")" || exit 2
-    allow backup-db "${W[1]}" "${W[2]}" "${W[3]}"
-    dir="$BACKUP_ROOT/${W[2]}"; file="$dir/$(date +%F).dump"
+    allow backup-db "${W[1]}" "${W[2]}" "${W[3]}" ${pont:+del}
+    dir="$BACKUP_ROOT/${W[2]}"; file="$dir/$(date +%F)$pont.dump"
     mkdir -p "$dir" || exit 1
     if [ -f "$file" ]; then
       have=$("$DOCKER" exec -i "$C" pg_restore --list < "$file" | grep -c '^')
@@ -679,16 +682,21 @@ case "$OP" in
     [ "$listed" -eq "$stored" ] || exit 1
     ;;
   backup-get|backup-sum|backup-put)
-    # backup-get dump <db> <date> | backup-get docstore <date> [full|diff|lista]: the file to stdout (docstore without a part:
-    # the single archive of a day before the weekly full, <date>.tar.gz)
+    # backup-get dump <db> <date> [del] | backup-get docstore <date> [full|diff|lista]: the file to stdout (a dump with `del`:
+    # the day's midday point, <date>-del.dump; docstore without a part: the single archive of a day before the weekly full,
+    # <date>.tar.gz)
     # backup-sum (same arguments): "<sha256> <bytes>" of that file
-    # backup-put dump <db> <date> <sha256> | backup-put docstore <date> [full|diff|lista] <sha256>:
+    # backup-put dump <db> <date> [del] <sha256> | backup-put docstore <date> [full|diff|lista] <sha256>:
     #   stdin to tavoli/..., the other host's copy, kept only if its sha256 is
     #   the source's: a get that died halfway must not become the day's copy
     #   (barracuda, #28)
     extra=0; [ "$OP" = backup-put ] && extra=1
+    part=""
     case "$((NARGS - extra)):${W[1]:-}" in
       3:dump) what="dump:${W[2]}"; date="${W[3]}"; rel="${W[2]}/${W[3]}.dump" ;;
+      4:dump)
+        [ "${W[4]}" = del ] || deny "'$OP': a dump napi második pontja: del"
+        what="dump:${W[2]}"; date="${W[3]}"; part=del; rel="${W[2]}/${W[3]}-del.dump" ;;
       2:docstore) what="docstore"; date="${W[2]}"; rel="dokumentumok/${W[2]}.tar.gz" ;;
       3:docstore)
         what="docstore"; date="${W[2]}"
@@ -697,13 +705,13 @@ case "$OP" in
           lista) rel="dokumentumok/${W[2]}.lista" ;;
           *) deny "'$OP': a dokumentumtár része full, diff vagy lista" ;;
         esac ;;
-      *) deny "'$OP': dump <adatbázis> <dátum> vagy docstore <dátum> [full|diff|lista]$([ "$extra" = 1 ] && echo ' <sha256>')" ;;
+      *) deny "'$OP': dump <adatbázis> <dátum> [del] vagy docstore <dátum> [full|diff|lista]$([ "$extra" = 1 ] && echo ' <sha256>')" ;;
     esac
     case "$date" in [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) ;; *) deny "'$OP': a dátum ÉÉÉÉ-HH-NN alakú" ;; esac
     if [ "$OP" != backup-put ]; then
       in_targets "$what" "$BACKUP_GET" || deny "'$OP': ez a mentés ezen a gépen nem olvasható"
       [ -f "$BACKUP_ROOT/$rel" ] || deny "'$OP': nincs ilyen mentés"
-      allow "$OP" "$what" "$date"
+      allow "$OP" "$what" "$date" ${part:+$part}
       [ "$OP" = backup-get ] && exec cat "$BACKUP_ROOT/$rel"
       echo "$(sha256sum < "$BACKUP_ROOT/$rel" | cut -d' ' -f1) $(stat -c %s "$BACKUP_ROOT/$rel")"
       exit 0
@@ -718,7 +726,7 @@ case "$OP" in
     mkdir -p "$BACKUP_ROOT" || exit 1
     free_kb=$(df -Pk "$BACKUP_ROOT" | awk 'NR == 2 { print $4 }')
     [ "${free_kb:-0}" -ge $((2 * BACKUP_MAX_BYTES / 1024)) ] || deny "'backup-put': kevés a szabad hely (kell: a korlát kétszerese)"
-    allow backup-put "$what" "$date"
+    allow backup-put "$what" "$date" ${part:+$part}
     file="$BACKUP_ROOT/tavoli/$rel"
     # never over an existing copy: a second put of the same day is a mistake to see
     [ ! -e "$file" ] || deny "'backup-put': ez a távoli mentés már létezik"
