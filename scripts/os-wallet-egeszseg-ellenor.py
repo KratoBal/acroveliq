@@ -51,6 +51,8 @@ RIASZT, KUSZOBOKKAL ES INDOKKAL (a kuszobok a fajl elejen allo allandok):
      A mobil APNs kulcs (.p8) nem tanusitvany, ennek nincs lejarata, ez nem resze.
 
 AMIT NEM RIASZT (kimondva, hogy ne az legyen a kerdes):
+  - A GOOGLE OSZTALY not_found, AMIG MEG NEM VOLT SIKERES FRISSITES: az OK sor kimondja a miertet (az osztalyt az elso Google-mentes hozza letre).
+    A 'soha nem letezett' es az 'eltunt' csak elozmeny alapjan kulonboztetheto meg; a vegpont a Google-mentesek szamat nem adja.
   - A KIKAPCSOLT WALLET (`switches.walletEnabled` hamis): alapbol OK, a sor vegen "Wallet KI" jelzessel. SZANDEKOS: a figyelo nem tudhatja,
     hogy a kikapcsolas szandekos-e (egy meg nem eloesitett vagy szandekosan leallitott Wallet is igy nez ki). Ahol a Wallet elesben BE KELL,
     hogy legyen (a telepites utan elveszett kornyezeti valtozo ugyanigy nez ki), az utemezes a `--wallet-be-kell` kapcsolot adja: akkor a
@@ -194,6 +196,10 @@ def itelet(summary, require_wallet=False):
         alerts.append('a Wallet ki van kapcsolva (switches.walletEnabled hamis), pedig be kell legyen')
     registrations = (summary.get('apple') or {}).get('registrations') or {}
     glast_text = f'{glast.get("outcome")} {glast.get("at")}' if glast else 'meg nem volt'
+    if glast and glast.get('outcome') == 'not_found':
+        # only reachable without an earlier success (the rule above alerts otherwise): said in the line so that an OK next to a not_found is
+        # not read as a missed alarm (acrobot, task wallet-google-not-found)
+        glast_text += ' (meg nem volt sikeres frissites: az osztalyt az elso Google-mentes hozza letre, ez nem riasztas)'
     ok_line = (
         f'OK wallet: Apple push 24 oran {_int(day.get("runs"))} kor, {_int(day.get("sent"))} elkuldve, {failed} hiba, '
         f'{_int(day.get("removed"))} torolt regisztracio; regisztralt eszkoz {_int(registrations.get("devices"))} '
