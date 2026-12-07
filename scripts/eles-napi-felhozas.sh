@@ -45,6 +45,10 @@
 #         legutobbi meres ota (store/eles-felhozas/medusa-ref.txt): az eles vetites elindult, Balazs szava kell.
 #      Az elfogado lepes a megallas szovegeben all. Ha nincs meg mentett allapot, a szkript most menti, es
 #      ezen az egyetlen futason megall (egy --nez futas is menti: az csak helyi fajl, nem telepites).
+#   6. (A KIADAS UTAN, nem kapu) AZ ELES MEDIATAR UTO-ELLENORZESE (acrobot, task mediatar-eles-utoellenorzes, 2026-12-07): a deploy utan
+#      scripts/lib/mediatar_eles_utoellenorzes.py csak olvas az eles OS-en a flotta admin fiokkal (album lista, az elso album keresese >0 talalat, egy
+#      belyegkep 200; a belepesen kivul POST nincs). Piros VAGY nem futtathato: agent-msg acrobotnak es naplo, DE A KIADAS NEM ALL MEG (mar kiment);
+#      a lelet a KESZ sor mellett all. A jelszo a store/.os-flotta-jelszo fajlbol jon futaskor, soha nem irodik ki.
 #   (az eles lemezt ez a szkript NEM meri: a flotta ssh-ja az eles gepen csak docker ps-t futtathat;
 #    a lemez-figyeles kulon utemezes)
 # Utana: api -> varja a finished allapotot es az eles /health commit = S; csak akkor web es partner.
@@ -296,5 +300,21 @@ R=$(deploy_wait $PARTNER_UUID) || { unpin_all; stop "az eles partner telepitese:
 say "partner: $R"
 unpin_all
 say "KESZ: az eles OS ${P:0:12} -> ${S:0:12} ($AHEAD commit, $NMIG migracio)"
-bash "$HERE/daily-log.sh" acrobot "Eles napi felhozas" "Kesz: az eles OS (api, web, partner) ${P:0:12} -> ${S:0:12}, $AHEAD commit, $NMIG bovito migracio. A commerce nem resze." >/dev/null 2>&1
+
+# 6. the live Mediatar after the rollout (see 6 above): read-only; red or unable to run messages acrobot and logs, and the rollout is NOT stopped
+# (it has gone out). MEDIATAR_ELES_UTO_STANDIN: only the test points it at a stand-in.
+UTO=(python3 -B "$HERE/lib/mediatar_eles_utoellenorzes.py")
+[ -z "${MEDIATAR_ELES_UTO_STANDIN:-}" ] || UTO=(bash "$MEDIATAR_ELES_UTO_STANDIN")
+"${UTO[@]}" > "$WORK/uto.txt" 2>&1; UTO_RC=$?
+if [ "$UTO_RC" = 0 ]; then
+  UTO_NOTE="Mediatar eles utoellenorzes: $(tail -n 1 "$WORK/uto.txt")."
+  say "$UTO_NOTE"
+else
+  UTO_FIND="$(grep -E '^(RED|NEM FUTOTT)' "$WORK/uto.txt" | head -c 600 | tr '\n' ' ')"
+  UTO_NOTE="Mediatar ELES UTOELLENORZES PIROS (kilepes $UTO_RC): $UTO_FIND"
+  say "$UTO_NOTE"
+  printf '%s\n' "[ELES-UTOELLENORZES] A kiadas kiment (${S:0:12}), de az eles Mediatar nem jo: $UTO_FIND  A felhozas nem allt meg. Naplo: store/eles-napi-felhozas.log" > "$WORK/uto-msg.txt"
+  bash "$HERE/agent-msg.sh" acrobot acrobot - < "$WORK/uto-msg.txt" >/dev/null 2>&1
+fi
+bash "$HERE/daily-log.sh" acrobot "Eles napi felhozas" "Kesz: az eles OS (api, web, partner) ${P:0:12} -> ${S:0:12}, $AHEAD commit, $NMIG bovito migracio. A commerce nem resze. $UTO_NOTE" >/dev/null 2>&1
 exit 0

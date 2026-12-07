@@ -168,6 +168,7 @@ describe('eles-napi-felhozas.sh', () => {
     pinRead?: { api?: string; web?: string; partner?: string } // what Coolify returns for git_commit_sha
     webAfter?: string | null // the production web's /health commit after its deploy
     smoke?: { code: number; out: string } // the Mediatar smoke's stand-in: its exit code and what it prints; default green
+    uto?: { code: number; out: string } // the LIVE Mediatar check's stand-in (after the rollout); default green
   }
   let n = 0
   const run = (w: World = {}) => {
@@ -215,7 +216,9 @@ describe('eles-napi-felhozas.sh', () => {
     mkdirSync(join(scripts, 'host'), { recursive: true })
     for (const f of ['eles-napi-felhozas.sh', 'lib/migracio_kapu.py', 'lib/github-token.sh', 'host/known_hosts'])
       writeFileSync(join(scripts, f), readFileSync(join(process.cwd(), 'scripts', f)))
-    for (const f of ['agent-msg.sh', 'daily-log.sh']) writeFileSync(join(scripts, f), `echo "${f} $*" >> '${calls}'\n`)
+    const msgs = join(dir, 'msgs.txt')
+    writeFileSync(join(scripts, 'agent-msg.sh'), `echo "agent-msg.sh $*" >> '${calls}'\ncat >> '${msgs}'\n`)
+    writeFileSync(join(scripts, 'daily-log.sh'), `echo "daily-log.sh $*" >> '${calls}'\n`)
     writeFileSync(join(bin, 'curl'), `#!/usr/bin/env bash
 m=GET; u=
 while [ $# -gt 0 ]; do case "$1" in -X) m=$2; shift 2;; -H|-d|--max-time) shift 2;; http*) u=$1; shift;; *) shift;; esac; done
@@ -234,8 +237,12 @@ exit 0
     const smoke = w.smoke ?? { code: 0, out: 'OK a megosztott album listazva van\nSMOKE ok=6 red=0' }
     const smokeRan = join(dir, 'smoke-ran.txt')
     writeFileSync(join(dir, 'smoke-standin.sh'), `echo ran >> '${smokeRan}'\ncat <<'KESZ'\n${smoke.out}\nKESZ\nexit ${smoke.code}\n`)
+    // the live check after the rollout: a stand-in too (the real one is tested on its own); it notes that it ran
+    const uto = w.uto ?? { code: 0, out: 'OK az eles Mediatar albumai listazva vannak\nELES-UTOELLENORZES ok=3 red=0' }
+    const utoRan = join(dir, 'uto-ran.txt')
+    writeFileSync(join(dir, 'uto-standin.sh'), `echo ran >> '${utoRan}'\ncat <<'KESZ'\n${uto.out}\nKESZ\nexit ${uto.code}\n`)
     const log = join(dir, 'log.txt')
-    const env: NodeJS.ProcessEnv = { ...process.env, PATH: `${bin}:${process.env.PATH}`, ELES_FELHOZAS_LOG: log, ELES_FELHOZAS_ALLAPOT: allapot, MEDIATAR_SMOKE_STANDIN: join(dir, 'smoke-standin.sh') }
+    const env: NodeJS.ProcessEnv = { ...process.env, PATH: `${bin}:${process.env.PATH}`, ELES_FELHOZAS_LOG: log, ELES_FELHOZAS_ALLAPOT: allapot, MEDIATAR_SMOKE_STANDIN: join(dir, 'smoke-standin.sh'), MEDIATAR_ELES_UTO_STANDIN: join(dir, 'uto-standin.sh') }
     delete env.FLEET_GITHUB_APP
     const r = spawnSync('bash', [join(scripts, 'eles-napi-felhozas.sh'), ...(w.live ? [] : ['--nez'])], { env, encoding: 'utf-8' })
     const lines = existsSync(log) ? readFileSync(log, 'utf-8').trim().split('\n') : ['']
@@ -247,6 +254,8 @@ exit 0
       calls: callLines.map((l) => l.replace(/^(\w+) https?:\/\/[^/]+\/api\/v1\//, '$1 ').replace(/^(\w+) https?:\/\//, '$1 ')),
       allapot,
       smokeRan: existsSync(smokeRan),
+      utoRan: existsSync(utoRan),
+      msgs: existsSync(msgs) ? readFileSync(msgs, 'utf-8') : '',
       leaked: readFileSync(log, 'utf-8').includes('TITOK-ERTEK') || r.stdout.includes('TITOK-ERTEK'),
       log: existsSync(log) ? readFileSync(log, 'utf-8') : '',
     }
@@ -465,7 +474,8 @@ exit 0
       },
       'ELES-FELHOZAS-TELEPIT',
     ).toEqual({
-      ok: { code: 0, last: `KESZ: az eles OS ${P.slice(0, 12)} -> ${s12} (3 commit, 1 migracio)`, deploys: [APPS.api, APPS.web, APPS.partner], unpinned: 6 },
+      // the live Mediatar check runs after the KESZ line (its own test below), so its line is the last one now
+      ok: { code: 0, last: 'Mediatar eles utoellenorzes: ELES-UTOELLENORZES ok=3 red=0.', deploys: [APPS.api, APPS.web, APPS.partner], unpinned: 6 },
       webOther: {
         code: 1,
         last: `MEGALLT: a web telepites utan az eles web /health commit cccccccccccccccccccccccccccccccccccccccc, nem ${s12} (az API mar ${s12}, a partner nem telepult)`,
@@ -512,6 +522,43 @@ exit 0
         last: 'MEGALLT: a Mediatar megosztott-album smoke nem futtathato, igy nem tudni, hogy a Mediatar az eles alakban mukodik: NEM FUTOTT: a smoke jelszo-fajlja nem olvashato (admin-password: No such file or directory)',
       },
       earlyNoBaseline: false,
+    })
+  })
+
+  // THE LIVE MEDIATAR AFTER THE ROLLOUT (acrobot, task mediatar-eles-utoellenorzes, 2026-12-07): a read-only check of the live Mediatar runs after
+  // the deploy (here a stand-in; the real one is tested on its own). It does NOT stop the rollout (it has gone out): red or unable to run messages
+  // acrobot and logs, and the finding stands beside the KESZ line in the daily log. WHAT TURNS IT RED: a red or unrunnable check that stays silent,
+  // or one that makes the rollout exit non-zero; the finding missing from the message or the daily log; the check running on --nez, when there is
+  // nothing to bring up, or after a rollout that stopped (nothing went out then).
+  it('ELES-FELHOZAS-ELES-MEDIATAR-UTO: green is logged beside KESZ; red or unrunnable messages acrobot and logs, and the rollout still ends 0', () => {
+    const green = run({ live: true })
+    const red = run({ live: true, uto: { code: 1, out: 'OK az eles Mediatar albumai listazva vannak\nRED az elso album keresese kepeket ad (ezzel nyilik a Mediatar): talalat: 0 (HTTP 200)\nELES-UTOELLENORZES ok=2 red=1' } })
+    const cannot = run({ live: true, uto: { code: 2, out: 'NEM FUTOTT: az eles flotta jelszo-fajlja nem olvashato (.os-flotta-jelszo: Permission denied)' } })
+    const daily = (r: ReturnType<typeof run>) => r.calls.filter((l) => l.startsWith('daily-log.sh')).join('|')
+    const told = (r: ReturnType<typeof run>) => r.calls.some((l) => l.startsWith('agent-msg.sh'))
+    expect(
+      {
+        green: { code: green.code, ran: green.utoRan, told: told(green), kesz: green.log.includes('KESZ: az eles OS'), note: daily(green).includes('Mediatar eles utoellenorzes: ELES-UTOELLENORZES ok=3 red=0.') },
+        red: {
+          code: red.code,
+          told: told(red),
+          msg: red.msgs.includes('[ELES-UTOELLENORZES] A kiadas kiment (' + s12 + ')') && red.msgs.includes('RED az elso album keresese kepeket ad') && red.msgs.includes('A felhozas nem allt meg'),
+          logged: red.log.includes('Mediatar ELES UTOELLENORZES PIROS (kilepes 1)'),
+          note: daily(red).includes('PIROS'),
+        },
+        cannot: { code: cannot.code, told: told(cannot), msg: cannot.msgs.includes('NEM FUTOTT: az eles flotta jelszo-fajlja nem olvashato'), logged: cannot.log.includes('(kilepes 2)') },
+        notRun: {
+          nez: run({}).utoRan,
+          nothingToDo: run({ live: true, eles: S }).utoRan,
+          stopped: run({ live: true, webAfter: 'c'.repeat(40) }).utoRan,
+        },
+      },
+      'ELES-FELHOZAS-ELES-MEDIATAR-UTO',
+    ).toEqual({
+      green: { code: 0, ran: true, told: false, kesz: true, note: true },
+      red: { code: 0, told: true, msg: true, logged: true, note: true },
+      cannot: { code: 0, told: true, msg: true, logged: true },
+      notRun: { nez: false, nothingToDo: false, stopped: false },
     })
   })
 
