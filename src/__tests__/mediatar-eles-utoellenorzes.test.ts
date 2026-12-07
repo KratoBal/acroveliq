@@ -1,0 +1,133 @@
+// scripts/lib/mediatar_eles_utoellenorzes.py, the read-only check of the LIVE Mediatar that eles-napi-felhozas.sh runs after the production rollout
+// (acrobot, task mediatar-eles-utoellenorzes, 2026-12-07). It runs as written, against a fake OS API on localhost: this test never touches the live
+// OS. WHAT TURNS THIS RED: the live shape that was empty on 2026-12-07 (albums listed but the first album's search finding nothing, no albums, a
+// thumbnail that is not 200, an album id that is not in the library) passing; the right shape failing; anything but the login being a write; a
+// check that could not run (no password file, login refused, a host that is not the live one, an unreachable OS) answering anything but exit 2;
+// the password or the session cookie reaching the output.
+import { describe, it, expect, afterAll } from 'vitest'
+import { execFile } from 'node:child_process'
+import { createServer, type Server } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+
+const CHECK = join(process.cwd(), 'scripts', 'lib', 'mediatar_eles_utoellenorzes.py')
+const root = mkdtempSync(join(tmpdir(), 'mediatar-eles-'))
+const PASSWORD = 'eles-titkos-jelszo-789'
+const COOKIE = 'sess-ELES-suti-321'
+afterAll(() => rmSync(root, { recursive: true, force: true }))
+writeFileSync(join(root, 'jelszo'), `${PASSWORD}\n`)
+
+const ALBUM_ID = '22222222-2222-4222-8222-222222222222'
+const PICTURES = Array.from({ length: 3 }, (_, i) => ({ id: `00000000-0000-4000-8000-00000000000${i}` }))
+type World = { loginStatus?: number; albums?: { id: string; name: string }[]; albumItems?: object[]; thumbStatus?: number }
+
+const serve = async (w: World): Promise<{ server: Server; base: string; seen: string[] }> => {
+  const seen: string[] = []
+  const server = createServer((req, res) => {
+    const url = new URL(req.url ?? '/', 'http://x')
+    seen.push(`${req.method} ${url.pathname}${url.search}`)
+    const json = (status: number, body: unknown) => {
+      res.writeHead(status, { 'content-type': 'application/json' })
+      res.end(JSON.stringify(body))
+    }
+    if (req.method === 'POST' && url.pathname === '/api/auth/login/password') {
+      res.setHeader('set-cookie', `acropora_session=${COOKIE}; Path=/; HttpOnly`)
+      return json(w.loginStatus ?? 201, {})
+    }
+    if (!(req.headers.cookie ?? '').includes(COOKIE)) return json(401, { message: 'no session' })
+    if (url.pathname === '/api/mediatar/albums') return json(200, w.albums ?? [{ id: ALBUM_ID, name: 'Egy album', assetCount: 3 }])
+    if (url.pathname === '/api/mediatar/search') {
+      // the library knows one album: another id is a 400 (the library's answer for an album it does not have)
+      if (url.searchParams.get('albumId') !== ALBUM_ID) return json(400, { message: 'no such album', code: 'invalid_query' })
+      const items = w.albumItems ?? PICTURES
+      return json(200, { items, total: items.length, totalIsExact: true, page: 1, nextPage: null })
+    }
+    if (/^\/api\/mediatar\/assets\/[^/]+\/thumbnail$/.test(url.pathname)) {
+      res.writeHead(w.thumbStatus ?? 200, { 'content-type': 'image/webp' })
+      return res.end('x')
+    }
+    return json(404, {})
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  return { server, base: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, seen }
+}
+
+const exec = (env: Record<string, string>) =>
+  new Promise<{ code: number; out: string }>((resolve) => {
+    execFile('python3', ['-B', CHECK], { env: { ...process.env, MEDIATAR_ELES_PASSWORD_FILE: join(root, 'jelszo'), ...env }, encoding: 'utf-8' }, (error, stdout, stderr) =>
+      resolve({ code: error ? ((error as { code?: number }).code ?? 1) : 0, out: stdout + stderr }),
+    )
+  })
+const run = async (w: World, env: Record<string, string> = {}) => {
+  const { server, base, seen } = await serve(w)
+  try {
+    return { ...(await exec({ MEDIATAR_ELES_BASE: base, ...env })), seen }
+  } finally {
+    server.close()
+  }
+}
+const red = (out: string) => out.split('\n').filter((l) => l.startsWith('RED ')).map((l) => l.slice(4).split(': ')[0])
+const A1 = 'az eles Mediatar albumai listazva vannak'
+const A2 = 'az elso album keresese kepeket ad (ezzel nyilik a Mediatar)'
+const A3 = 'az egyik kep belyegkepe 200 az albumon at'
+
+describe('mediatar_eles_utoellenorzes.py', () => {
+  it('ELES-UTO-ZOLD: the shape the live Mediatar must have is green, only reads (the login is the one POST), and prints no secret and no name', async () => {
+    const r = await run({})
+    expect(
+      {
+        code: r.code,
+        last: r.out.trim().split('\n').pop(),
+        writes: r.seen.filter((l) => !l.startsWith('GET')),
+        leaked: r.out.includes(PASSWORD) || r.out.includes(COOKIE) || r.out.includes('Egy album'),
+        thumbnails: r.seen.filter((l) => l.includes('/thumbnail')).length,
+      },
+      'ELES-UTO-ZOLD',
+    ).toEqual({ code: 0, last: 'ELES-UTOELLENORZES ok=3 red=0', writes: ['POST /api/auth/login/password'], leaked: false, thumbnails: 1 })
+  })
+
+  it('ELES-UTO-PIROS: the empty live Mediatar of 2026-12-07, no albums, a bad thumbnail and a made-up album id are each red and name the check', async () => {
+    const cases = {
+      // the fault of 2026-12-07: albums are listed, the album's search finds nothing
+      emptyFirstAlbum: { w: { albumItems: [] }, env: {}, red: [A2, A3] },
+      noAlbums: { w: { albums: [] }, env: {}, red: [A1, A2, A3] },
+      thumbnail404: { w: { thumbStatus: 404 }, env: {}, red: [A3] },
+      // the calibration acrobot asked for: an album id the library does not have
+      madeUpAlbum: { w: {}, env: { MEDIATAR_ELES_ALBUM_ID: '99999999-9999-4999-8999-999999999999' }, red: [A2, A3] },
+    }
+    const got: Record<string, { code: number; red: string[] }> = {}
+    for (const [name, c] of Object.entries(cases)) {
+      const r = await run(c.w, c.env)
+      got[name] = { code: r.code, red: red(r.out) }
+    }
+    expect(got, 'ELES-UTO-PIROS').toEqual(Object.fromEntries(Object.entries(cases).map(([name, c]) => [name, { code: 1, red: c.red }])))
+  })
+
+  it('ELES-UTO-NEM-FUT: no password file, a refused login, an unreachable OS and a host that is not the live one are exit 2, and nothing is sent to a wrong host', async () => {
+    const noFile = await run({}, { MEDIATAR_ELES_PASSWORD_FILE: join(root, 'nincs') })
+    const refused = await run({ loginStatus: 401 })
+    const unreachable = await exec({ MEDIATAR_ELES_BASE: 'http://127.0.0.1:1' })
+    // a made-up API host, the stage, and look-alikes: the host must be on the exact list (and none of them is connected to)
+    const hosts = await Promise.all(
+      ['https://api-nincs.acropora.hu', 'https://staging.acropora.hu', 'https://app.acropora.hu.evil.example', 'https://notapp.acropora.hu'].map((b) => exec({ MEDIATAR_ELES_BASE: b })),
+    )
+    expect(
+      {
+        noFile: { code: noFile.code, says: noFile.out.startsWith('NEM FUTOTT: az eles flotta jelszo-fajlja nem olvashato') },
+        refused: { code: refused.code, says: refused.out.trim() },
+        unreachable: { code: unreachable.code, says: unreachable.out.startsWith('NEM FUTOTT: az eles OS nem elerheto') },
+        hosts: hosts.map((h) => ({ code: h.code, says: h.out.startsWith('NEM FUTOTT: az eles utoellenorzes csak az eles OS-en fut') })),
+        leaked: [noFile, refused, unreachable, ...hosts].some((r) => r.out.includes(PASSWORD)),
+      },
+      'ELES-UTO-NEM-FUT',
+    ).toEqual({
+      noFile: { code: 2, says: true },
+      refused: { code: 2, says: 'NEM FUTOTT: az eles OS elutasitotta a belepest (HTTP 401)' },
+      unreachable: { code: 2, says: true },
+      hosts: Array(4).fill({ code: 2, says: true }),
+      leaked: false,
+    })
+  })
+})
