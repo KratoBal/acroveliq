@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # ANSWERS: Lefutott-e ma a flotta es az AI adatbazis NAS-mentese, akkor is, ha egy agens sem fut?
 #
-# mentes-cron.sh <fleet|ai> -- the backups run from cron, NOT from an agent session.
+# mentes-cron.sh <fleet|ai|proba|osdel> -- the backups run from cron, NOT from an agent session.
 #
 # WHY (measured 2026-10-07, Balazs asked "Miert lett a lyuk?"): the fleet backup on the NAS has
 # no file between 2026-09-10 and 2026-09-19. The backup was a scheduled task, and a scheduled
@@ -20,7 +20,9 @@ case "${1:-}" in
   fleet) CMD=(bash "$ROOT/scripts/fleet-backup.sh") ;;
   ai)    CMD=(bash "$ROOT/scripts/ai-db-nas-mentes.sh") ;;
   proba) CMD=(bash "$ROOT/scripts/visszaallitasi-proba.sh" all) ;;
-  *) echo "usage: mentes-cron.sh fleet|ai|proba" >&2; exit 2 ;;
+  # the day's second OS point at midday (D12, card 31f77220); its guard is os-del-mentes.sh ellenoriz
+  osdel) CMD=(bash "$ROOT/scripts/os-del-mentes.sh" futtat) ;;
+  *) echo "usage: mentes-cron.sh fleet|ai|proba|osdel" >&2; exit 2 ;;
 esac
 OUT="$ROOT/store/backup-work/mentes-cron-$1.last"
 # One run per kind at a time: a hung sftp must not have the next night pile onto it.

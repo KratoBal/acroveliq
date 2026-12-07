@@ -669,6 +669,7 @@ A teszt gépen előbb a stage-sorok, az élesítés után az éles sorok. A két
 | a számla-dupla ellenőrzés | éles | `cd /home/marveen/marveen && bash scripts/szamla-dupla-ellenorzo.sh; echo $?` | „KIMENO: nincs dupla.” (0) vagy a duplák (1), de nem „NEM MERHETO” (2) |
 | a JEV ismert-szó lista | éles | `cd /home/marveen/marveen && python3 scripts/jev/build_known.py` | lefut, nincs „FAIL psql” |
 | a napi mentés | mindkettő | az ütemezett `napi-adatbazis-mentes` egy kézi futtatása | három `backup-db` sor (`<db> <bájt> <toc>`, toc > 0), egy `backup-docstore` sor (`dokumentumok <bájt> <listázott> <tárban> <full\|diff> <csomagolt>`, a listázott = a tárban), a kereszt-másolás `backup-get` és `backup-put` párjai (a dokumentumoknál a nap csomagja ÉS a listája) |
+| a déli OS-mentés (D12, RPO 12 óra) | mindkettő | `cd /home/marveen/marveen && bash scripts/mentes-cron.sh osdel; tail -1 store/backup-work/mentes-cron.log` (cron 13:00; az őre 13:50-kor: `scripts/os-del-mentes.sh ellenoriz`) | `... osdel rc=0 KESZ. del <dátum>: eles <bájt> bajt toc <n>, stage <bájt> bajt, sha256 <12>; szabad: eles <GiB> GiB, stage <GiB> GiB` |
 | a heti frissítés-átnézés | mindkettő | az ütemezett `heti-frissites-atnezes` egy kézi futtatása | `apt-check` és `reboot-required` kimenet; élesen az `env-get` két sora |
 | az éles lemez-takarítás | éles | az ütemezett `eles-lemez-takaritas` egy kézi futtatása | `df`, `system-df`, `builder-prune` kimenete |
 | a JEV heti pilot | éles | az ütemezett `jev-pilot-heti` egy kézi futtatása | a lekérdezés eredménye `psql-ro`-n át |
