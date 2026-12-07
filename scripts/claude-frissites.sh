@@ -17,18 +17,34 @@ MARKETPLACE="${FRISSITES_MARKETPLACE:-claude-plugins-official}"
 PLUGINS="${FRISSITENDO_PLUGINOK:-discord@claude-plugins-official telegram@claude-plugins-official}"
 LELTAR=(python3 -B "$ROOT/scripts/mcp-leltar.py" --csak acrobot --csak acrobot-worker)
 
-fail() { echo "STOP: $*" >&2; exit 1; }
-[ -n "$CLAUDE" ] || fail "a claude nincs a PATH-on (CLAUDE_BIN)"
+guard() { "${LELTAR[@]}" --ellenoriz "$MANAGED"; }
+# A stop in step 1 or 2 can leave a NEW CLI or plugin behind: the guard still runs, and the restart waits for its 0
+# (barracuda, #493 review).
+fail() {
+  echo "STOP: $*" >&2
+  guard >/dev/null 2>&1
+  local g=$?
+  echo "NE indulj ujra, amig az MCP-or 0-t nem ad (most: $g). Ellenorzes: bash scripts/claude-frissites.sh utan, vagy kezzel: ${LELTAR[*]} --ellenoriz $MANAGED" >&2
+  exit 1
+}
+[ -n "$CLAUDE" ] || { echo "STOP: a claude nincs a PATH-on (CLAUDE_BIN)" >&2; exit 1; }
+version() { "$CLAUDE" --version 2>/dev/null | head -1; }
 
 echo "== 1/3 a CLI"
+old_v="$(version)"
 env -u DISABLE_AUTOUPDATER "$CLAUDE" update || fail "a claude update hibaval allt meg"
+new_v="$(version)"
+echo "CLI: ${old_v:-?} -> ${new_v:-?}"
+if [ "$old_v" != "$new_v" ]; then
+  echo "FIGYELEM: uj CLI-verzio. Az MCP-or a 2.1.301 szabalyat modellezi (a plugin-ut kibontasa, a pontos tomb-egyezes); az uj verziora ez meres nelkul oroklodik. A valodi bizonyitek az elso ujraindulas utani Discord-proba."
+fi
 echo "== 2/3 a marketplace es a csatorna-pluginok"
 "$CLAUDE" plugin marketplace update "$MARKETPLACE" || fail "a marketplace frissitese hibaval allt meg"
 for p in $PLUGINS; do
   "$CLAUDE" plugin update "$p" || fail "a(z) $p frissitese hibaval allt meg (ha megerositest ker, azt ember dontse el)"
 done
 echo "== 3/3 az MCP-engedelylista ore"
-"${LELTAR[@]}" --ellenoriz "$MANAGED"
+guard
 rc=$?
 case "$rc" in
   0) echo "OK: minden indulo szerver fedett. Ujraindulhatsz." ; exit 0 ;;
