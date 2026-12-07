@@ -77,7 +77,8 @@ add_time() { TIMES="${TIMES:+$TIMES, }$1"; }
 mezo_ido() {  # $1, $2: the monotonic clock readings in ms (start, end), either may be empty
   [ -n "$1" ] && [ -n "$2" ] || { printf 'ido NEM MERT'; return; }
   # a step that took less than the one decimal shows (under 50 ms) is below the resolution, NOT zero: "<0.1s"; only a non-positive
-  # difference (the clock did not move) is NULLA
+  # difference (the clock did not move) is NULLA. The clock is /proc/uptime, whose resolution is 10 ms: a step under 10 ms reads NULLA
+  # (barracuda, #496), which says the clock did not move, not that the step took no time; a restore or an unpack and check is never that short.
   if [ "$(( $2 - $1 ))" -le 0 ]; then printf '0.0s NULLA'
   elif [ "$(( $2 - $1 ))" -lt 50 ]; then printf '<0.1s'
   else printf '%ss' "$(secs "$1" "$2")"; fi
