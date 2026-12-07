@@ -89,11 +89,14 @@ check('a failed plugin update -> exit 1, no ujraindulhatsz; the guard still runs
 
 root, fake, log = world(0, bump='1')
 code, out = run(root, fake)
-check('a new CLI version: both versions printed, and the guard-model warning', 'CLI: 2.1.301 (Claude Code) -> 2.1.400 (Claude Code)' in out
-      and 'a 2.1.301 szabalyat modellezi' in out and code == 0, out)
+check('a new, unmeasured CLI version: both versions printed, and the guard-model warning', 'CLI: 2.1.301 (Claude Code) -> 2.1.400 (Claude Code)' in out
+      and '2.1.400 verzioja nincs a mert verziok kozott' in out and code == 0, out)
 root, fake, log = world(0)
 code, out = run(root, fake)
-check('the same version: no warning', 'CLI: 2.1.301 (Claude Code) -> 2.1.301 (Claude Code)' in out and 'modellezi' not in out, out)
+check('a measured version, unchanged: no warning', 'CLI: 2.1.301 (Claude Code) -> 2.1.301 (Claude Code)' in out and 'nincs a mert verziok kozott' not in out, out)
+code, out = run(root, fake, {'MERT_VERZIOK': '2.1.337'})
+check('an UNCHANGED but unmeasured version still warns (an earlier jump must not go silent)', 'CLI: 2.1.301 (Claude Code) -> 2.1.301 (Claude Code)' in out
+      and '2.1.301 verzioja nincs a mert verziok kozott' in out, out)
 
 root, fake, log = world(1)
 code, out = run(root, fake)
