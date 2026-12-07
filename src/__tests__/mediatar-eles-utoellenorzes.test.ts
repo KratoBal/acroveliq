@@ -16,15 +16,17 @@ const CHECK = join(process.cwd(), 'scripts', 'lib', 'mediatar_eles_utoellenorzes
 const root = mkdtempSync(join(tmpdir(), 'mediatar-eles-'))
 const PASSWORD = 'eles-titkos-jelszo-789'
 const COOKIE = 'sess-ELES-suti-321'
+const CSRF = 'csrf-ELES-654'
 afterAll(() => rmSync(root, { recursive: true, force: true }))
 writeFileSync(join(root, 'jelszo'), `${PASSWORD}\n`)
 
 const ALBUM_ID = '22222222-2222-4222-8222-222222222222'
 const PICTURES = Array.from({ length: 3 }, (_, i) => ({ id: `00000000-0000-4000-8000-00000000000${i}` }))
-type World = { loginStatus?: number; albums?: { id: string; name: string }[]; albumItems?: object[]; thumbStatus?: number }
+type World = { loginStatus?: number; albums?: { id: string; name: string }[]; albumItems?: object[]; thumbStatus?: number; logoutStatus?: number }
 
-const serve = async (w: World): Promise<{ server: Server; base: string; seen: string[] }> => {
+const serve = async (w: World): Promise<{ server: Server; base: string; seen: string[]; logouts: { csrf: string | undefined; cookie: boolean }[] }> => {
   const seen: string[] = []
+  const logouts: { csrf: string | undefined; cookie: boolean }[] = []
   const server = createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://x')
     seen.push(`${req.method} ${url.pathname}${url.search}`)
@@ -33,10 +35,14 @@ const serve = async (w: World): Promise<{ server: Server; base: string; seen: st
       res.end(JSON.stringify(body))
     }
     if (req.method === 'POST' && url.pathname === '/api/auth/login/password') {
-      res.setHeader('set-cookie', `acropora_session=${COOKIE}; Path=/; HttpOnly`)
+      res.setHeader('set-cookie', [`acropora_session=${COOKIE}; Path=/; HttpOnly`, `acropora_csrf=${CSRF}; Path=/`])
       return json(w.loginStatus ?? 201, {})
     }
     if (!(req.headers.cookie ?? '').includes(COOKIE)) return json(401, { message: 'no session' })
+    if (req.method === 'POST' && url.pathname === '/api/auth/logout') {
+      logouts.push({ csrf: req.headers['x-csrf-token'] as string | undefined, cookie: true })
+      return json(w.logoutStatus ?? 201, { success: true })
+    }
     if (url.pathname === '/api/mediatar/albums') return json(200, w.albums ?? [{ id: ALBUM_ID, name: 'Egy album', assetCount: 3 }])
     if (url.pathname === '/api/mediatar/search') {
       // the library knows one album: another id is a 400 (the library's answer for an album it does not have)
@@ -51,7 +57,7 @@ const serve = async (w: World): Promise<{ server: Server; base: string; seen: st
     return json(404, {})
   })
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
-  return { server, base: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, seen }
+  return { server, base: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, seen, logouts }
 }
 
 const exec = (env: Record<string, string>) =>
@@ -61,9 +67,9 @@ const exec = (env: Record<string, string>) =>
     )
   })
 const run = async (w: World, env: Record<string, string> = {}) => {
-  const { server, base, seen } = await serve(w)
+  const { server, base, seen, logouts } = await serve(w)
   try {
-    return { ...(await exec({ MEDIATAR_ELES_BASE: base, ...env })), seen }
+    return { ...(await exec({ MEDIATAR_ELES_BASE: base, ...env })), seen, logouts }
   } finally {
     server.close()
   }
@@ -74,18 +80,29 @@ const A2 = 'az elso album keresese kepeket ad (ezzel nyilik a Mediatar)'
 const A3 = 'az egyik kep belyegkepe 200 az albumon at'
 
 describe('mediatar_eles_utoellenorzes.py', () => {
-  it('ELES-UTO-ZOLD: the shape the live Mediatar must have is green, only reads (the login is the one POST), and prints no secret and no name', async () => {
+  it('ELES-UTO-ZOLD: the shape the live Mediatar must have is green, writes only the session own login and logout (with the CSRF token), and prints no secret and no name', async () => {
     const r = await run({})
     expect(
       {
         code: r.code,
         last: r.out.trim().split('\n').pop(),
         writes: r.seen.filter((l) => !l.startsWith('GET')),
+        logout: r.logouts,
+        logoutSaid: r.out.includes('kijelentkezes: rendben'),
         leaked: r.out.includes(PASSWORD) || r.out.includes(COOKIE) || r.out.includes('Egy album'),
         thumbnails: r.seen.filter((l) => l.includes('/thumbnail')).length,
       },
       'ELES-UTO-ZOLD',
-    ).toEqual({ code: 0, last: 'ELES-UTOELLENORZES ok=3 red=0', writes: ['POST /api/auth/login/password'], leaked: false, thumbnails: 1 })
+    ).toEqual({
+      code: 0,
+      last: 'ELES-UTOELLENORZES ok=3 red=0',
+      // the two writes of the session itself: the login and the logout (which carries the session's CSRF token)
+      writes: ['POST /api/auth/login/password', 'POST /api/auth/logout'],
+      logout: [{ csrf: CSRF, cookie: true }],
+      logoutSaid: true,
+      leaked: false,
+      thumbnails: 1,
+    })
   })
 
   it('ELES-UTO-PIROS: the empty live Mediatar of 2026-12-07, no albums, a bad thumbnail and a made-up album id are each red and name the check', async () => {
@@ -103,6 +120,19 @@ describe('mediatar_eles_utoellenorzes.py', () => {
       got[name] = { code: r.code, red: red(r.out) }
     }
     expect(got, 'ELES-UTO-PIROS').toEqual(Object.fromEntries(Object.entries(cases).map(([name, c]) => [name, { code: 1, red: c.red }])))
+  })
+
+  it('ELES-UTO-KIJELENTKEZES: every run that logged in logs out, a red too; a logout that fails is noted and changes neither the result nor the exit code', async () => {
+    const red = await run({ albumItems: [] })
+    const failing = await run({ logoutStatus: 500 })
+    expect(
+      {
+        redLoggedOut: red.logouts.length,
+        redExit: red.code,
+        failedLogout: { code: failing.code, noted: failing.out.includes('FIGYELEM kijelentkezes: HTTP 500'), last: failing.out.trim().split('\n').pop() },
+      },
+      'ELES-UTO-KIJELENTKEZES',
+    ).toEqual({ redLoggedOut: 1, redExit: 1, failedLogout: { code: 0, noted: true, last: 'ELES-UTOELLENORZES ok=3 red=0' } })
   })
 
   it('ELES-UTO-NEM-FUT: no password file, a refused login, an unreachable OS and a host that is not the live one are exit 2, and nothing is sent to a wrong host', async () => {
