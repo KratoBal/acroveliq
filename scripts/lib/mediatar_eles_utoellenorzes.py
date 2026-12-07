@@ -7,14 +7,16 @@ WHY IT EXISTS (acrobot, task mediatar-eles-utoellenorzes, 2026-12-07): the live 
 (mediatar_megosztott_smoke.py) guards the TEST before a rollout; nothing measured the LIVE Mediatar after it. This check runs on production right
 after the daily rollout (eles-napi-felhozas.sh) and says at once if the live Mediatar shows nothing.
 
-WHAT IT CHECKS, READ-ONLY (a login and GETs; NO POST besides the login, nothing is written, nothing is sent to anyone), through the live OS API as
-the fleet admin (flotta@acropora.hu, ADMIN, has mediatar.view):
+WHAT IT CHECKS, READ-ONLY (GETs and the session's own two POSTs: the login at the start and the LOGOUT at the end; nothing else is written, nothing is
+sent to anyone), through the live OS API as the fleet admin (flotta@acropora.hu, ADMIN, has mediatar.view). The logout (`POST /auth/logout`) closes the
+server-side session, so a daily run does not leave a session standing until it expires; the CSRF token of the session goes in its header, as the OS asks
+of a write. A logout that fails is noted ("FIGYELEM") and changes nothing in the result:
   1. the library's albums are listed (at least one)
   2. the search of the FIRST album (what the screen opens with nothing chosen) finds pictures
   3. the thumbnail of one of them answers 200 through the album
 The names and the pictures are not printed: only counts and statuses.
 
-EXIT: 0 green; 1 at least one red; 2 it could not run (no password file, login refused, the live OS not reachable). The release script treats 1 and 2
+EXIT: 0 green; 1 at least one red (non-zero, so a caller that reads the exit code sees a red); 2 it could not run (no password file, login refused, the live OS not reachable). The release script treats 1 and 2
 alike: it messages acrobot and logs; the rollout is NOT stopped (it has already gone out).
 
 ENVIRONMENT (defaults in brackets):
@@ -60,9 +62,15 @@ jar = http.cookiejar.CookieJar()
 opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
 
 
-def call(method, path, body=None):
-    """(status, parsed JSON or raw bytes); an HTTP error is a status, an unreachable server is `cannot_run`."""
+def call(method, path, body=None, fatal=True):
+    """(status, parsed JSON or raw bytes); an HTTP error is a status, an unreachable server is `cannot_run`, unless `fatal` is False (then it is
+    (None, None): only the logout asks for that, because a logout that cannot reach the OS must not turn a green run into "could not run")."""
     headers = {"Accept": "application/json"}
+    if method != "GET":
+        # the OS asks the CSRF token of the session back in a header on a write
+        token = next((c.value for c in jar if c.name == "acropora_csrf"), None)
+        if token:
+            headers["x-csrf-token"] = urllib.parse.unquote(token)
     data = None
     if body is not None:
         headers["Content-Type"] = "application/json"
@@ -74,6 +82,8 @@ def call(method, path, body=None):
     except urllib.error.HTTPError as error:
         status, raw = error.code, error.read()
     except (urllib.error.URLError, TimeoutError, OSError) as error:
+        if not fatal:
+            return None, None
         cannot_run(f"az eles OS nem elerheto ({method} {path}: {type(error).__name__})")
     try:
         return status, json.loads(raw)
@@ -81,7 +91,7 @@ def call(method, path, body=None):
         return status, raw
 
 
-# the ONLY write: the login (it makes the session cookie; the password goes to the OS and nowhere else)
+# the first of the two writes: the login (it makes the session cookie; the password goes to the OS and nowhere else); the second is the logout below
 status, _ = call("POST", "/auth/login/password", {"email": EMAIL, "password": password})
 if status >= 300:
     cannot_run(f"az eles OS elutasitotta a belepest (HTTP {status})")
@@ -112,6 +122,15 @@ if items:
     check("az egyik kep belyegkepe 200 az albumon at", s_thumb == 200, f"allapot: {s_thumb}")
 else:
     check("az egyik kep belyegkepe 200 az albumon at", False, "nincs kep, amin merni lehetne")
+
+# the second write: the logout closes the server-side session. It is not a check: a failure is noted and changes neither the result nor the exit code.
+_s_out, _ = call("POST", "/auth/logout", fatal=False)
+if _s_out is None:
+    print("FIGYELEM kijelentkezes: nem elerheto (a session a lejaratig el)")
+elif _s_out < 300:
+    print("kijelentkezes: rendben")
+else:
+    print(f"FIGYELEM kijelentkezes: HTTP {_s_out} (a session a lejaratig el)")
 
 red = sum(1 for _, ok in results if not ok)
 print(f"ELES-UTOELLENORZES ok={len(results) - red} red={red}")
