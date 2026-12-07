@@ -25,8 +25,11 @@
 #   5. a Mediatar az ELES ALAKBAN mukodik a teszten (acrobot, task os-mediatar-smoke-kapu, 2026-12-07: az eles Mediatar
 #      kiadas utan ures volt, a teszt zold: az Immich album nelkul csak a fiok SAJAT kepeit keresi, az eles uzleti fiok nem
 #      tulajdonos, a teszt fiokja az volt). A teszt Immich mar az eles alakot adja (egy fiok, ami semmit nem birtokol, es egy
-#      megosztott album); scripts/lib/mediatar_megosztott_smoke.py csak olvas: az album listazva, album nelkul 0 talalat,
-#      albummal a kepek, minden belyegkep 200. Piros VAGY nem futtathato (nincs jelszo-fajl, a teszt nem er el): MEGALLT.
+#      megosztott album); scripts/lib/mediatar_megosztott_smoke.py: az album listazva, album nelkul 0 talalat,
+#      albummal a kepek, minden belyegkep 200, es a CIMKEZES KAPUJA (OS #3292: csak a MEDIA_TAGGING_ALBUM_ID albumbol megy kep az AI-hoz):
+#      az albumon kivuli kepet elutasitja, az albumbelit nem. CSAK OLVAS, KIVEVE a kapu ket probajat: ket cimkezesi futas, apply: false,
+#      a teszten (az albumon kivuli semmit nem kuld; az albumbeli az elso alkalommal EGY hivas egy szintetikus keppel, utana ALREADY_TAGGED).
+#      Piros VAGY nem futtathato (nincs jelszo-fajl, a teszt nem er el, nem a teszt OS a cel): MEGALLT.
 #      A --nez is futtatja es kiirja az eredmenyt.
 #   3. a P..S kozotti migraciok csak bovitok (scripts/lib/migracio_kapu.py, ott a szabalyok es hogy miert);
 #      egy mar meglevo migracios fajl modositasa vagy torlese is megallas (ezeket ember nezi meg)

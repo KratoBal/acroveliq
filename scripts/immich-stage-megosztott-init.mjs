@@ -197,9 +197,24 @@ if (!album) {
   });
   say(`album created and shared (viewer): ${ALBUM_NAME}`);
 } else if (!(album.albumUsers ?? []).some((u) => u.user?.id === business.id && u.role === "viewer")) {
-  // ensure the share (PUT is a no-op when the user is already on the album, which Immich answers with 400: allowed here)
-  await call("album-share", "PUT", `/albums/${album.id}/users`, { auth: owner.auth, json: { albumUsers: [{ userId: business.id, role: "viewer" }] } });
-  say("album shared with the business account (viewer)");
+  // Immich answers 400 when the account is already on the album (for instance with another role). That is not a failure to pass over in
+  // silence and not one to stop on blindly: read the album again and say what is true.
+  const share = await immich("album-share", "PUT", `/albums/${album.id}/users`, {
+    auth: owner.auth,
+    json: { albumUsers: [{ userId: business.id, role: "viewer" }] },
+    okStatuses: [400],
+  });
+  if (share.status !== 400) {
+    say("album shared with the business account (viewer)");
+  } else {
+    const now = (await call("album-reread", "GET", `/albums/${album.id}`, { auth: owner.auth })).albumUsers ?? [];
+    const entry = now.find((u) => u.user?.id === business.id);
+    const said = (typeof share.body === "string" ? share.body : JSON.stringify(share.body)).slice(0, 200);
+    if (entry?.role === "viewer") say(`album already shared with the business account (viewer): Immich answered 400 to the repeat (${said}), the share is as it should be`);
+    else if (entry)
+      fail("album-share", `the business account is already on the album "${ALBUM_NAME}" as '${entry.role}', not as viewer: change its role to viewer or remove it from the album in Immich, then rerun. Immich said: ${said}`);
+    else fail("album-share", `Immich refused to share the album "${ALBUM_NAME}" with the business account (HTTP 400) and the account is NOT on the album: ${said}`);
+  }
 }
 
 // --- 3. the business account's API key ---------------------------------------------------------------------------------

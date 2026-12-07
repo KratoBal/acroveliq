@@ -3,7 +3,8 @@
 // It runs as written, against a fake OS API on localhost. WHAT TURNS THIS RED: a world that is NOT the live shape passing (the
 // own-pictures search finding pictures, a second album visible, the shared album missing, a thumbnail that is not 200, the album
 // filter not combining); the right shape failing; a smoke that could not run (no password file, login refused, the OS not
-// reachable) answering anything but exit 2; the password or the session cookie reaching the output.
+// reachable) answering anything but exit 2; the password or the session cookie reaching the output; the tagging gate checks (a picture outside
+// the tagging album refused, one inside let through) passing when the gate is open, closed, or unset; the smoke running against anything but the stage.
 import { describe, it, expect, afterAll } from 'vitest'
 import { execFile } from 'node:child_process'
 import { createServer, type IncomingMessage, type Server } from 'node:http'
@@ -28,10 +29,13 @@ type World = {
   albumItems?: object[]
   videoItems?: object[]
   thumbStatus?: number
+  /** the tagging gate: ok (default), no_album (503), open (lets an outside picture through), closed (refuses an inside one), library_down (cannot say) */
+  gate?: 'ok' | 'no_album' | 'open' | 'closed' | 'library_down'
 }
 
-const serve = async (w: World): Promise<{ server: Server; base: string; seen: string[] }> => {
+const serve = async (w: World): Promise<{ server: Server; base: string; seen: string[]; posted: { assetIds: string[]; apply?: boolean }[] }> => {
   const seen: string[] = []
+  const posted: { assetIds: string[]; apply?: boolean }[] = []
   const server = createServer((req: IncomingMessage, res) => {
     const url = new URL(req.url ?? '/', 'http://x')
     seen.push(`${req.method} ${url.pathname}${url.search}`)
@@ -44,6 +48,22 @@ const serve = async (w: World): Promise<{ server: Server; base: string; seen: st
       return json(w.loginStatus ?? 201, {})
     }
     if (!(req.headers.cookie ?? '').includes(COOKIE)) return json(401, { message: 'no session' })
+    if (req.method === 'POST' && url.pathname === '/api/mediatar/tagging/runs') {
+      const chunks: Buffer[] = []
+      return void req.on('data', (c) => chunks.push(c)).on('end', () => {
+        const body = JSON.parse(Buffer.concat(chunks).toString() || '{}')
+        posted.push(body)
+        const gate = w.gate ?? 'ok'
+        if (gate === 'no_album') return json(503, { message: 'no tagging album is set', code: 'no_tagging_album' })
+        const inside = PICTURES.some((p) => p.id === body.assetIds[0])
+        const item = (status: string, errorCode: string | null) => ({ assetId: body.assetIds[0], status, errorCode, tags: 0, inputTokens: null, outputTokens: null, ms: null })
+        let result = inside ? item('SKIPPED', 'ALREADY_TAGGED') : item('SKIPPED', 'NOT_IN_TAGGING_ALBUM')
+        if (gate === 'open' && !inside) result = item('DONE', null)
+        if (gate === 'closed' && inside) result = item('SKIPPED', 'NOT_IN_TAGGING_ALBUM')
+        if (gate === 'library_down' && inside) result = item('SKIPPED', 'IMMICH_UNAVAILABLE')
+        return json(201, { items: [result] })
+      })
+    }
     if (url.pathname === '/api/mediatar/albums') return json(200, w.albums ?? [{ id: ALBUM_ID, name: 'Megosztott proba', assetCount: 5 }])
     if (url.pathname === '/api/mediatar/search') {
       const page = (items: object[]) => json(200, { items, total: items.length, totalIsExact: true, page: 1, nextPage: null })
@@ -58,18 +78,18 @@ const serve = async (w: World): Promise<{ server: Server; base: string; seen: st
     return json(404, {})
   })
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
-  return { server, base: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, seen }
+  return { server, base: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, seen, posted }
 }
 
 const run = async (w: World, env: Record<string, string> = {}) => {
-  const { server, base, seen } = await serve(w)
+  const { server, base, seen, posted } = await serve(w)
   try {
-    return await new Promise<{ code: number; out: string; seen: string[] }>((resolve) => {
+    return await new Promise<{ code: number; out: string; seen: string[]; posted: { assetIds: string[]; apply?: boolean }[] }>((resolve) => {
       execFile(
         'python3',
         ['-B', SMOKE],
         { env: { ...process.env, MEDIATAR_SMOKE_BASE: base, MEDIATAR_SMOKE_PASSWORD_FILE: join(root, 'jelszo'), ...env }, encoding: 'utf-8' },
-        (error, stdout, stderr) => resolve({ code: error ? ((error as { code?: number }).code ?? 1) : 0, out: stdout + stderr, seen }),
+        (error, stdout, stderr) => resolve({ code: error ? ((error as { code?: number }).code ?? 1) : 0, out: stdout + stderr, seen, posted }),
       )
     })
   } finally {
@@ -79,18 +99,30 @@ const run = async (w: World, env: Record<string, string> = {}) => {
 const red = (out: string) => out.split('\n').filter((l) => l.startsWith('RED ')).map((l) => l.slice(4).split(': ')[0])
 
 describe('mediatar_megosztott_smoke.py', () => {
-  it('MEDIATAR-SMOKE-ZOLD: the live shape (one shared album, nothing of its own, five pictures with thumbnails) is green, read-only, and prints no secret', async () => {
+  it('MEDIATAR-SMOKE-ZOLD: the live shape (one shared album, nothing of its own, five pictures with thumbnails) is green, writes nothing but the two tagging runs of the gate checks (apply: false), and prints no secret', async () => {
     const r = await run({})
     expect(
       {
         code: r.code,
         last: r.out.trim().split('\n').pop(),
+        // nothing is written but the two tagging runs of the gate checks, both with apply: false (no tag is stored)
         writes: r.seen.filter((l) => /^(PUT|PATCH|DELETE)/.test(l) || (l.startsWith('POST') && !l.includes('/auth/login/password'))),
+        runs: r.posted.map((b) => ({ apply: b.apply, inside: PICTURES.some((p) => p.id === b.assetIds[0]) })),
         leaked: r.out.includes(PASSWORD) || r.out.includes(COOKIE),
         thumbnails: r.seen.filter((l) => l.includes('/thumbnail')).length,
       },
       'MEDIATAR-SMOKE-ZOLD',
-    ).toEqual({ code: 0, last: 'SMOKE ok=6 red=0', writes: [], leaked: false, thumbnails: 5 })
+    ).toEqual({
+      code: 0,
+      last: 'SMOKE ok=8 red=0',
+      writes: ['POST /api/mediatar/tagging/runs', 'POST /api/mediatar/tagging/runs'],
+      runs: [
+        { apply: false, inside: false },
+        { apply: false, inside: true },
+      ],
+      leaked: false,
+      thumbnails: 5,
+    })
   })
 
   it('MEDIATAR-SMOKE-PIROS: every way the world stops being the live shape is red, and names the check', async () => {
@@ -110,8 +142,17 @@ describe('mediatar_megosztott_smoke.py', () => {
           'az albummal a kereses pontosan 5 kepet ad',
           'minden kep belyegkepe 200 a megosztott albumon at',
           'az album-szuro mas szurovel kombinalva is mukodik (VIDEO, nincs)',
+          'a cimkezes kapuja, a megosztott album kepet nem utasitja el',
         ],
       },
+      // the tagging gate (OS #3292): unset, open to a picture outside the album, closed to one inside, a library that cannot say
+      gateNotSet: {
+        w: { gate: 'no_album' as const },
+        red: ['a cimkezes kapuja, az albumon kivuli kepet elutasitja', 'a cimkezes kapuja, a megosztott album kepet nem utasitja el'],
+      },
+      gateOpen: { w: { gate: 'open' as const }, red: ['a cimkezes kapuja, az albumon kivuli kepet elutasitja'] },
+      gateClosed: { w: { gate: 'closed' as const }, red: ['a cimkezes kapuja, a megosztott album kepet nem utasitja el'] },
+      gateLibraryDown: { w: { gate: 'library_down' as const }, red: ['a cimkezes kapuja, a megosztott album kepet nem utasitja el'] },
       fewerPictures: { w: { albumItems: PICTURES.slice(0, 3) }, red: ['az albummal a kereses pontosan 5 kepet ad', 'minden kep belyegkepe 200 a megosztott albumon at'] },
       thumbnail404: { w: { thumbStatus: 404 }, red: ['minden kep belyegkepe 200 a megosztott albumon at'] },
       filterIgnored: { w: { videoItems: PICTURES }, red: ['az album-szuro mas szurovel kombinalva is mukodik (VIDEO, nincs)'] },
@@ -124,7 +165,7 @@ describe('mediatar_megosztott_smoke.py', () => {
     expect(got, 'MEDIATAR-SMOKE-PIROS').toEqual(Object.fromEntries(Object.entries(cases).map(([name, c]) => [name, { code: 1, red: c.red }])))
   })
 
-  it('MEDIATAR-SMOKE-NEM-FUT: no password file, a refused login or an unreachable OS is exit 2 (not a pass, not a red check), without a secret', async () => {
+  it('MEDIATAR-SMOKE-NEM-FUT: no password file, a refused login, an unreachable OS or a live (non-stage) base is exit 2 (not a pass, not a red check), without a secret', async () => {
     const noFile = await run({}, { MEDIATAR_SMOKE_PASSWORD_FILE: join(root, 'nincs') })
     const refused = await run({ loginStatus: 401 })
     const unreachable = await new Promise<{ code: number; out: string }>((resolve) => {
@@ -135,19 +176,30 @@ describe('mediatar_megosztott_smoke.py', () => {
         (error, stdout, stderr) => resolve({ code: error ? ((error as { code?: number }).code ?? 1) : 0, out: stdout + stderr }),
       )
     })
+    // the smoke posts tagging runs: it refuses to run against anything but the stage or localhost
+    const live = await new Promise<{ code: number; out: string }>((resolve) => {
+      execFile(
+        'python3',
+        ['-B', SMOKE],
+        { env: { ...process.env, MEDIATAR_SMOKE_BASE: 'https://app.acropora.hu', MEDIATAR_SMOKE_PASSWORD_FILE: join(root, 'jelszo') }, encoding: 'utf-8' },
+        (error, stdout, stderr) => resolve({ code: error ? ((error as { code?: number }).code ?? 1) : 0, out: stdout + stderr }),
+      )
+    })
     const say = (o: string) => o.trim().split('\n')[0].replace(/\(admin-password[^)]*\)/, '(fajl)')
     expect(
       {
         noFile: { code: noFile.code, says: noFile.out.trim().startsWith('NEM FUTOTT: a smoke jelszo-fajlja nem olvashato') },
         refused: { code: refused.code, says: say(refused.out) },
         unreachable: { code: unreachable.code, says: unreachable.out.startsWith('NEM FUTOTT: a teszt OS nem elerheto') },
-        leaked: [noFile, refused, unreachable].some((r) => r.out.includes(PASSWORD)),
+        live: { code: live.code, says: live.out.trim() },
+        leaked: [noFile, refused, unreachable, live].some((r) => r.out.includes(PASSWORD)),
       },
       'MEDIATAR-SMOKE-NEM-FUT',
     ).toEqual({
       noFile: { code: 2, says: true },
       refused: { code: 2, says: 'NEM FUTOTT: a teszt OS elutasitotta a smoke belepeset (HTTP 401)' },
       unreachable: { code: 2, says: true },
+      live: { code: 2, says: 'NEM FUTOTT: a smoke csak a teszt OS-en fut, nem ezen: app.acropora.hu' },
       leaked: false,
     })
   })

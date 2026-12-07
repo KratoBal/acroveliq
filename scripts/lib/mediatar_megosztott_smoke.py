@@ -15,7 +15,16 @@ WHAT IT CHECKS (all read-only; nothing is linked, shared or changed), through th
   3. a search WITH the album finds exactly the expected pictures
   4. the thumbnail of every one of them answers 200 through the shared album
   5. the album filter combines with another filter (VIDEO in an album of photos: none)
+  6. THE TAGGING GATE (OS #3292: pictures go to the AI provider only from the album named by MEDIA_TAGGING_ALBUM_ID): a picture that is in no
+     album is refused by the gate (SKIPPED, NOT_IN_TAGGING_ALBUM) without a call to anyone
+  7. a picture of the shared album is NOT refused by the gate (DONE, or SKIPPED as ALREADY_TAGGED, or an AI failure: anything but the album
+     refusal and a library that cannot answer). The tagging album must therefore be the shared album on the stage.
 What the screens do with an empty own-pictures search (open the first album) is tested in the OS repo's web tests; this is the environment.
+
+NOT PURELY READ-ONLY, AND SAID SO: check 7 posts ONE tagging run of one synthetic picture, `apply: false`, thumbnail size, low detail. The
+first time it is a single call to the AI provider with a synthetic picture (no tag is written, the answer stays on the run row); after that the
+same run is SKIPPED as ALREADY_TAGGED, so a release does not cost a call. Check 6 uses a picture id that exists nowhere: the gate refuses it
+before anything is read or sent. The smoke refuses to run against anything but the test OS (the base must be the stage or localhost).
 
 EXIT: 0 all checks green; 1 at least one red (the RED lines say which); 2 it could not run (no password file, login refused, stage
 unreachable): that is not a pass either. Output: one "OK <name>" or "RED <name>: <detail>" line per check, then a summary. The password
@@ -32,6 +41,7 @@ import json
 import os
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 
 BASE = os.environ.get("MEDIATAR_SMOKE_BASE", "https://staging.acropora.hu").rstrip("/")
@@ -40,11 +50,18 @@ PASSWORD_FILE = os.environ.get("MEDIATAR_SMOKE_PASSWORD_FILE", "/home/marveen/ma
 ALBUM = os.environ.get("MEDIATAR_SMOKE_ALBUM", "Megosztott proba")
 EXPECTED = int(os.environ.get("MEDIATAR_SMOKE_EXPECTED", "5"))
 TIMEOUT = 30
+UNKNOWN_PICTURE = "00000000-0000-4000-8000-0000000fffff"
 
 
 def cannot_run(reason):
     print(f"NEM FUTOTT: {reason}")
     sys.exit(2)
+
+
+# the smoke posts a tagging run (check 7): it is for the test OS only, never the live one
+_host = urllib.parse.urlparse(BASE).hostname or ""
+if not (_host in ("localhost", "127.0.0.1") or "staging" in _host):
+    cannot_run(f"a smoke csak a teszt OS-en fut, nem ezen: {_host}")
 
 
 try:
@@ -61,6 +78,11 @@ opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
 def call(method, path, body=None):
     """(status, parsed JSON or raw bytes); an HTTP error is a status, an unreachable server is `cannot_run`."""
     headers = {"Accept": "application/json"}
+    if method != "GET":
+        # the OS asks the CSRF token of the session back in a header on a write
+        token = next((c.value for c in jar if c.name == "acropora_csrf"), None)
+        if token:
+            headers["x-csrf-token"] = urllib.parse.unquote(token)
     data = None
     if body is not None:
         headers["Content-Type"] = "application/json"
@@ -114,6 +136,47 @@ if shared:
 else:
     for name in (f"az albummal a kereses pontosan {EXPECTED} kepet ad", "minden kep belyegkepe 200 a megosztott albumon at", "az album-szuro mas szurovel kombinalva is mukodik (VIDEO, nincs)"):
         check(name, False, "nincs album, amin merni lehetne")
+
+
+# --- the tagging gate (OS #3292) ------------------------------------------------------------------------------------------------------------
+GATE = "a cimkezes kapuja"
+
+
+def tagging_run(asset_id):
+    """(status, the first item of the run's answer or None, the error code of a refusal)."""
+    status, body = call(
+        "POST",
+        "/mediatar/tagging/runs",
+        {"assetIds": [asset_id], "imageSize": "thumbnail", "detail": "low", "apply": False},
+    )
+    item = body["items"][0] if status < 300 and isinstance(body, dict) and body.get("items") else None
+    code = body.get("code") if isinstance(body, dict) else None
+    return status, item, code
+
+
+s_out, out_item, out_code = tagging_run(UNKNOWN_PICTURE)
+if out_item is None:
+    check(f"{GATE}, az albumon kivuli kepet elutasitja", False, f"HTTP {s_out}, kod: {out_code} (nincs beallitva a MEDIA_TAGGING_ALBUM_ID, vagy a cimkezes ki van kapcsolva a teszten?)")
+else:
+    check(
+        f"{GATE}, az albumon kivuli kepet elutasitja",
+        out_item.get("status") == "SKIPPED" and out_item.get("errorCode") == "NOT_IN_TAGGING_ALBUM",
+        f"allapot: {out_item.get('status')}, kod: {out_item.get('errorCode')}",
+    )
+
+if items:
+    s_in, in_item, in_code = tagging_run(items[0]["id"])
+    if in_item is None:
+        check(f"{GATE}, a megosztott album kepet nem utasitja el", False, f"HTTP {s_in}, kod: {in_code}")
+    else:
+        refused = in_item.get("errorCode") == "NOT_IN_TAGGING_ALBUM" or str(in_item.get("errorCode") or "").startswith("IMMICH_")
+        check(
+            f"{GATE}, a megosztott album kepet nem utasitja el",
+            not refused,
+            f"allapot: {in_item.get('status')}, kod: {in_item.get('errorCode')} (a cimkezesi album nem a megosztott album?)",
+        )
+else:
+    check(f"{GATE}, a megosztott album kepet nem utasitja el", False, "nincs kep, amin merni lehetne")
 
 red = sum(1 for _, ok in results if not ok)
 print(f"SMOKE ok={len(results) - red} red={red}")
