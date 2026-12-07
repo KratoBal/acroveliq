@@ -22,6 +22,12 @@
 #   1b. S a fo agon van (compare main...S: behind vagy identical). A teszt neha egy PR-agra van
 #      rogzitve egy meresre (2026-11-20, #2724): az is "ahead" es zold lehet, es egy be nem olvadt,
 #      review nelkuli PR menne elesre.
+#   5. a Mediatar az ELES ALAKBAN mukodik a teszten (acrobot, task os-mediatar-smoke-kapu, 2026-12-07: az eles Mediatar
+#      kiadas utan ures volt, a teszt zold: az Immich album nelkul csak a fiok SAJAT kepeit keresi, az eles uzleti fiok nem
+#      tulajdonos, a teszt fiokja az volt). A teszt Immich mar az eles alakot adja (egy fiok, ami semmit nem birtokol, es egy
+#      megosztott album); scripts/lib/mediatar_megosztott_smoke.py csak olvas: az album listazva, album nelkul 0 talalat,
+#      albummal a kepek, minden belyegkep 200. Piros VAGY nem futtathato (nincs jelszo-fajl, a teszt nem er el): MEGALLT.
+#      A --nez is futtatja es kiirja az eredmenyt.
 #   3. a P..S kozotti migraciok csak bovitok (scripts/lib/migracio_kapu.py, ott a szabalyok es hogy miert);
 #      egy mar meglevo migracios fajl modositasa vagy torlese is megallas (ezeket ember nezi meg)
 #   4. ELO BOLTBA IRO KAPCSOLO NEM KAPCSOLODHAT BE MAGATOL (acrobot dontese, 2026-11-20, Balazs
@@ -118,6 +124,17 @@ for c in r:
 bad=[n+':'+str(c.get('conclusion')) for n,c in latest.items() if c.get('conclusion') not in ('success','skipped','neutral')]
 print('NINCS-FUTAS' if not latest else ' '.join(bad))")
 [ -z "$BAD" ] || stop "a CI nem zold a $S commiton: $BAD"
+
+# 5. the Mediatar in the LIVE SHAPE on the test (see 5 above). MEDIATAR_SMOKE_STANDIN: only the test points it at a stand-in.
+SMOKE=(python3 -B "$HERE/lib/mediatar_megosztott_smoke.py")
+[ -z "${MEDIATAR_SMOKE_STANDIN:-}" ] || SMOKE=(bash "$MEDIATAR_SMOKE_STANDIN")
+"${SMOKE[@]}" > "$WORK/smoke.txt" 2>&1; SMOKE_RC=$?
+SMOKE_LAST=$(tail -n 1 "$WORK/smoke.txt")
+case "$SMOKE_RC" in
+  0) say "Mediatar megosztott-album smoke a teszten: $SMOKE_LAST" ;;
+  1) stop "a Mediatar megosztott-album smoke PIROS a teszten: $(grep '^RED ' "$WORK/smoke.txt" | head -c 600 | tr '\n' ' ')(scripts/lib/mediatar_megosztott_smoke.py; a teszt Immich alakjat a scripts/immich-stage-megosztott-init.mjs allitja vissza)" ;;
+  *) stop "a Mediatar megosztott-album smoke nem futtathato, igy nem tudni, hogy a Mediatar az eles alakban mukodik: $(head -c 300 "$WORK/smoke.txt" | tr '\n' ' ')" ;;
+esac
 
 python3 -c "import json
 d=json.load(open('$WORK/cmp.json'))

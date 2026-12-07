@@ -1,0 +1,154 @@
+// scripts/lib/mediatar_megosztott_smoke.py, the Mediatar check in the LIVE SHAPE (a shared-only Immich account) that
+// scripts/eles-napi-felhozas.sh runs on the test before every rollout (acrobot, task os-mediatar-smoke-kapu, 2026-12-07).
+// It runs as written, against a fake OS API on localhost. WHAT TURNS THIS RED: a world that is NOT the live shape passing (the
+// own-pictures search finding pictures, a second album visible, the shared album missing, a thumbnail that is not 200, the album
+// filter not combining); the right shape failing; a smoke that could not run (no password file, login refused, the OS not
+// reachable) answering anything but exit 2; the password or the session cookie reaching the output.
+import { describe, it, expect, afterAll } from 'vitest'
+import { execFile } from 'node:child_process'
+import { createServer, type IncomingMessage, type Server } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+
+const SMOKE = join(process.cwd(), 'scripts', 'lib', 'mediatar_megosztott_smoke.py')
+const root = mkdtempSync(join(tmpdir(), 'mediatar-smoke-'))
+const PASSWORD = 'nagyon-titkos-jelszo-123'
+const COOKIE = 'sess-TITKOS-süti-456'
+afterAll(() => rmSync(root, { recursive: true, force: true }))
+writeFileSync(join(root, 'jelszo'), `${PASSWORD}\n`)
+
+const ALBUM_ID = '11111111-1111-4111-8111-111111111111'
+const PICTURES = Array.from({ length: 5 }, (_, i) => ({ id: `00000000-0000-4000-8000-00000000000${i}` }))
+type World = {
+  loginStatus?: number
+  albums?: { id: string; name: string }[]
+  ownItems?: object[]
+  albumItems?: object[]
+  videoItems?: object[]
+  thumbStatus?: number
+}
+
+const serve = async (w: World): Promise<{ server: Server; base: string; seen: string[] }> => {
+  const seen: string[] = []
+  const server = createServer((req: IncomingMessage, res) => {
+    const url = new URL(req.url ?? '/', 'http://x')
+    seen.push(`${req.method} ${url.pathname}${url.search}`)
+    const json = (status: number, body: unknown) => {
+      res.writeHead(status, { 'content-type': 'application/json' })
+      res.end(JSON.stringify(body))
+    }
+    if (req.method === 'POST' && url.pathname === '/api/auth/login/password') {
+      res.setHeader('set-cookie', `acropora_session=${COOKIE}; Path=/; HttpOnly`)
+      return json(w.loginStatus ?? 201, {})
+    }
+    if (!(req.headers.cookie ?? '').includes(COOKIE)) return json(401, { message: 'no session' })
+    if (url.pathname === '/api/mediatar/albums') return json(200, w.albums ?? [{ id: ALBUM_ID, name: 'Megosztott proba', assetCount: 5 }])
+    if (url.pathname === '/api/mediatar/search') {
+      const page = (items: object[]) => json(200, { items, total: items.length, totalIsExact: true, page: 1, nextPage: null })
+      if (!url.searchParams.has('albumId')) return page(w.ownItems ?? [])
+      if (url.searchParams.get('type') === 'VIDEO') return page(w.videoItems ?? [])
+      return page(w.albumItems ?? PICTURES)
+    }
+    if (/^\/api\/mediatar\/assets\/[^/]+\/thumbnail$/.test(url.pathname)) {
+      res.writeHead(w.thumbStatus ?? 200, { 'content-type': 'image/webp' })
+      return res.end('x')
+    }
+    return json(404, {})
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  return { server, base: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, seen }
+}
+
+const run = async (w: World, env: Record<string, string> = {}) => {
+  const { server, base, seen } = await serve(w)
+  try {
+    return await new Promise<{ code: number; out: string; seen: string[] }>((resolve) => {
+      execFile(
+        'python3',
+        ['-B', SMOKE],
+        { env: { ...process.env, MEDIATAR_SMOKE_BASE: base, MEDIATAR_SMOKE_PASSWORD_FILE: join(root, 'jelszo'), ...env }, encoding: 'utf-8' },
+        (error, stdout, stderr) => resolve({ code: error ? ((error as { code?: number }).code ?? 1) : 0, out: stdout + stderr, seen }),
+      )
+    })
+  } finally {
+    server.close()
+  }
+}
+const red = (out: string) => out.split('\n').filter((l) => l.startsWith('RED ')).map((l) => l.slice(4).split(': ')[0])
+
+describe('mediatar_megosztott_smoke.py', () => {
+  it('MEDIATAR-SMOKE-ZOLD: the live shape (one shared album, nothing of its own, five pictures with thumbnails) is green, read-only, and prints no secret', async () => {
+    const r = await run({})
+    expect(
+      {
+        code: r.code,
+        last: r.out.trim().split('\n').pop(),
+        writes: r.seen.filter((l) => /^(PUT|PATCH|DELETE)/.test(l) || (l.startsWith('POST') && !l.includes('/auth/login/password'))),
+        leaked: r.out.includes(PASSWORD) || r.out.includes(COOKIE),
+        thumbnails: r.seen.filter((l) => l.includes('/thumbnail')).length,
+      },
+      'MEDIATAR-SMOKE-ZOLD',
+    ).toEqual({ code: 0, last: 'SMOKE ok=6 red=0', writes: [], leaked: false, thumbnails: 5 })
+  })
+
+  it('MEDIATAR-SMOKE-PIROS: every way the world stops being the live shape is red, and names the check', async () => {
+    const own = { id: '9', fileName: 'sajat.jpg' }
+    const cases = {
+      // the stage account owns pictures again: the check no longer means anything
+      ownPictures: { w: { ownItems: [own] }, red: ['album nelkul a kereses nulla talalat (az eles alak, a fiok nem tulajdonos)'] },
+      secondAlbum: {
+        w: { albums: [{ id: ALBUM_ID, name: 'Megosztott proba' }, { id: '2', name: 'Masik' }] },
+        red: ['csak a megosztott album latszik (az uzleti fiok csak azt latja, amit megosztottak vele)'],
+      },
+      noAlbum: {
+        w: { albums: [] },
+        red: [
+          'a megosztott album listazva van',
+          'csak a megosztott album latszik (az uzleti fiok csak azt latja, amit megosztottak vele)',
+          'az albummal a kereses pontosan 5 kepet ad',
+          'minden kep belyegkepe 200 a megosztott albumon at',
+          'az album-szuro mas szurovel kombinalva is mukodik (VIDEO, nincs)',
+        ],
+      },
+      fewerPictures: { w: { albumItems: PICTURES.slice(0, 3) }, red: ['az albummal a kereses pontosan 5 kepet ad', 'minden kep belyegkepe 200 a megosztott albumon at'] },
+      thumbnail404: { w: { thumbStatus: 404 }, red: ['minden kep belyegkepe 200 a megosztott albumon at'] },
+      filterIgnored: { w: { videoItems: PICTURES }, red: ['az album-szuro mas szurovel kombinalva is mukodik (VIDEO, nincs)'] },
+    }
+    const got: Record<string, { code: number; red: string[] }> = {}
+    for (const [name, c] of Object.entries(cases)) {
+      const r = await run(c.w)
+      got[name] = { code: r.code, red: red(r.out) }
+    }
+    expect(got, 'MEDIATAR-SMOKE-PIROS').toEqual(Object.fromEntries(Object.entries(cases).map(([name, c]) => [name, { code: 1, red: c.red }])))
+  })
+
+  it('MEDIATAR-SMOKE-NEM-FUT: no password file, a refused login or an unreachable OS is exit 2 (not a pass, not a red check), without a secret', async () => {
+    const noFile = await run({}, { MEDIATAR_SMOKE_PASSWORD_FILE: join(root, 'nincs') })
+    const refused = await run({ loginStatus: 401 })
+    const unreachable = await new Promise<{ code: number; out: string }>((resolve) => {
+      execFile(
+        'python3',
+        ['-B', SMOKE],
+        { env: { ...process.env, MEDIATAR_SMOKE_BASE: 'http://127.0.0.1:1', MEDIATAR_SMOKE_PASSWORD_FILE: join(root, 'jelszo') }, encoding: 'utf-8' },
+        (error, stdout, stderr) => resolve({ code: error ? ((error as { code?: number }).code ?? 1) : 0, out: stdout + stderr }),
+      )
+    })
+    const say = (o: string) => o.trim().split('\n')[0].replace(/\(admin-password[^)]*\)/, '(fajl)')
+    expect(
+      {
+        noFile: { code: noFile.code, says: noFile.out.trim().startsWith('NEM FUTOTT: a smoke jelszo-fajlja nem olvashato') },
+        refused: { code: refused.code, says: say(refused.out) },
+        unreachable: { code: unreachable.code, says: unreachable.out.startsWith('NEM FUTOTT: a teszt OS nem elerheto') },
+        leaked: [noFile, refused, unreachable].some((r) => r.out.includes(PASSWORD)),
+      },
+      'MEDIATAR-SMOKE-NEM-FUT',
+    ).toEqual({
+      noFile: { code: 2, says: true },
+      refused: { code: 2, says: 'NEM FUTOTT: a teszt OS elutasitotta a smoke belepeset (HTTP 401)' },
+      unreachable: { code: 2, says: true },
+      leaked: false,
+    })
+  })
+})
