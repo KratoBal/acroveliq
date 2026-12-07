@@ -3,7 +3,8 @@
 // measured every week where the result is read. A fake tree (PROBA_ROOT), and sftp and ssh stand-ins on the PATH: nothing leaves.
 // WHAT TURNS THIS RED: the last line losing its known start ("KESZ. minden lefedett mentes visszatoltheto (...)", "FAIL. <n> hiba");
 // a kind's time, download time or size missing from it; a kind that failed to restore reported with a time instead of "nem merheto";
-// a time on the host kinds (their result has none, and the host script may not change in this tree alone); PROBA_ROOT honoured
+// a time on the host kinds (their result has none, and the host script may not change in this tree alone: the line says "ido NEM MERT");
+// a missing or zero time or size shown as a quiet empty or a plain 0 instead of "NEM MERT" / "NULLA" (D12, acrobot 67950); PROBA_ROOT honoured
 // without the PROBA_TESZT=1 switch (barracuda, review of #452: a proving script must not quietly measure another tree); a
 // negative time (the wall clock stepped back under a CI run, #454: "ai -0.3s"; the probe now reads /proc/uptime).
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
@@ -39,7 +40,7 @@ beforeAll(() => {
 read -r cmd a b
 case "$cmd" in
   ls) if [ "$a" = "-1" ]; then ls -1 "${nas}/$b"; else echo "drwxr-xr-x    1 1032     100          0 Dec  6 04:42 Acropora_Backup/acropora-restore-probe"; fi ;;
-  get) cp "${nas}/$a" "$b" ;;
+  get) if [ "\${PROBA_TEST_ZERO:-}" = 1 ]; then : > "$b"; else cp "${nas}/$a" "$b"; fi ;;
 esac
 `)
   // ssh: restore-probe (or a failure when PROBA_TEST_AI_FAIL=1) and psql-ro
@@ -53,7 +54,9 @@ esac
   for (const b of ['sftp', 'ssh']) chmodSync(join(bin, b), 0o755)
   // the two checkers pass: their own logic has its own tests
   writeFileSync(join(root, 'scripts', 'host', 'acropora-restore-probe.sh'), '# stand-in\n')
-  for (const f of ['visszaallitasi-proba-flotta.py', 'visszaallitasi-proba-ai.py', 'visszaallitasi-proba-eredmeny.py']) writeFileSync(join(root, 'scripts', f), 'import sys\nprint("   OK")\n')
+  for (const f of ['visszaallitasi-proba-flotta.py', 'visszaallitasi-proba-ai.py']) writeFileSync(join(root, 'scripts', f), 'import sys\nprint("   OK")\n')
+  // the host result checker stand-in: with PROBA_TEST_MERET=<bytes> it prints the size line the real one prints; PROBA_TEST_MERET=0 prints a zero
+  writeFileSync(join(root, 'scripts', 'visszaallitasi-proba-eredmeny.py'), 'import os, sys\nprint("   OK")\nm = os.environ.get("PROBA_TEST_MERET")\nif m is not None:\n    print("MERET %s %s" % (sys.argv[2], m))\n')
 })
 afterAll(() => rmSync(dir, { recursive: true, force: true }))
 
@@ -69,7 +72,7 @@ describe('visszaallitasi-proba.sh: the restore time on the last line', () => {
   it('fleet and ai: the known start, then each kind with its restore time, its download time and its size', async () => {
     const r = await run('fleet')
     expect(r.code).toBe(0)
-    expect(r.last).toMatch(/^KESZ\. minden lefedett mentes visszatoltheto \(fleet\) \| visszatoltes: fleet \d+\.\ds \(letoltes \d+\.\ds, \d+ bajt\)$/)
+    expect(r.last).toMatch(/^KESZ\. minden lefedett mentes visszatoltheto \(fleet\) \| visszatoltes: fleet (?:\d+\.\ds|<0\.1s) \(letoltes \d+\.\ds, \d+ bajt\)$/)
     const a = await run('ai')
     expect(a.code).toBe(0)
     expect(a.last).toMatch(/^KESZ\. minden lefedett mentes visszatoltheto \(ai\) \| visszatoltes: ai (\d+\.\d)s \(letoltes \d+\.\ds, 16 bajt\)$/)
@@ -78,10 +81,29 @@ describe('visszaallitasi-proba.sh: the restore time on the last line', () => {
     expect(a.out).toMatch(/ido: letoltes \d+\.\ds, visszatoltes \d+\.\ds, 16 bajt/)
   })
 
-  it('the host kinds carry no number: the line says their result has no time', async () => {
+  it('the host kinds carry no time: each says "ido NEM MERT" with the reason, and "meret NEM MERT" when the result gave no size', async () => {
     const r = await run('host')
     expect(r.code).toBe(0)
-    expect(r.last).toBe('KESZ. minden lefedett mentes visszatoltheto (host) | visszatoltes: os,commerce,docstore: ido nincs a hosti eredmenyben')
+    const nem = 'ido NEM MERT (a hosti eredmeny nem ad idot), meret NEM MERT'
+    expect(r.last).toBe(`KESZ. minden lefedett mentes visszatoltheto (host) | visszatoltes: os ${nem}, commerce ${nem}, docstore ${nem}`)
+  })
+
+  it('the host kinds show the dump size the result carries (the checker prints it), and the MERET line itself stays out of the log', async () => {
+    const r = await run('host', { PROBA_TEST_MERET: '1234567' })
+    expect(r.code).toBe(0)
+    const m = 'ido NEM MERT (a hosti eredmeny nem ad idot), 1234567 bajt'
+    expect(r.last).toBe(`KESZ. minden lefedett mentes visszatoltheto (host) | visszatoltes: os ${m}, commerce ${m}, docstore ${m}`)
+    expect(r.out).not.toMatch(/^MERET /m)
+  })
+
+  it('a zero size of a host kind reads NULLA, not a plain 0', async () => {
+    const r = await run('os', { PROBA_TEST_MERET: '0' })
+    expect(r.last).toBe('KESZ. minden lefedett mentes visszatoltheto (os) | visszatoltes: os ido NEM MERT (a hosti eredmeny nem ad idot), 0 bajt NULLA')
+  })
+
+  it('a zero-byte dump on the NAS shows NULLA on the line for ai (a quiet 0 was the old shape)', async () => {
+    const r = await run('ai', { PROBA_TEST_ZERO: '1' })
+    expect(r.last).toMatch(/visszatoltes: ai (?:\d+\.\ds|<0\.1s) \(letoltes \d+\.\ds, 0 bajt NULLA\)$/)
   })
 
   it('PROBA_ROOT without PROBA_TESZT=1: the probe stops with exit 2 and says so, nothing is measured', async () => {

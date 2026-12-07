@@ -36,9 +36,11 @@
 # THE RESTORE TIME IS PART OF THE LAST LINE (Security Baseline B37, task b37-rto-meres, acrobot 67377): mentes-cron.sh
 # writes only that line to its log, so the measured time of each kind lives where the weekly result is read, not in an
 # output nobody keeps. Per kind: the download from the NAS, the restore (fleet: unpack and check; ai: the throwaway
-# pg_restore on the stage), and the file's size. This is the RESTORE into an empty database with the dump at hand, the
+# pg_restore on the stage), and the file's size.
+# A MISSING or a ZERO value is shown as such on that line (D12, acrobot 67950): "NEM MERT" for a missing time or size, "NULLA" for a zero one. This is the RESTORE into an empty database with the dump at hand, the
 # RTO's base, NOT a full recovery (new machine, image, DNS, secrets): that one is not measured here. The host-side kinds
-# (os, commerce, docstore) carry no time: the host script's result JSON has none, and it may not change in this tree
+# (os, commerce, docstore) carry the dump's size (the result JSON's file_bytes, remote_bytes for the document store) and NO time:
+# the host script's result JSON has none ("ido NEM MERT" on the line, with the reason), and it may not change in this tree
 # alone, because this probe fails any host result whose script hash is not this tree's file (the line "the installed
 # host script must be the one in this tree" below), and the host is reinstalled only by a root step.
 
@@ -70,6 +72,21 @@ ms_now() { local up _; read -r up _ < /proc/uptime; awk -v u="$up" 'BEGIN { prin
 secs() { awk -v a="$1" -v b="$2" 'BEGIN { printf "%.1f", (b - a) / 1000 }'; }
 TIMES=""   # "fleet 2.1s (letoltes 0.4s, 12345 bajt), ai ..." for the last line
 add_time() { TIMES="${TIMES:+$TIMES, }$1"; }
+# THE TWO FIELDS OF A KIND, SHOWN EVEN WHEN THEY ARE NOT THERE (D12, the RTO's base, acrobot 67950): a restore time and a dump size. A
+# missing value reads "NEM MERT" and a zero reads "NULLA", on the last line itself, so neither can pass as a quiet empty or a plain 0.
+mezo_ido() {  # $1, $2: the monotonic clock readings in ms (start, end), either may be empty
+  [ -n "$1" ] && [ -n "$2" ] || { printf 'ido NEM MERT'; return; }
+  # a step that took less than the one decimal shows (under 50 ms) is below the resolution, NOT zero: "<0.1s"; only a non-positive
+  # difference (the clock did not move) is NULLA. The clock is /proc/uptime, whose resolution is 10 ms: a step under 10 ms reads NULLA
+  # (barracuda, #496), which says the clock did not move, not that the step took no time; a restore or an unpack and check is never that short.
+  if [ "$(( $2 - $1 ))" -le 0 ]; then printf '0.0s NULLA'
+  elif [ "$(( $2 - $1 ))" -lt 50 ]; then printf '<0.1s'
+  else printf '%ss' "$(secs "$1" "$2")"; fi
+}
+mezo_meret() {  # $1: bytes, or empty
+  [ -n "$1" ] || { printf 'meret NEM MERT'; return; }
+  if [ "$1" -gt 0 ] 2>/dev/null; then printf '%s bajt' "$1"; else printf '%s bajt NULLA' "$1"; fi
+}
 
 nas_ls() { timeout 120 sftp -o BatchMode=yes -o ConnectTimeout=15 -i "$KEY" "$NAS" <<<"ls -1 $1" 2>/dev/null | /bin/grep -v '^sftp>'; }
 nas_lsl() { timeout 120 sftp -o BatchMode=yes -o ConnectTimeout=15 -i "$KEY" "$NAS" <<<"ls -ln $1" 2>/dev/null | /bin/grep -v '^sftp>'; }
@@ -96,14 +113,14 @@ if [ "$WHAT" = all ] || [ "$WHAT" = fleet ]; then
     rm -f "$WORK/fleet.db.gz" "$WORK/fleet.db"
     T0=$(ms_now)
     nas_get "Acropora_Backup/acrobot-fleet/$F" "$WORK/fleet.db.gz"
-    T1=$(ms_now); SIZE=$(stat -c %s "$WORK/fleet.db.gz" 2>/dev/null || echo 0)
+    T1=$(ms_now); SIZE=$(stat -c %s "$WORK/fleet.db.gz" 2>/dev/null)
     if ! gunzip -c "$WORK/fleet.db.gz" > "$WORK/fleet.db" 2>/dev/null; then fail fleet "$F nem bonthato ki"; add_time "fleet nem merheto (nem bonthato ki)"; else
       # integrity, the four tables, their counts against live, and (card 1c3b73dc) the content's freshness against what the live
       # database held at the file's time: scripts/visszaallitasi-proba-flotta.py
       python3 "$ROOT/scripts/visszaallitasi-proba-flotta.py" "$WORK/fleet.db" "$ROOT/store/claudeclaw.db" "$F" || FAILS=$((FAILS + 1))
       T2=$(ms_now)
-      echo "   ido: letoltes $(secs "$T0" "$T1")s, kibontas es ellenorzes $(secs "$T1" "$T2")s, $SIZE bajt"
-      add_time "fleet $(secs "$T1" "$T2")s (letoltes $(secs "$T0" "$T1")s, $SIZE bajt)"
+      echo "   ido: letoltes $(secs "$T0" "$T1")s, kibontas es ellenorzes $(secs "$T1" "$T2")s, $(mezo_meret "$SIZE")"
+      add_time "fleet $(mezo_ido "$T1" "$T2") (letoltes $(secs "$T0" "$T1")s, $(mezo_meret "$SIZE"))"
     fi
     rm -f "$WORK/fleet.db.gz" "$WORK/fleet.db"
   fi
@@ -115,7 +132,7 @@ if [ "$WHAT" = all ] || [ "$WHAT" = ai ]; then
   if [ -z "$F" ]; then fail ai "nincs fajl a NAS-on"; else
     age_ok ai "$F"
     rm -f "$WORK/ai.dump"; T0=$(ms_now); nas_get "Acropora_Backup/acropora-ai/$F" "$WORK/ai.dump"
-    T1=$(ms_now); SIZE=$(stat -c %s "$WORK/ai.dump" 2>/dev/null || echo 0)
+    T1=$(ms_now); SIZE=$(stat -c %s "$WORK/ai.dump" 2>/dev/null)
     # EXACT counts, not pg_stat n_live_tup: the statistics are estimates, and on 2026-10-07 the
     # live database reported 6 messages where count(*) gave hundreds (never analyzed). The
     # restore-probe runs this same query on the restored copy (the query is fixed in the gate).
@@ -137,8 +154,8 @@ print(int(time.mktime(time.strptime("%s %s:%s:%s" % m.groups(), "%Y-%m-%d %H:%M:
       add_time "ai nem merheto (a visszatoltes hibaval tert vissza)"
     else
       T2=$(ms_now)
-      echo "   ido: letoltes $(secs "$T0" "$T1")s, visszatoltes $(secs "$T1" "$T2")s, $SIZE bajt"
-      add_time "ai $(secs "$T1" "$T2")s (letoltes $(secs "$T0" "$T1")s, $SIZE bajt)"
+      echo "   ido: letoltes $(secs "$T0" "$T1")s, visszatoltes $(secs "$T1" "$T2")s, $(mezo_meret "$SIZE")"
+      add_time "ai $(mezo_ido "$T1" "$T2") (letoltes $(secs "$T0" "$T1")s, $(mezo_meret "$SIZE"))"
     fi
     LIVE=$(printf '%s;\n' "$QC" | sssh psql-ro "$AI_LIVE" acropora_ai tuples)
     LIVE_N=$(printf '%s;\n' "$QN" | sssh psql-ro "$AI_LIVE" acropora_ai tuples 2> "$WORK/ai-newest.err")
@@ -188,10 +205,15 @@ if [ -n "$HOST_KINDS" ]; then
     # the installed host script must be the one in this tree: an outdated or edited copy fails
     WANT=$(sha256sum "$ROOT/scripts/host/acropora-restore-probe.sh" 2>/dev/null | cut -d' ' -f1)
     [ -n "$WANT" ] || WANT=missing
-    add_time "$(printf '%s' "$HOST_KINDS" | tr ' ' ','): ido nincs a hosti eredmenyben"
     for k in $HOST_KINDS; do
       echo "   -- $k"
-      python3 "$ROOT/scripts/visszaallitasi-proba-eredmeny.py" "$WORK/host-result.json" "$k" "${PROBA_RESULT_MAX_AGE_H:-192}" "$WANT" || FAILS=$((FAILS + 1))
+      # the checker's own lines are shown as before; its `MERET <kind> <bytes>` line is the dump's size from the host result
+      OUT=$(python3 "$ROOT/scripts/visszaallitasi-proba-eredmeny.py" "$WORK/host-result.json" "$k" "${PROBA_RESULT_MAX_AGE_H:-192}" "$WANT"); RC=$?
+      printf '%s\n' "$OUT" | /bin/grep -v '^MERET '
+      [ "$RC" -eq 0 ] || FAILS=$((FAILS + 1))
+      HSIZE=$(printf '%s\n' "$OUT" | sed -n "s/^MERET $k //p" | head -1)
+      # the host result carries NO restore time (the host script may not change in this tree alone, see above): said on the line, not left out
+      add_time "$k ido NEM MERT (a hosti eredmeny nem ad idot), $(mezo_meret "$HSIZE")"
     done
     rm -f "$WORK/host-result.json"
   fi
