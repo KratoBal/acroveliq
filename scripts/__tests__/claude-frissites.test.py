@@ -26,14 +26,16 @@ def check(name, ok, got=None):
         failed.append(name)
 
 
-def world(leltar_rc=0, fail_on=None):
+def world(leltar_rc=0, fail_on=None, bump=''):
     root = tempfile.mkdtemp(dir='/tmp')
     log = os.path.join(root, 'calls.log')
     os.makedirs(os.path.join(root, 'scripts'))
     fake = os.path.join(root, 'claude')
     with open(fake, 'w') as fh:
         fh.write(f'''#!/bin/bash
+if [ "$1" = "--version" ]; then [ -f "{root}/frissult" ] && echo "2.1.400 (Claude Code)" || echo "2.1.301 (Claude Code)"; exit 0; fi
 echo "claude $* AUTOUPDATER=${{DISABLE_AUTOUPDATER:-nincs}}" >> "{log}"
+[ "$1" = "update" ] && [ -n "{bump}" ] && touch "{root}/frissult"
 [ "$*" = "{fail_on or '-'}" ] && exit 1
 exit 0
 ''')
@@ -81,8 +83,20 @@ check('... the non-plugin inventory lines are not dumped', 'mcp.slack.com' not i
 
 root, fake, log = world(0, fail_on='plugin update discord@claude-plugins-official')
 code, out = run(root, fake)
-check('a failed plugin update -> exit 1, the guard never runs, no ujraindulhatsz', code == 1 and not any(x.startswith('leltar') for x in calls(log))
-      and 'Ujraindulhatsz' not in out, out)
+check('a failed plugin update -> exit 1, no ujraindulhatsz; the guard still runs and the restart waits for its 0',
+      code == 1 and any(x.startswith('leltar') and '--ellenoriz' in x for x in calls(log)) and 'Ujraindulhatsz' not in out
+      and 'NE indulj ujra, amig az MCP-or 0-t nem ad (most: 0)' in out, out)
+
+root, fake, log = world(0, bump='1')
+code, out = run(root, fake)
+check('a new, unmeasured CLI version: both versions printed, and the guard-model warning', 'CLI: 2.1.301 (Claude Code) -> 2.1.400 (Claude Code)' in out
+      and '2.1.400 verzioja nincs a mert verziok kozott' in out and code == 0, out)
+root, fake, log = world(0)
+code, out = run(root, fake)
+check('a measured version, unchanged: no warning', 'CLI: 2.1.301 (Claude Code) -> 2.1.301 (Claude Code)' in out and 'nincs a mert verziok kozott' not in out, out)
+code, out = run(root, fake, {'MERT_VERZIOK': '2.1.337'})
+check('an UNCHANGED but unmeasured version still warns (an earlier jump must not go silent)', 'CLI: 2.1.301 (Claude Code) -> 2.1.301 (Claude Code)' in out
+      and '2.1.301 verzioja nincs a mert verziok kozott' in out, out)
 
 root, fake, log = world(1)
 code, out = run(root, fake)
