@@ -62,8 +62,9 @@ jar = http.cookiejar.CookieJar()
 opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
 
 
-def call(method, path, body=None):
-    """(status, parsed JSON or raw bytes); an HTTP error is a status, an unreachable server is `cannot_run`."""
+def call(method, path, body=None, fatal=True):
+    """(status, parsed JSON or raw bytes); an HTTP error is a status, an unreachable server is `cannot_run`, unless `fatal` is False (then it is
+    (None, None): only the logout asks for that, because a logout that cannot reach the OS must not turn a green run into "could not run")."""
     headers = {"Accept": "application/json"}
     if method != "GET":
         # the OS asks the CSRF token of the session back in a header on a write
@@ -81,6 +82,8 @@ def call(method, path, body=None):
     except urllib.error.HTTPError as error:
         status, raw = error.code, error.read()
     except (urllib.error.URLError, TimeoutError, OSError) as error:
+        if not fatal:
+            return None, None
         cannot_run(f"az eles OS nem elerheto ({method} {path}: {type(error).__name__})")
     try:
         return status, json.loads(raw)
@@ -121,8 +124,13 @@ else:
     check("az egyik kep belyegkepe 200 az albumon at", False, "nincs kep, amin merni lehetne")
 
 # the second write: the logout closes the server-side session. It is not a check: a failure is noted and changes neither the result nor the exit code.
-_s_out, _ = call("POST", "/auth/logout")
-print("kijelentkezes: rendben" if _s_out < 300 else f"FIGYELEM kijelentkezes: HTTP {_s_out} (a session a lejaratig el)")
+_s_out, _ = call("POST", "/auth/logout", fatal=False)
+if _s_out is None:
+    print("FIGYELEM kijelentkezes: nem elerheto (a session a lejaratig el)")
+elif _s_out < 300:
+    print("kijelentkezes: rendben")
+else:
+    print(f"FIGYELEM kijelentkezes: HTTP {_s_out} (a session a lejaratig el)")
 
 red = sum(1 for _, ok in results if not ok)
 print(f"ELES-UTOELLENORZES ok={len(results) - red} red={red}")

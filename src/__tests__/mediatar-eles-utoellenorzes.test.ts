@@ -22,7 +22,7 @@ writeFileSync(join(root, 'jelszo'), `${PASSWORD}\n`)
 
 const ALBUM_ID = '22222222-2222-4222-8222-222222222222'
 const PICTURES = Array.from({ length: 3 }, (_, i) => ({ id: `00000000-0000-4000-8000-00000000000${i}` }))
-type World = { loginStatus?: number; albums?: { id: string; name: string }[]; albumItems?: object[]; thumbStatus?: number; logoutStatus?: number }
+type World = { loginStatus?: number; albums?: { id: string; name: string }[]; albumItems?: object[]; thumbStatus?: number; logoutStatus?: number; dropLogout?: boolean }
 
 const serve = async (w: World): Promise<{ server: Server; base: string; seen: string[]; logouts: { csrf: string | undefined; cookie: boolean }[] }> => {
   const seen: string[] = []
@@ -41,6 +41,8 @@ const serve = async (w: World): Promise<{ server: Server; base: string; seen: st
     if (!(req.headers.cookie ?? '').includes(COOKIE)) return json(401, { message: 'no session' })
     if (req.method === 'POST' && url.pathname === '/api/auth/logout') {
       logouts.push({ csrf: req.headers['x-csrf-token'] as string | undefined, cookie: true })
+      // the connection breaks at the logout: the reply never comes
+      if (w.dropLogout) return void req.socket.destroy()
       return json(w.logoutStatus ?? 201, { success: true })
     }
     if (url.pathname === '/api/mediatar/albums') return json(200, w.albums ?? [{ id: ALBUM_ID, name: 'Egy album', assetCount: 3 }])
@@ -125,14 +127,31 @@ describe('mediatar_eles_utoellenorzes.py', () => {
   it('ELES-UTO-KIJELENTKEZES: every run that logged in logs out, a red too; a logout that fails is noted and changes neither the result nor the exit code', async () => {
     const red = await run({ albumItems: [] })
     const failing = await run({ logoutStatus: 500 })
+    // the connection breaks AT the logout: a green run must stay green (barracuda on #501), with the summary line still the last
+    const dropped = await run({ dropLogout: true })
+    const droppedRed = await run({ dropLogout: true, albumItems: [] })
     expect(
       {
         redLoggedOut: red.logouts.length,
         redExit: red.code,
         failedLogout: { code: failing.code, noted: failing.out.includes('FIGYELEM kijelentkezes: HTTP 500'), last: failing.out.trim().split('\n').pop() },
+        droppedLogout: {
+          code: dropped.code,
+          noted: dropped.out.includes('FIGYELEM kijelentkezes: nem elerheto'),
+          notNemFutott: !dropped.out.includes('NEM FUTOTT'),
+          last: dropped.out.trim().split('\n').pop(),
+        },
+        // a red stays red (1), not "could not run" (2), when the logout cannot reach the OS
+        droppedLogoutRed: { code: droppedRed.code, last: droppedRed.out.trim().split('\n').pop() },
       },
       'ELES-UTO-KIJELENTKEZES',
-    ).toEqual({ redLoggedOut: 1, redExit: 1, failedLogout: { code: 0, noted: true, last: 'ELES-UTOELLENORZES ok=3 red=0' } })
+    ).toEqual({
+      redLoggedOut: 1,
+      redExit: 1,
+      failedLogout: { code: 0, noted: true, last: 'ELES-UTOELLENORZES ok=3 red=0' },
+      droppedLogout: { code: 0, noted: true, notNemFutott: true, last: 'ELES-UTOELLENORZES ok=3 red=0' },
+      droppedLogoutRed: { code: 1, last: 'ELES-UTOELLENORZES ok=1 red=2' },
+    })
   })
 
   it('ELES-UTO-NEM-FUT: no password file, a refused login, an unreachable OS and a host that is not the live one are exit 2, and nothing is sent to a wrong host', async () => {
