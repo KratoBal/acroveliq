@@ -64,6 +64,16 @@ def check(doc, kind, max_age_h, now, want_sha=None):
     return lines, bad
 
 
+def meret(doc, kind):
+    """The dump's size in bytes as the host result carries it (`file_bytes` for os and commerce, `remote_bytes` for docstore), or None.
+    The summary line of scripts/visszaallitasi-proba.sh shows a missing size as NEM MERT (D12, the RTO's base): nothing here guesses one."""
+    sec = (doc.get("kinds") or {}).get(kind) if isinstance(doc, dict) else None
+    if not isinstance(sec, dict):
+        return None
+    v = sec.get("remote_bytes" if kind == "docstore" else "file_bytes")
+    return v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else None
+
+
 def main(argv):
     if len(argv) not in (3, 4, 5) or argv[2] not in ("os", "commerce", "docstore"):
         print("usage: visszaallitasi-proba-eredmeny.py <result.json> <os|commerce|docstore> [max_age_h] [expected_script_sha256]", file=sys.stderr)
@@ -85,6 +95,9 @@ def main(argv):
         lines, bad = [], ["hibas mezotipus az eredmenyben"]
     for line in lines:
         print("   " + line)
+    size = meret(doc, argv[2])
+    if size is not None:
+        print("MERET %s %d" % (argv[2], size))
     if bad:
         print("FAIL[%s]: %s" % (argv[2], "; ".join(bad)))
         return 1
