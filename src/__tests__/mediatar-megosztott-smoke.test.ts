@@ -185,6 +185,20 @@ describe('mediatar_megosztott_smoke.py', () => {
         (error, stdout, stderr) => resolve({ code: error ? ((error as { code?: number }).code ?? 1) : 0, out: stdout + stderr }),
       )
     })
+    // a name that merely CONTAINS "staging" is not the stage (barracuda on #498): the host must be on the exact list
+    const lookalikes = await Promise.all(
+      ['https://staging.example.com', 'https://notstaging.acropora.hu', 'https://staging.acropora.hu.evil.example'].map(
+        (base) =>
+          new Promise<{ code: number; out: string }>((resolve) => {
+            execFile(
+              'python3',
+              ['-B', SMOKE],
+              { env: { ...process.env, MEDIATAR_SMOKE_BASE: base, MEDIATAR_SMOKE_PASSWORD_FILE: join(root, 'jelszo') }, encoding: 'utf-8' },
+              (error, stdout, stderr) => resolve({ code: error ? ((error as { code?: number }).code ?? 1) : 0, out: stdout + stderr }),
+            )
+          }),
+      ),
+    )
     const say = (o: string) => o.trim().split('\n')[0].replace(/\(admin-password[^)]*\)/, '(fajl)')
     expect(
       {
@@ -192,6 +206,7 @@ describe('mediatar_megosztott_smoke.py', () => {
         refused: { code: refused.code, says: say(refused.out) },
         unreachable: { code: unreachable.code, says: unreachable.out.startsWith('NEM FUTOTT: a teszt OS nem elerheto') },
         live: { code: live.code, says: live.out.trim() },
+        lookalikes: lookalikes.map((r) => ({ code: r.code, refused: r.out.startsWith('NEM FUTOTT: a smoke csak a teszt OS-en fut, nem ezen: ') })),
         leaked: [noFile, refused, unreachable, live].some((r) => r.out.includes(PASSWORD)),
       },
       'MEDIATAR-SMOKE-NEM-FUT',
@@ -200,6 +215,11 @@ describe('mediatar_megosztott_smoke.py', () => {
       refused: { code: 2, says: 'NEM FUTOTT: a teszt OS elutasitotta a smoke belepeset (HTTP 401)' },
       unreachable: { code: 2, says: true },
       live: { code: 2, says: 'NEM FUTOTT: a smoke csak a teszt OS-en fut, nem ezen: app.acropora.hu' },
+      lookalikes: [
+        { code: 2, refused: true },
+        { code: 2, refused: true },
+        { code: 2, refused: true },
+      ],
       leaked: false,
     })
   })
