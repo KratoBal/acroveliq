@@ -4,7 +4,8 @@
 // passing it (DROP COLUMN, RENAME, SET NOT NULL, UPDATE, and the shapes the old grep missed: a statement over two lines,
 // DROP without COLUMN, ADD COLUMN NOT NULL without DEFAULT, a DROP CONSTRAINT not added back); a keyword in a comment,
 // a string or an identifier stopping it; the rollout going on when the test web runs another commit than the test
-// API, or does not say which; the cron line missing.
+// API, or does not say which; the cron line missing; the Mediatar smoke in the live shape (a shared-only Immich account) red or
+// unable to run and the rollout going on, or running after a gate that saves state.
 import { describe, it, expect, afterAll } from 'vitest'
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
@@ -166,6 +167,7 @@ describe('eles-napi-felhozas.sh', () => {
     live?: boolean // the real run: pins, deploys (into the stand-ins); default --nez
     pinRead?: { api?: string; web?: string; partner?: string } // what Coolify returns for git_commit_sha
     webAfter?: string | null // the production web's /health commit after its deploy
+    smoke?: { code: number; out: string } // the Mediatar smoke's stand-in: its exit code and what it prints; default green
   }
   let n = 0
   const run = (w: World = {}) => {
@@ -228,8 +230,12 @@ exit 0
 `, { mode: 0o755 })
     writeFileSync(join(bin, 'ssh'), `#!/usr/bin/env bash\ncat > /dev/null\necho "ssh $*" >> '${calls}'\necho 'medusa_ref|${w.medusa ?? '1|2026-09-04T16:02:00.000'}'\n`, { mode: 0o755 })
     writeFileSync(join(bin, 'sudo'), `#!/usr/bin/env bash\necho fake-gh-token\n`, { mode: 0o755 })
+    // the Mediatar smoke is a stand-in too (the real one is tested on its own, mediatar-megosztott-smoke.test.ts): it notes that it ran
+    const smoke = w.smoke ?? { code: 0, out: 'OK a megosztott album listazva van\nSMOKE ok=6 red=0' }
+    const smokeRan = join(dir, 'smoke-ran.txt')
+    writeFileSync(join(dir, 'smoke-standin.sh'), `echo ran >> '${smokeRan}'\ncat <<'KESZ'\n${smoke.out}\nKESZ\nexit ${smoke.code}\n`)
     const log = join(dir, 'log.txt')
-    const env: NodeJS.ProcessEnv = { ...process.env, PATH: `${bin}:${process.env.PATH}`, ELES_FELHOZAS_LOG: log, ELES_FELHOZAS_ALLAPOT: allapot }
+    const env: NodeJS.ProcessEnv = { ...process.env, PATH: `${bin}:${process.env.PATH}`, ELES_FELHOZAS_LOG: log, ELES_FELHOZAS_ALLAPOT: allapot, MEDIATAR_SMOKE_STANDIN: join(dir, 'smoke-standin.sh') }
     delete env.FLEET_GITHUB_APP
     const r = spawnSync('bash', [join(scripts, 'eles-napi-felhozas.sh'), ...(w.live ? [] : ['--nez'])], { env, encoding: 'utf-8' })
     const lines = existsSync(log) ? readFileSync(log, 'utf-8').trim().split('\n') : ['']
@@ -240,6 +246,7 @@ exit 0
       writes: callLines.filter((l) => /^(POST|PATCH) /.test(l)).length,
       calls: callLines.map((l) => l.replace(/^(\w+) https?:\/\/[^/]+\/api\/v1\//, '$1 ').replace(/^(\w+) https?:\/\//, '$1 ')),
       allapot,
+      smokeRan: existsSync(smokeRan),
       leaked: readFileSync(log, 'utf-8').includes('TITOK-ERTEK') || r.stdout.includes('TITOK-ERTEK'),
       log: existsSync(log) ? readFileSync(log, 'utf-8') : '',
     }
@@ -469,6 +476,42 @@ exit 0
         last: `MEGALLT: a web telepites utan az eles web /health commit ures, nem ${s12} (az API mar ${s12}, a partner nem telepult)`,
         deploys: [APPS.api, APPS.web],
       },
+    })
+  })
+
+  // THE MEDIATAR IN THE LIVE SHAPE (acrobot, task os-mediatar-smoke-kapu, 2026-12-07): the live Mediatar was empty after its release while
+  // the test was green, because the test's Immich account owned the pictures and the live one only sees a shared album. The smoke
+  // (scripts/lib/mediatar_megosztott_smoke.py, here a stand-in) runs on the test before every rollout. WHAT TURNS IT RED: a red smoke, or one
+  // that could not run (exit 2), letting the rollout go on or pin and deploy; the stop not naming the red check; --nez not showing the
+  // result; the smoke running AFTER a gate that saves state (a stopped rollout must not leave an accepted baseline behind).
+  it('ELES-FELHOZAS-MEDIATAR-SMOKE: green passes and --nez shows it; red or unable to run stops, names why, and deploys nothing', () => {
+    const green = run()
+    const red = run({ smoke: { code: 1, out: 'OK a megosztott album listazva van\nRED album nelkul a kereses nulla talalat (az eles alak): talalat: 13\nSMOKE ok=5 red=1' } })
+    const redLive = run({ live: true, smoke: { code: 1, out: 'RED album nelkul a kereses nulla talalat (az eles alak): talalat: 13\nSMOKE ok=5 red=1' } })
+    const cannot = run({ smoke: { code: 2, out: 'NEM FUTOTT: a smoke jelszo-fajlja nem olvashato (admin-password: No such file or directory)' } })
+    const early = run({ savedKeys: null, smoke: { code: 1, out: 'RED x: y\nSMOKE ok=0 red=1' } })
+    expect(
+      {
+        green: { ...brief(run()), ran: green.smokeRan, shown: green.log.includes('Mediatar megosztott-album smoke a teszten: SMOKE ok=6 red=0') },
+        red: { ...brief(red), ran: red.smokeRan },
+        redLive: { code: redLive.code, writes: redLive.writes, told: redLive.calls.some((l) => l.startsWith('agent-msg.sh')) },
+        cannot: brief(cannot),
+        earlyNoBaseline: existsSync(join(early.allapot, 'env-kulcsok.txt')),
+      },
+      'ELES-FELHOZAS-MEDIATAR-SMOKE',
+    ).toEqual({
+      green: { code: 0, last: `--nez: itt telepitene ${s12}-t (api, web, partner); a rogzites most: api=HEAD web=HEAD partner=HEAD`, ran: true, shown: true },
+      red: {
+        code: 1,
+        last: 'MEGALLT: a Mediatar megosztott-album smoke PIROS a teszten: RED album nelkul a kereses nulla talalat (az eles alak): talalat: 13 (scripts/lib/mediatar_megosztott_smoke.py; a teszt Immich alakjat a scripts/immich-stage-megosztott-init.mjs allitja vissza)',
+        ran: true,
+      },
+      redLive: { code: 1, writes: 0, told: true },
+      cannot: {
+        code: 1,
+        last: 'MEGALLT: a Mediatar megosztott-album smoke nem futtathato, igy nem tudni, hogy a Mediatar az eles alakban mukodik: NEM FUTOTT: a smoke jelszo-fajlja nem olvashato (admin-password: No such file or directory)',
+      },
+      earlyNoBaseline: false,
     })
   })
 
