@@ -24,7 +24,7 @@ What the screens do with an empty own-pictures search (open the first album) is 
 NOT PURELY READ-ONLY, AND SAID SO: check 7 posts ONE tagging run of one synthetic picture, `apply: false`, thumbnail size, low detail. The
 first time it is a single call to the AI provider with a synthetic picture (no tag is written, the answer stays on the run row); after that the
 same run is SKIPPED as ALREADY_TAGGED, so a release does not cost a call. Check 6 uses a picture id that exists nowhere: the gate refuses it
-before anything is read or sent. The smoke refuses to run against anything but the test OS (the base must be the stage or localhost).
+before anything is read or sent. The smoke refuses to run against anything but the test OS (the base host must be staging.acropora.hu, localhost or 127.0.0.1, exactly).
 
 EXIT: 0 all checks green; 1 at least one red (the RED lines say which); 2 it could not run (no password file, login refused, stage
 unreachable): that is not a pass either. Output: one "OK <name>" or "RED <name>: <detail>" line per check, then a summary. The password
@@ -58,9 +58,11 @@ def cannot_run(reason):
     sys.exit(2)
 
 
-# the smoke posts a tagging run (check 7): it is for the test OS only, never the live one
+# the smoke posts a tagging run (check 7): it is for the test OS only, never the live one. THE HOST MUST BE ON THIS LIST: a part of a name
+# ("staging" somewhere in it) would let "staging.example.com" or "notstaging.acropora.hu" through (barracuda on #498)
+ALLOWED_HOSTS = ("staging.acropora.hu", "localhost", "127.0.0.1")
 _host = urllib.parse.urlparse(BASE).hostname or ""
-if not (_host in ("localhost", "127.0.0.1") or "staging" in _host):
+if _host not in ALLOWED_HOSTS:
     cannot_run(f"a smoke csak a teszt OS-en fut, nem ezen: {_host}")
 
 

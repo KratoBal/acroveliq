@@ -30,6 +30,9 @@
 #      az albumon kivuli kepet elutasitja, az albumbelit nem. CSAK OLVAS, KIVEVE a kapu ket probajat: ket cimkezesi futas, apply: false,
 #      a teszten (az albumon kivuli semmit nem kuld; az albumbeli az elso alkalommal EGY hivas egy szintetikus keppel, utana ALREADY_TAGGED).
 #      Piros VAGY nem futtathato (nincs jelszo-fajl, a teszt nem er el, nem a teszt OS a cel): MEGALLT.
+#      ES EZ A STAGE CIMKEZES-BEALLITASAT A NAPI ELES KIADAS FELTETELEVE TESZI (barracuda #498): a stage MEDIA_TAGGING_ENABLED=true es
+#      MEDIA_TAGGING_ALBUM_ID (a megosztott album) kell, hogy a kapu meresheto legyen. Aki a stage-en kikapcsolja vagy torli ezeket (peldaul
+#      koltseg miatt), annak a smoke "nincs beallitva" pirosat ad, es az eles felhozas megall. Ez szandekos: kapu nelkul nincs mit merni.
 #      A --nez is futtatja es kiirja az eredmenyt.
 #   3. a P..S kozotti migraciok csak bovitok (scripts/lib/migracio_kapu.py, ott a szabalyok es hogy miert);
 #      egy mar meglevo migracios fajl modositasa vagy torlese is megallas (ezeket ember nezi meg)
