@@ -383,46 +383,73 @@ describe('access enforcement: the vault secrets', () => {
   const STAGE_KEY = 'IMMICH_STAGE_OS_API_KEY'
   const status = async (as: CallerSource, method: string, path: string, body?: unknown) => (await call(as, method, path, body)).status
 
-  it('ACCESS-VAULT-GET: nautilus reads the two stage ids, and nothing else; no other agent, device or the shared token reads any', async () => {
+  it('ACCESS-VAULT-GET: each agent reads the ids of its own tool and nothing else; no other agent, device or the shared token reads any', async () => {
     mode = 'kikenyszerit'
     const nautilus = [
       await status(G2, 'GET', `/api/vault/${STAGE_KEY}`),
       await status(G2, 'GET', '/api/vault/IMMICH_STAGE_ADMIN_PASSWORD'),
       await status(G2, 'GET', `/api/vault/${encodeURIComponent(STAGE_KEY)}`), // the same id, escaped (a tool encodes it)
       await status(G2, 'GET', '/api/vault/IMMICH_OS_API_KEY'), // the live NAS business key: never
-      await status(G2, 'GET', '/api/vault/IMMICH_STAGE_OS_SHARED_API_KEY'), // a stage id nautilus has no GET line for
+      await status(G2, 'GET', '/api/vault/IMMICH_STAGE_OS_SHARED_API_KEY'), // the shared tool's id: not nautilus's tool
       await status(G2, 'GET', '/api/vault/NOT_ON_THE_LIST'),
       await status(G2, 'GET', `/api/vault/${STAGE_KEY.toLowerCase()}`), // the id is exact: no re-casing
       await status(G2, 'GET', `/api/vault/${STAGE_KEY}x`),
     ]
+    const murena = [
+      await status(G, 'GET', '/api/vault/IMMICH_STAGE_ADMIN_PASSWORD'),
+      await status(G, 'GET', '/api/vault/IMMICH_STAGE_OWNER_PASSWORD'),
+      await status(G, 'GET', '/api/vault/IMMICH_STAGE_BUSINESS_PASSWORD'),
+      await status(G, 'GET', '/api/vault/IMMICH_STAGE_OS_SHARED_API_KEY'),
+      await status(G, 'GET', `/api/vault/${STAGE_KEY}`), // nautilus's key: not murena's tool (barracuda 68735)
+      await status(G, 'GET', '/api/vault/IMMICH_OS_API_KEY'),
+    ]
+    const acrobot = [await status(A, 'GET', `/api/vault/${STAGE_KEY}`), await status(A, 'GET', '/api/vault/IMMICH_STAGE_OWNER_PASSWORD'), await status(A, 'GET', '/api/vault/IMMICH_OS_API_KEY')]
     const others = [
-      await status(G, 'GET', `/api/vault/${STAGE_KEY}`), // murena: not on the list (a question for the review, not decided here)
       await status(G3, 'GET', `/api/vault/${STAGE_KEY}`),
-      await status(A, 'GET', `/api/vault/${STAGE_KEY}`), // acrobot has no GET line (only POST)
+      await status(G3, 'GET', '/api/vault/IMMICH_STAGE_OWNER_PASSWORD'),
       await status(L, 'GET', `/api/vault/${STAGE_KEY}`),
       await status(D, 'GET', `/api/vault/${STAGE_KEY}`),
     ]
-    expect([nautilus, others], 'ACCESS-VAULT-GET').toEqual([[200, 200, 200, 403, 403, 403, 403, 403], [403, 403, 403, 403, 403]])
+    expect([nautilus, murena, acrobot, others], 'ACCESS-VAULT-GET').toEqual([[200, 200, 200, 403, 403, 403, 403, 403], [200, 200, 200, 200, 403, 403], [200, 200, 403], [403, 403, 403, 403]])
   })
 
-  it('ACCESS-VAULT-POST: nautilus and acrobot store the five stage ids and no other; the id is the body\'s, exactly', async () => {
+  it('ACCESS-VAULT-POST: each agent stores the ids of its own tool and no other; the id is the body\'s, exactly', async () => {
     mode = 'kikenyszerit'
-    const ids = ['IMMICH_STAGE_ADMIN_PASSWORD', STAGE_KEY, 'IMMICH_STAGE_OWNER_PASSWORD', 'IMMICH_STAGE_BUSINESS_PASSWORD', 'IMMICH_STAGE_OS_SHARED_API_KEY']
-    const stored = [] as number[]
-    for (const as of [G2, A]) for (const id of ids) stored.push(await status(as, 'POST', '/api/vault', { id, label: 'x', value: 'v' }))
+    const put = (as: CallerSource, id: unknown) => status(as, 'POST', '/api/vault', { id, label: 'x', value: 'v' })
+    const stageIds = ['IMMICH_STAGE_ADMIN_PASSWORD', STAGE_KEY]
+    const sharedIds = ['IMMICH_STAGE_OWNER_PASSWORD', 'IMMICH_STAGE_BUSINESS_PASSWORD', 'IMMICH_STAGE_OS_SHARED_API_KEY']
+    const stored = {
+      nautilus: await Promise.all(stageIds.map((id) => put(G2, id))),
+      murena: await Promise.all(sharedIds.map((id) => put(G, id))),
+      acrobot: await Promise.all([...stageIds, ...sharedIds].map((id) => put(A, id))),
+    }
     const refused = [
-      await status(G2, 'POST', '/api/vault', { id: 'IMMICH_OS_API_KEY', label: 'x', value: 'v' }), // not a stage id
-      await status(G2, 'POST', '/api/vault', { id: 'IMMICH_STAGE_ANOTHER', label: 'x', value: 'v' }), // a stage-looking id the list does not name: no wildcard
-      await status(A, 'POST', '/api/vault', { id: 'GITHUB_TOKEN', label: 'x', value: 'v' }),
-      await status(G2, 'POST', '/api/vault', { id: ` ${STAGE_KEY}`, label: 'x', value: 'v' }), // padded: the handler trims it, the list does not
-      await status(G2, 'POST', '/api/vault', { label: 'x', value: 'v' }), // no id
-      await status(G2, 'POST', '/api/vault', { id: 5, value: 'v' }), // an id that is no string
-      await status(G, 'POST', '/api/vault', { id: STAGE_KEY, label: 'x', value: 'v' }), // murena: a question for the review, not decided here
-      await status(G3, 'POST', '/api/vault', { id: STAGE_KEY, label: 'x', value: 'v' }),
-      await status(L, 'POST', '/api/vault', { id: STAGE_KEY, label: 'x', value: 'v' }),
-      await status(D, 'POST', '/api/vault', { id: STAGE_KEY, label: 'x', value: 'v' }),
+      ...(await Promise.all(sharedIds.map((id) => put(G2, id)))), // nautilus does not run the shared tool
+      ...(await Promise.all(stageIds.map((id) => put(G, id)))), // murena does not run nautilus's tool
+      await put(G2, 'IMMICH_OS_API_KEY'), // not a stage id
+      await put(G2, 'IMMICH_STAGE_ANOTHER'), // a stage-looking id the list does not name: no wildcard
+      await put(A, 'GITHUB_TOKEN'),
+      await put(G2, ` ${STAGE_KEY}`), // padded: the handler trims it, the list does not
+      await put(G2, undefined), // no id
+      await put(G2, 5), // an id that is no string
+      await put(G3, STAGE_KEY),
+      await put(L, STAGE_KEY),
+      await put(D, STAGE_KEY),
     ]
-    expect([stored, refused], 'ACCESS-VAULT-POST').toEqual([Array(10).fill(200), Array(10).fill(403)])
+    expect([stored, refused], 'ACCESS-VAULT-POST').toEqual([{ nautilus: [200, 200], murena: [200, 200, 200], acrobot: Array(5).fill(200) }, Array(14).fill(403)])
+  })
+
+  // barracuda 68735, condition 1, at the gate: a tool that stores an id reads it back, and starts with a read. Every (agent, id) that may POST may GET.
+  it('ACCESS-VAULT-READ-BACK-GATE: whoever may store an id through the gate may read it back through the gate', async () => {
+    mode = 'kikenyszerit'
+    const pairs: Array<[CallerSource, string]> = [
+      [G2, 'IMMICH_STAGE_ADMIN_PASSWORD'], [G2, STAGE_KEY], [A, 'IMMICH_STAGE_ADMIN_PASSWORD'], [A, STAGE_KEY],
+      [G, 'IMMICH_STAGE_OWNER_PASSWORD'], [G, 'IMMICH_STAGE_BUSINESS_PASSWORD'], [G, 'IMMICH_STAGE_OS_SHARED_API_KEY'],
+      [A, 'IMMICH_STAGE_OWNER_PASSWORD'], [A, 'IMMICH_STAGE_BUSINESS_PASSWORD'], [A, 'IMMICH_STAGE_OS_SHARED_API_KEY'],
+    ]
+    const out: Array<[number, number]> = []
+    for (const [as, id] of pairs) out.push([await status(as, 'POST', '/api/vault', { id, label: 'x', value: 'v' }), await status(as, 'GET', `/api/vault/${id}`)])
+    expect(out, 'ACCESS-VAULT-READ-BACK-GATE').toEqual(Array(10).fill([200, 200]))
   })
 
   it('ACCESS-VAULT-HANDLER-READS-THE-BODY: an allowed POST still reaches the handler with its whole body (the gate read it without eating it)', async () => {
@@ -435,7 +462,7 @@ describe('access enforcement: the vault secrets', () => {
     mode = 'kikenyszerit'
     const agents = [G2, A, G, G3, L, D]
     const refused: number[] = []
-    for (const as of agents) for (const id of [STAGE_KEY, 'IMMICH_STAGE_ADMIN_PASSWORD', 'IMMICH_OS_API_KEY']) refused.push(await status(as, 'DELETE', `/api/vault/${id}`))
+    for (const as of agents) for (const id of [STAGE_KEY, 'IMMICH_STAGE_OWNER_PASSWORD', 'IMMICH_OS_API_KEY']) refused.push(await status(as, 'DELETE', `/api/vault/${id}`))
     const session = [await status(S, 'DELETE', `/api/vault/${STAGE_KEY}`), await status(S, 'GET', '/api/vault/IMMICH_OS_API_KEY'), await status(S, 'POST', '/api/vault', { id: 'ANYTHING', value: 'v' })]
     expect([refused, session], 'ACCESS-VAULT-DELETE').toEqual([Array(18).fill(403), [200, 200, 200]])
   })
@@ -459,15 +486,17 @@ describe('access enforcement: the vault secrets', () => {
     await call(G, 'GET', '/api/vault/IMMICH_OS_API_KEY')
     await call(G, 'GET', '/api/vault/IMMICH_OS_API_KEY')
     await call(G, 'GET', '/api/vault/GITHUB_TOKEN')
-    await call(G, 'POST', '/api/vault', { id: 'IMMICH_STAGE_OWNER_PASSWORD', label: 'l', value: 'titkos-ertek-123' })
+    await call(G, 'POST', '/api/vault', { id: 'IMMICH_STAGE_OS_API_KEY', label: 'l', value: 'titkos-ertek-123' }) // nautilus's key: not murena's tool
     await call(G, 'POST', '/api/vault', { label: 'l', value: 'titkos-ertek-123' }) // no id
     await call(G, 'POST', '/api/vault', { id: 'titkos ertek sok szoveggel, nem azonosito', value: 'v' })
     await call(G, 'GET', `/api/vault/${'a'.repeat(200)}`)
+    await call(G, 'GET', '/api/vault/aB3dE5gH7jK9mN1pQ3sT5vW7yZ9bD1fH3jL5nP7r') // a mixed-case 40-character 'key' put in the path by mistake (barracuda 68735)
     await call(G2, 'GET', `/api/vault/${STAGE_KEY}`) // allowed: not a denial, not a row
     const log = getDb().prepare('SELECT actor, method, path, secret_id, outcome, reason, count FROM access_decisions ORDER BY secret_id, method').all() as Array<Record<string, unknown>>
     const dump = JSON.stringify(getDb().prepare('SELECT * FROM access_decisions').all())
     expect(
       [
+        dump.includes('aB3dE5gH7jK9mN1pQ3sT5vW7yZ9bD1fH3jL5nP7r'),
         log.map((r) => [r.method, r.path, r.secret_id, r.count]),
         [...new Set(log.map((r) => r.reason))],
         [...new Set(log.map((r) => r.actor))],
@@ -476,13 +505,14 @@ describe('access enforcement: the vault secrets', () => {
       ],
       'ACCESS-VAULT-LOG',
     ).toEqual([
+      false, // the mixed-case key is not in the log as text
       [
         ['POST', '/api/vault', SECRET_ID_MISSING, 1],
-        ['GET', '/api/vault/:id', SECRET_ID_ODD, 1], // 200 characters: not an id's shape
+        ['GET', '/api/vault/:id', SECRET_ID_ODD, 2], // 200 characters, and a mixed-case key: not an id's shape, a marker and never the text
         ['POST', '/api/vault', SECRET_ID_ODD, 1], // a sentence for an id
         ['GET', '/api/vault/:id', 'GITHUB_TOKEN', 1],
         ['GET', '/api/vault/:id', 'IMMICH_OS_API_KEY', 2],
-        ['POST', '/api/vault', 'IMMICH_STAGE_OWNER_PASSWORD', 1],
+        ['POST', '/api/vault', 'IMMICH_STAGE_OS_API_KEY', 1],
       ],
       ['vault-secret: not its own'], // without the owner: the log does not say who IS on the list
       ['murena'],

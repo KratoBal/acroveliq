@@ -211,8 +211,13 @@ export async function resolveOwner(
   }
 }
 
-/** A secret id that may be written to the decision log: the shape the vault's own ids have. Anything else is logged as a marker, never as the text. */
-const LOGGABLE_SECRET_ID = /^[A-Za-z0-9_.-]{1,80}$/
+/**
+ * A secret id that may be written to the decision log: the shape of the vault's own ids, UPPER_SNAKE (barracuda 68735). A broader shape (letters of
+ * both cases, digits, dots) lets a secret VALUE through when someone puts it in the path or the id field by mistake; a mixed-case key does not
+ * match this, and is logged as a marker. An id that is not UPPER_SNAKE (a lower-case MCP binding's, say) is a marker too: the log says a vault
+ * request was denied, not which odd-shaped id. (An all-capitals value would still match; logging only ids the vault holds would close that.)
+ */
+const LOGGABLE_SECRET_ID = /^[A-Z][A-Z0-9_]{0,79}$/
 export const SECRET_ID_MISSING = '(nincs azonosito)'
 export const SECRET_ID_ODD = '(szokatlan azonosito)'
 

@@ -96,34 +96,69 @@ const ADMIN_MODULES = new Set([
  *
  * Until now every non-reading vault route was the session's alone, so an agent that stores or reads one stage key (the Immich stage
  * tools) could only pass if the whole route was opened to it: any secret, for any agent. This list is the OTHER shape: a small CLOSED
- * list in code (not in a setting: widening it is a code change with a review, like a grant), each line one verb on one secret id for the
- * agents named. Everything not on it keeps today's rule (the session only), and DELETE is on it for nobody.
+ * list in code (not in a setting: widening it is a code change with a review). Everything not on it keeps today's rule (the session
+ * only), and DELETE is on it for nobody.
  *
- * Built from what the stage tools really call (the names only, no value ever): nautilus's agents/nautilus/immich-stage/eszkoz/
- * immich-stage-init.mjs reads IMMICH_STAGE_ADMIN_PASSWORD and IMMICH_STAGE_OS_API_KEY and stores both; scripts/immich-stage-megosztott-init.mjs
- * stores IMMICH_STAGE_OWNER_PASSWORD, IMMICH_STAGE_BUSINESS_PASSWORD and IMMICH_STAGE_OS_SHARED_API_KEY. The NAS tool's ids
- * (immich-nas-init.mjs: IMMICH_ADMIN_API_KEY, IMMICH_OS_USER_PASSWORD, IMMICH_OS_API_KEY, the live business key) are NOT here: they stay the session's.
+ * IT IS WRITTEN PER TOOL, and the flat list below is derived from that, so each line answers "which tool needs this":
+ *   - the tool runs as these agents (the review decides who; barracuda 68735, acrobot 68737);
+ *   - the ids it READS, and the ids it STORES (names only, no value ever).
+ * EVERY TOOL READS BACK WHAT IT STORES (its `vaultSet` is a POST and then a GET of the same id) and starts with a GET: a POST with no GET beside
+ * it is worse than none (the POST goes through, the read-back is refused, and the tool undoes its side: the stage init deletes the Immich key it
+ * just made, while the vault already holds its value). So a stored id is always also a readable one for the same agents, by construction here
+ * and by a test over the flat list (ACCESS-VAULT-READ-BACK).
  *
- * OPEN QUESTIONS FOR THE REVIEW, deliberately not decided in the code: (1) the megosztott tool is run by murena today, who is not on the
- * list (it reads the four ids above and stores three): murena is NOT added by murena; (2) every writer reads back what it stored
- * (a vaultSet is a POST and a GET of the same id), so a POST-only line leaves that read-back denied once the mode enforces: acrobot has
- * no GET line, and nautilus none on the three megosztott ids.
+ * The NAS tool's ids (immich-nas-init.mjs: IMMICH_ADMIN_API_KEY, IMMICH_OS_USER_PASSWORD, IMMICH_OS_API_KEY, the live business key) are NOT
+ * here: they stay the session's.
  */
+interface VaultTool {
+  /** The tool, for the reader; not used in a decision. */
+  tool: string
+  /** The agents that run it, and so get its ids. */
+  agents: readonly string[]
+  reads: readonly string[]
+  stores: readonly string[]
+}
+
+const VAULT_TOOLS: readonly VaultTool[] = [
+  {
+    // nautilus's stage init: reads the admin password and the OS key, stores both (acrobot runs it as the intermediate runner)
+    tool: 'agents/nautilus/immich-stage/eszkoz/immich-stage-init.mjs',
+    agents: ['nautilus', 'acrobot'],
+    reads: ['IMMICH_STAGE_ADMIN_PASSWORD', 'IMMICH_STAGE_OS_API_KEY'],
+    stores: ['IMMICH_STAGE_ADMIN_PASSWORD', 'IMMICH_STAGE_OS_API_KEY'],
+  },
+  {
+    // the shared-album shape: reads the admin password (never stores it), reads and stores the owner and business accounts' passwords and the
+    // business account's shared-album key. murena wrote and ran it; acrobot runs it too. NOT IMMICH_STAGE_OS_API_KEY (nautilus's tool).
+    tool: 'scripts/immich-stage-megosztott-init.mjs',
+    agents: ['murena', 'acrobot'],
+    reads: ['IMMICH_STAGE_ADMIN_PASSWORD'],
+    stores: ['IMMICH_STAGE_OWNER_PASSWORD', 'IMMICH_STAGE_BUSINESS_PASSWORD', 'IMMICH_STAGE_OS_SHARED_API_KEY'],
+  },
+]
+
 export interface VaultSecretGrant {
   verb: 'GET' | 'POST'
   id: string
   agents: readonly string[]
 }
 
-export const VAULT_SECRET_ALLOWLIST: readonly VaultSecretGrant[] = [
-  { verb: 'GET', id: 'IMMICH_STAGE_ADMIN_PASSWORD', agents: ['nautilus'] },
-  { verb: 'GET', id: 'IMMICH_STAGE_OS_API_KEY', agents: ['nautilus'] },
-  { verb: 'POST', id: 'IMMICH_STAGE_ADMIN_PASSWORD', agents: ['nautilus', 'acrobot'] },
-  { verb: 'POST', id: 'IMMICH_STAGE_OS_API_KEY', agents: ['nautilus', 'acrobot'] },
-  { verb: 'POST', id: 'IMMICH_STAGE_OWNER_PASSWORD', agents: ['nautilus', 'acrobot'] },
-  { verb: 'POST', id: 'IMMICH_STAGE_BUSINESS_PASSWORD', agents: ['nautilus', 'acrobot'] },
-  { verb: 'POST', id: 'IMMICH_STAGE_OS_SHARED_API_KEY', agents: ['nautilus', 'acrobot'] },
-]
+/** The flat closed list: one line per (verb, secret id), the agents of every tool that needs it; a stored id is also read (the read-back). */
+function flatten(tools: readonly VaultTool[]): VaultSecretGrant[] {
+  const lines = new Map<string, { verb: 'GET' | 'POST'; id: string; agents: string[] }>()
+  const add = (verb: 'GET' | 'POST', id: string, agents: readonly string[]) => {
+    const line = lines.get(`${verb} ${id}`) ?? { verb, id, agents: [] }
+    for (const agent of agents) if (!line.agents.includes(agent)) line.agents.push(agent)
+    lines.set(`${verb} ${id}`, line)
+  }
+  for (const tool of tools) {
+    for (const id of [...tool.reads, ...tool.stores]) add('GET', id, tool.agents)
+    for (const id of tool.stores) add('POST', id, tool.agents)
+  }
+  return [...lines.values()].sort((x, y) => (x.verb === y.verb ? 0 : x.verb === 'GET' ? -1 : 1))
+}
+
+export const VAULT_SECRET_ALLOWLIST: readonly VaultSecretGrant[] = flatten(VAULT_TOOLS)
 
 /** The agents the list names for this verb on this secret id; none for an unknown id, a missing one, or any other verb (DELETE included). */
 export function vaultSecretAgents(verb: string, id: string | null | undefined): string[] {
