@@ -34,6 +34,8 @@
 
 import { initDatabase, getDb } from '../src/db.js'
 import { localDay } from '../src/web/auth-principals.js'
+import { ACCESS_ENFORCE_GROUPS_SETTING, ACCESS_MODE_SETTING } from '../src/config.js'
+import { accessSettingsProblems } from '../src/web/access-enforcement.js'
 import { isUnknownRouteKey } from '../src/web/route-match.js'
 
 interface Row { day: string; actor: string; method: string; path: string; secret_id: string; reason: string; count: number; not_found: number }
@@ -53,6 +55,12 @@ if (!['kikenyszerit', 'legacy-szukitett'].includes(mode) || !Number.isInteger(da
   process.stderr.write('Használat: access-preflight.ts [--mode kikenyszerit|legacy-szukitett] [--napok N | --since-ts <epoch mp>]\n')
   process.exit(2)
 }
+
+// A TYPO IN EITHER ACCESS SETTING IS THE STRICTEST POSITION, NOT AN OFF SWITCH (src/web/access-enforcement.ts), and the dashboard says so only in its
+// log. These are the problems the next start would find in .env: said here, in the text and in the JSON (`settings_problems`, always an array), so the
+// person who runs the preflight, and the daily run that reads it, are told. The exit code stays what it was (0 = nothing would be denied), because the
+// daily run checks the code against the rows.
+const settingsProblems = accessSettingsProblems(ACCESS_MODE_SETTING, ACCESS_ENFORCE_GROUPS_SETTING)
 
 const dbPath = arg('--db', '')
 initDatabase(dbPath || undefined)
@@ -77,10 +85,11 @@ const unknownRoutes = logged.filter(allNotFound)
 // check off, or another database: a missing file is created empty by the open).
 if (process.argv.includes('--json')) {
   const newest = (getDb().prepare('SELECT MAX(last_seen) AS t FROM access_decisions').get() as { t: number | null }).t
-  console.log(JSON.stringify({ mode, since, since_ts: sinceTs, rows, unknown_routes: unknownRoutes, database: getDb().name, newest }))
+  console.log(JSON.stringify({ mode, since, since_ts: sinceTs, rows, unknown_routes: unknownRoutes, settings_problems: settingsProblems, database: getDb().name, newest }))
   process.exit(rows.length === 0 ? 0 : 1)
 }
 // a vault request names its secret: WHICH one, the id only (never a value), is what tells an agent's allowed pair from the one that would break
+for (const problem of settingsProblems) console.log(`FIGYELEM, beallitas: ${problem}`)
 const line = (r: Row) => `  ${r.actor.padEnd(18)} ${r.method.padEnd(6)} ${r.path}${r.secret_id ? ` [titok: ${r.secret_id}]` : ''}  (${r.count}x; ${r.reason})`
 if (rows.length === 0) {
   console.log(`${mode}: nincs tiltandó hívás ${since} óta. A kapcsoló ebből a szempontból átállítható.`)

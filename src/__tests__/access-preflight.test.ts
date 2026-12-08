@@ -7,7 +7,7 @@
 // hole in the matrix, or dropping out of the output (task p01-preflight-ismeretlen-utvonalak).
 import { describe, it, expect, afterAll } from 'vitest'
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import Database from 'better-sqlite3'
@@ -39,6 +39,45 @@ const preflight = (db: string, ...args: string[]) => {
 }
 
 describe('access preflight', () => {
+  // task access-settings-problem-visible: the preflight tells a typo in an access setting (it is the strictest position, said in the dashboard's log only
+  // until now). The exit code does NOT change (0 = nothing would be denied): the daily run checks the code against the rows.
+  it('ACCESS-PREFLIGHT-SETTINGS: a typo in ACCESS_ENFORCE_GROUPS or ACCESS_MODE is a line in the text and a settings_problems entry in the json; a correct or an empty setting is not', () => {
+    const db = database([])
+    const withEnv = (envText: string | null, ...args: string[]) => {
+      const dir = mkdtempSync(join(root, 'env-'))
+      if (envText !== null) writeFileSync(join(dir, '.env'), envText)
+      const r = spawnSync('npx', ['tsx', join(process.cwd(), 'scripts', 'access-preflight.ts'), '--db', db, ...args], { encoding: 'utf-8', env: { ...process.env, CLAUDECLAW_ENV_DIR: dir } })
+      return { code: r.status, out: r.stdout + r.stderr }
+    }
+    const jsonOf = (r: { out: string }) => JSON.parse(r.out.trim().split('\n').at(-1)!) as { rows: unknown[]; settings_problems: string[] }
+    const typo = withEnv('ACCESS_ENFORCE_GROUPS=vault-secrets\n')
+    const typoJson = withEnv('ACCESS_ENFORCE_GROUPS=vault-secrets\n', '--json')
+    const modeTypo = withEnv('ACCESS_MODE=kikenyszerit2\n')
+    const both = withEnv('ACCESS_MODE=naplo2\nACCESS_ENFORCE_GROUPS=nincs-ilyen\n', '--json')
+    const right = withEnv('ACCESS_MODE=naplo\nACCESS_ENFORCE_GROUPS=vault-secret\n')
+    const rightJson = withEnv('ACCESS_ENFORCE_GROUPS= vault-secret , administration\n', '--json')
+    const empty = withEnv('ACCESS_ENFORCE_GROUPS=\n', '--json')
+    const absent = withEnv(null)
+    expect(
+      [
+        [typo.code, typo.out.includes('FIGYELEM, beallitas: ACCESS_ENFORCE_GROUPS='), typo.out.includes('"vault-secrets"'), typo.out.includes('EVERY group')],
+        [typoJson.code, jsonOf(typoJson).settings_problems.length, jsonOf(typoJson).settings_problems[0]?.includes('"vault-secrets"')],
+        [modeTypo.code, modeTypo.out.includes('FIGYELEM, beallitas: ACCESS_MODE='), modeTypo.out.includes('kikenyszerit2')],
+        [jsonOf(both).settings_problems.length],
+        [right.code, right.out.includes('FIGYELEM'), jsonOf(rightJson).settings_problems],
+        [jsonOf(empty).settings_problems, absent.code, absent.out.includes('FIGYELEM')],
+      ],
+      'ACCESS-PREFLIGHT-SETTINGS',
+    ).toEqual([
+      [0, true, true, true], // the exit code is the rows' alone: an empty list is 0 even with a typo
+      [0, 1, true],
+      [0, true, true],
+      [2],
+      [0, false, []],
+      [[], 0, false],
+    ])
+  }, 120_000) // eight tsx starts
+
   it('ACCESS-PREFLIGHT-SECRET: two secrets of one caller are two listed rows, each with its id (the id only), in the text and in the json', () => {
     const file = join(root, `${Math.random().toString(36).slice(2)}.db`)
     const db = new Database(file)

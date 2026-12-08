@@ -10,6 +10,7 @@
 #   bash scripts/flotta-olvas.sh tool-log-minta agens=acrobot elotag='Bash: curl' napok=7
 #   bash scripts/flotta-olvas.sh kartya-letrehozas tol=1792111090 ig=1792111092
 #   bash scripts/flotta-olvas.sh legacy-hivok nap=2026-10-20 [method=POST] [path=/api/tool-log]
+#   bash scripts/flotta-olvas.sh access-beallitasok          # the two access settings as read at the start, and the problems of a typo
 #
 # A thin client of GET /api/fleet-reads/<kerdes> (src/web/routes/fleet-reads.ts): fixed questions,
 # no SQL, the server checks every parameter. Only the session and the main agent get an answer.
@@ -21,8 +22,8 @@ BASE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PORT="${MARVEEN_WEB_PORT:-3420}"
 Q="${1:-}"
 case "$Q" in
-  access-decisions|request-actors|uzenet-ablak|uzenet|tool-log-osszesito|tool-log-minta|kartya-letrehozas|legacy-hivok) ;;
-  *) echo "hasznalat: flotta-olvas.sh <access-decisions|request-actors|uzenet-ablak|uzenet|tool-log-osszesito|tool-log-minta|kartya-letrehozas|legacy-hivok> [kulcs=ertek ...]" >&2; exit 2 ;;
+  access-decisions|request-actors|uzenet-ablak|uzenet|tool-log-osszesito|tool-log-minta|kartya-letrehozas|legacy-hivok|access-beallitasok) ;;
+  *) echo "hasznalat: flotta-olvas.sh <access-decisions|request-actors|uzenet-ablak|uzenet|tool-log-osszesito|tool-log-minta|kartya-letrehozas|legacy-hivok|access-beallitasok> [kulcs=ertek ...]" >&2; exit 2 ;;
 esac
 shift
 QS="$(python3 -I - "$@" <<'PY'

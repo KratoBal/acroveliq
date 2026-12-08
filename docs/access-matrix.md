@@ -43,7 +43,9 @@ vagy a `legacy-szukitett` állás előtt ezeket kell eldönteni vagy lemérni:
    tartatja be, bármi is az `ACCESS_MODE`; az `ACCESS_MODE`-hoz nem nyúl. Üres vagy hiányzó: a mai viselkedés, semmi nem változik. Egy ismeretlen
    csoportnév (elírás) induláskor hangos hiba, és a szigorúbb irányba esik: MINDEN csoport kikényszerített (ahogy az `ACCESS_MODE` elírása is a
    `kikenyszerit`). Egy kikényszerített csoport tiltásai `denied` sorként kerülnek a naplóba (a mód oszlopban `<mód>+csoport`), a többi csoport tiltása
-   `would-deny` marad. Visszaállítás: a sor törlése és a dashboard újraindítása.
+   `would-deny` marad. Visszaállítás: a sor törlése és a dashboard újraindítása. Az elírás mondata (a két beállításé, `ACCESS_MODE` is) nem csak a
+   dashboard naplójában áll: a `scripts/access-preflight.ts` kimenete (szöveg és `settings_problems`), a napi preflight jelentése (JELZES) és a
+   `fleet-reads/access-beallitasok` válasza (`problems`) is kiírja.
 5. **Az ütemezett feladatok.** A `command`, `preCheck` és `targetSession` mezőt (és a `command` típust) API-n
    csak a munkamenet írhatja, MINDEN állásban, `naplo`-ban is (403): ez parancsfuttatási út, nem
    hozzáférési szűrő, és Balázs a beállítástól függetlenül zárta (2026-10-12 11:18:50 UTC). Az ágens vagy a
@@ -249,7 +251,7 @@ vagy a `legacy-szukitett` állás előtt ezeket kell eldönteni vagy lemérni:
 | POST | `/api/memories/backfill` | ERZEKENY | ✓ | ✓ | saját | ✗ | ✓ | memory-write | body: agent_id |
 | GET | `/api/memories/stats` | OLVASO | ✓ | ✓ | ✓ | ✗ | ✓ | class:OLVASO |  |
 | GET | `/api/memories/:id` | OLVASO | ✓ | ✓ | ✓ | ✗ | ✓ | class:OLVASO |  |
-| GET | `/api/fleet-reads/(access-decisions\|request-actors\|uzenet-ablak\|uzenet\|tool-log-osszesito\|tool-log-minta\|kartya-letrehozas\|legacy-hivok)` | OLVASO | ✓ | ✓ | ✗ | ✗ | ✗ | fleet-reads |  |
+| GET | `/api/fleet-reads/(access-decisions\|request-actors\|uzenet-ablak\|uzenet\|tool-log-osszesito\|tool-log-minta\|kartya-letrehozas\|legacy-hivok\|access-beallitasok)` | OLVASO | ✓ | ✓ | ✗ | ✗ | ✗ | fleet-reads |  |
 | PUT | `/api/memories/:id` | ERZEKENY | ✓ | ✓ | saját | ✗ | ✓ | memory-change | rekord: memory (:id) |
 | DELETE | `/api/memories/:id` | ERZEKENY | ✓ | ✓ | saját | ✗ | ✓ | memory-change | rekord: memory (:id) |
 | GET | `/api/schedules/agents` | OLVASO | ✓ | ✓ | ✓ | ✗ | ✓ | class:OLVASO |  |

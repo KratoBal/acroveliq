@@ -109,6 +109,13 @@ describe('fleet-reads: the questions', () => {
     getDb().prepare("DELETE FROM access_decisions WHERE day = '2026-10-17'").run()
   })
 
+  it('access-beallitasok: the two access settings as read at start, one row, no problems for the default; nautilus gets no answer', async () => {
+    const r = await call('/api/fleet-reads/access-beallitasok')
+    expect([r.status, r.body.darab, r.body.sorok[0]], 'ACCESS-BEALLITASOK').toEqual([200, 1, { access_mode: 'naplo', enforce_groups: [], enforce_every_group: false, problems: [] }])
+    expect((await call('/api/fleet-reads/access-beallitasok', { kind: 'token', actor: 'nautilus' })).status, 'ACCESS-BEALLITASOK').toBe(403)
+    expect(matchRouteRule('GET', '/api/fleet-reads/access-beallitasok')?.module, 'ACCESS-BEALLITASOK').toBe('fleet-reads')
+  })
+
   it('request-actors: the rows around one second', async () => {
     const r = await call('/api/fleet-reads/request-actors?actor=nautilus&ido=1792132017&ablak=5')
     expect(r.body.sorok.map((x: any) => x.path)).toEqual(['/api/messages'])

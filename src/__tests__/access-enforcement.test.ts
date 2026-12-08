@@ -23,7 +23,7 @@ import { initDatabase, getDb } from '../db.js'
 import { PROBE_UNRULED_PATH, probesFor } from '../web/access-mode-switch.js'
 import { readBody } from '../web/http-helpers.js'
 import {
-  ACCESS_MODES, accessGate, callerOf, enforces, ensureAccessDecisionSchema, NO_ENFORCED_GROUPS, parseAccessMode, parseEnforcedGroups, scheduleAgentFrom,
+  ACCESS_MODES, accessGate, accessSettingsProblems, callerOf, enforces, ensureAccessDecisionSchema, NO_ENFORCED_GROUPS, parseAccessMode, parseEnforcedGroups, scheduleAgentFrom,
   SECRET_ID_MISSING, SECRET_ID_ODD,
   type AccessMode, type CallerSource, type EnforcedGroups, type OwnerDeps,
 } from '../web/access-enforcement.js'
@@ -259,7 +259,7 @@ describe('access enforcement: through the gate', () => {
     mode = 'kikenyszerit'
     // a DELIVERED message murena sent to nautilus: murena (the sender) does not close it
     getDb().prepare("INSERT OR REPLACE INTO agent_messages (id, from_agent, to_agent, content, created_at, status, delivered_at) VALUES (20, 'murena', 'nautilus', 'x', 0, 'delivered', 0)").run()
-    const reads = ['access-decisions', 'request-actors', 'uzenet-ablak', 'uzenet', 'tool-log-osszesito', 'tool-log-minta', 'kartya-letrehozas', 'legacy-hivok']
+    const reads = ['access-decisions', 'request-actors', 'uzenet-ablak', 'uzenet', 'tool-log-osszesito', 'tool-log-minta', 'kartya-letrehozas', 'legacy-hivok', 'access-beallitasok']
     const cases: Array<[string, CallerSource, string, string, number]> = [
       ['murena moves nautilus\'s card (kanban-card-change)', G, 'POST', '/api/kanban/c-nautilus/move', 403],
       ['murena closes the delivered message it sent (message-state)', G, 'PUT', '/api/messages/20', 403],
@@ -592,6 +592,20 @@ describe('access enforcement: ACCESS_ENFORCE_GROUPS', () => {
     expect([mixed.enforced.all, mixed.problem?.includes('"nincs-ilyen"'), mixed.problem?.includes('"vault-secret"')], 'ACCESS-GROUPS-PARSE').toEqual([true, true, false]) // only the unknown name is named
     // every name a rule can carry is a valid value
     expect(ACCESS_GROUP_NAMES.filter((name) => parseEnforcedGroups(name).problem !== null), 'ACCESS-GROUPS-PARSE').toEqual([])
+  })
+
+  // task access-settings-problem-visible (barracuda 68772, acrobot 68776): the sentences of a typo, for the preflight and fleet-reads, not only the log
+  it('ACCESS-SETTINGS-PROBLEMS: a typo in either setting gives its sentence, both give both, a correct or an unset setting gives none', () => {
+    expect([accessSettingsProblems(undefined, undefined), accessSettingsProblems('naplo', ''), accessSettingsProblems(' KIKENYSZERIT ', 'vault-secret, administration')], 'ACCESS-SETTINGS-PROBLEMS').toEqual([[], [], []])
+    const groups = accessSettingsProblems(undefined, 'vault-secrets')
+    const mode = accessSettingsProblems('kikenyszerit2', undefined)
+    const both = accessSettingsProblems('naplo2', 'vault-secrets')
+    expect([groups.length, groups[0]?.includes('"vault-secrets"'), groups[0]?.includes('EVERY group')], 'ACCESS-SETTINGS-PROBLEMS').toEqual([1, true, true])
+    expect([mode.length, mode[0]?.includes('ACCESS_MODE'), mode[0]?.includes('the strictest')], 'ACCESS-SETTINGS-PROBLEMS').toEqual([1, true, true])
+    expect([both.length, both[0]?.startsWith('ACCESS_MODE'), both[1]?.startsWith('ACCESS_ENFORCE_GROUPS')], 'ACCESS-SETTINGS-PROBLEMS').toEqual([2, true, true])
+    // the same sentences the dashboard logs at start: one source
+    expect(groups[0]).toBe(parseEnforcedGroups('vault-secrets').problem)
+    expect(mode[0]).toBe(parseAccessMode('kikenyszerit2').problem)
   })
 
   it('ACCESS-GROUPS-VAULT: in naplo, the named group is enforced and nothing else is: the same caller\'s other group is only logged', async () => {
