@@ -127,9 +127,9 @@ vagy a `legacy-szukitett` állás előtt ezeket kell eldönteni vagy lemérni:
 | POST | `/api/mcp-catalog/:id/install` | KRITIKUS | ✓ | ✗ | ✗ | ✗ | ✗ | administration |  |
 | DELETE | `/api/mcp-catalog/:id/uninstall` | KRITIKUS | ✓ | ✗ | ✗ | ✗ | ✗ | administration |  |
 | GET | `/api/vault` | OLVASO | ✓ | ✓ | ✓ | ✗ | ✓ | class:OLVASO |  |
-| POST | `/api/vault` | KRITIKUS | ✓ | ✗ | ✗ | ✗ | ✗ | administration |  |
-| GET | `/api/vault/:id` | KRITIKUS | ✓ | ✗ | ✗ | ✗ | ✗ | administration |  |
-| DELETE | `/api/vault/:id` | KRITIKUS | ✓ | ✗ | ✗ | ✗ | ✗ | administration |  |
+| POST | `/api/vault` | KRITIKUS | ✓ | saját | saját | ✗ | ✗ | vault-secret | zárt lista: (ige, titokazonosító) -> ágensek (VAULT_SECRET_ALLOWLIST) |
+| GET | `/api/vault/:id` | KRITIKUS | ✓ | saját | saját | ✗ | ✗ | vault-secret | zárt lista: (ige, titokazonosító) -> ágensek (VAULT_SECRET_ALLOWLIST) |
+| DELETE | `/api/vault/:id` | KRITIKUS | ✓ | saját | saját | ✗ | ✗ | vault-secret | zárt lista: (ige, titokazonosító) -> ágensek (VAULT_SECRET_ALLOWLIST) |
 | GET | `/api/vault/bindings` | OLVASO | ✓ | ✓ | ✓ | ✗ | ✓ | class:OLVASO |  |
 | POST | `/api/vault/bindings` | KRITIKUS | ✓ | ✗ | ✗ | ✗ | ✗ | administration |  |
 | DELETE | `/api/vault/bindings/:secretId/:envVar` | KRITIKUS | ✓ | ✗ | ✗ | ✗ | ✗ | administration |  |
@@ -418,6 +418,7 @@ Az L oszlopban csak ezek ✓, akármit ad a csoport vagy az osztály (a többi s
 - **memory-write**: an agent writes its own namespace (plan 3). `shared` is a category: the record still names its writer, so that must be the caller. A missing agent_id is the main agent's, so it is not "own"
 - **daily-log-write**: an agent writes its own daily log (plan 3)
 - **kanban-card-change**: an agent changes the cards assigned to it (plan 3); it hands one on only to the main agent, the escalation the dispatch asks for (assigning is the main agent's job, acrobot 28671); creating a card and commenting stay open; the measurement (last measured field) rewrites the card's own basis and result, so it follows the card's owner too
+- **vault-secret**: a secret by its id: the session, and an agent only for the (verb, secret id) pairs the closed list in route-access.ts names (VAULT_SECRET_ALLOWLIST); delete: the session only
 - **administration**: profiles, autonomy, settings, updates, migration, vault, security, connectors, federation: only the session (plan 3)
 - **voice-directive-self**: an agent's own voice message: the transcript of its own channel's file and its reply directive, which carries no token (the reply reads the caller's own); it used to return the SHARED token (barracuda, #20), so the session only, and the agents' own hook got 403
 - **class:NYILVANOS** (ha egy csoport sem illik): no authentication at all

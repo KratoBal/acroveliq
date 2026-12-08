@@ -101,6 +101,14 @@ describe('fleet-reads: the questions', () => {
     expect((await call('/api/fleet-reads/access-decisions?tol=1792132000&ig=1792132100')).body.darab).toBe(1)
   })
 
+  it('access-decisions: a vault row carries the id of the secret it named (the id only), every other row an empty one', async () => {
+    getDb().prepare("INSERT INTO access_decisions (day, project, actor, method, path, outcome, secret_id, mode, reason, count, first_seen, last_seen) VALUES ('2026-10-17', 'acropora', 'murena', 'GET', '/api/vault/:id', 'would-deny', 'IMMICH_OS_API_KEY', 'naplo', 'vault-secret: not its own', 2, 1, 1)").run()
+    const vault = await call('/api/fleet-reads/access-decisions?nap=2026-10-17')
+    const other = await call('/api/fleet-reads/access-decisions?nap=2026-10-16&actor=nautilus')
+    expect([vault.body.sorok.map((r: any) => [r.path, r.secret_id]), other.body.sorok.map((r: any) => r.secret_id)], 'ACCESS-DECISIONS-SECRET').toEqual([[['/api/vault/:id', 'IMMICH_OS_API_KEY']], ['']])
+    getDb().prepare("DELETE FROM access_decisions WHERE day = '2026-10-17'").run()
+  })
+
   it('request-actors: the rows around one second', async () => {
     const r = await call('/api/fleet-reads/request-actors?actor=nautilus&ido=1792132017&ablak=5')
     expect(r.body.sorok.map((x: any) => x.path)).toEqual(['/api/messages'])

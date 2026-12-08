@@ -36,7 +36,7 @@ import { initDatabase, getDb } from '../src/db.js'
 import { localDay } from '../src/web/auth-principals.js'
 import { isUnknownRouteKey } from '../src/web/route-match.js'
 
-interface Row { day: string; actor: string; method: string; path: string; reason: string; count: number; not_found: number }
+interface Row { day: string; actor: string; method: string; path: string; secret_id: string; reason: string; count: number; not_found: number }
 
 function arg(name: string, fallback: string): string {
   const i = process.argv.indexOf(name)
@@ -62,9 +62,9 @@ const since = sinceTs !== null
   : localDay(Math.floor(Date.now() / 1000) - (days - 1) * 86400)
 const logged = getDb()
   .prepare(
-    `SELECT day, actor, method, path, reason, SUM(count) AS count, SUM(not_found) AS not_found FROM access_decisions
+    `SELECT day, actor, method, path, secret_id, reason, SUM(count) AS count, SUM(not_found) AS not_found FROM access_decisions
      WHERE ${sinceTs !== null ? 'last_seen >= ?' : 'day >= ?'} AND outcome = 'would-deny' AND actor NOT LIKE 'session:%' ${mode === 'legacy-szukitett' ? "AND actor = 'legacy'" : ''}
-     GROUP BY actor, method, path ORDER BY actor, path, method`,
+     GROUP BY actor, method, path, secret_id ORDER BY actor, path, secret_id, method`,
   )
   .all(sinceTs !== null ? sinceTs : since) as Row[]
 const allNotFound = (r: Row) => isUnknownRouteKey(r.path) && r.count > 0 && r.not_found === r.count
@@ -80,7 +80,8 @@ if (process.argv.includes('--json')) {
   console.log(JSON.stringify({ mode, since, since_ts: sinceTs, rows, unknown_routes: unknownRoutes, database: getDb().name, newest }))
   process.exit(rows.length === 0 ? 0 : 1)
 }
-const line = (r: Row) => `  ${r.actor.padEnd(18)} ${r.method.padEnd(6)} ${r.path}  (${r.count}x; ${r.reason})`
+// a vault request names its secret: WHICH one, the id only (never a value), is what tells an agent's allowed pair from the one that would break
+const line = (r: Row) => `  ${r.actor.padEnd(18)} ${r.method.padEnd(6)} ${r.path}${r.secret_id ? ` [titok: ${r.secret_id}]` : ''}  (${r.count}x; ${r.reason})`
 if (rows.length === 0) {
   console.log(`${mode}: nincs tiltandó hívás ${since} óta. A kapcsoló ebből a szempontból átállítható.`)
 } else {

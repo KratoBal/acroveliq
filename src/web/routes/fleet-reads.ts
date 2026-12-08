@@ -119,7 +119,7 @@ function answer(name: string, sp: URLSearchParams): Row[] {
       }
       if (actor) { where.push('actor = ?'); args.push(actor) }
       if (outcome) { where.push('outcome = ?'); args.push(outcome) }
-      return db.prepare(`SELECT day, actor, method, path, outcome, mode, reason, count, first_seen, last_seen FROM access_decisions WHERE ${where.join(' AND ')} ORDER BY last_seen DESC LIMIT ${MAX_ROWS}`).all(...args) as Row[]
+      return db.prepare(`SELECT day, actor, method, path, secret_id, outcome, mode, reason, count, first_seen, last_seen FROM access_decisions WHERE ${where.join(' AND ')} ORDER BY last_seen DESC LIMIT ${MAX_ROWS}`).all(...args) as Row[]
     }
     case 'request-actors': {
       const actor = actorName(sp, 'actor', true)!

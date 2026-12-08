@@ -15,7 +15,9 @@ import { join } from 'node:path'
 
 import { ROUTE_RULES } from '../web/route-rules.js'
 import { matchRouteRule } from '../web/route-match.js'
-import { accessOf, COLUMNS, decide, LEGACY_KEPT, renderAccessMatrix, type Caller, type Column } from '../web/route-access.js'
+import {
+  accessOf, COLUMNS, decide, LEGACY_KEPT, renderAccessMatrix, VAULT_SECRET_ALLOWLIST, vaultSecretAgents, type Caller, type Column,
+} from '../web/route-access.js'
 
 const S: Caller = { column: 'S', name: 'session:balazs' }
 const A: Caller = { column: 'A', name: 'acrobot' }
@@ -142,7 +144,8 @@ describe('the access matrix', () => {
       // a message may be sent by anyone; its sender is set from the token
       // the legacy minimum leaves the shared token no critical route (LEGACY_KEPT)
       L: new Set(),
-      G: new Set(['message-send', 'message-state', 'approval-request', 'schedule-create', 'schedule-change', 'session-read', 'agent-taskstate', 'kanban-card-change']),
+      // 'vault-secret': another agent reaches a secret only through the closed (verb, secret id) list (VAULT_SECRET_ALLOWLIST), never by the route
+      G: new Set(['message-send', 'message-state', 'approval-request', 'schedule-create', 'schedule-change', 'session-read', 'agent-taskstate', 'kanban-card-change', 'vault-secret']),
       D: new Set(['message-send', 'message-state', 'approval-request', 'session-read', 'kanban-card-change']),
     }
     const open = (['L', 'G', 'D'] as const).flatMap((column) =>
@@ -180,3 +183,125 @@ describe('the access matrix', () => {
     expect(doc === renderAccessMatrix(), 'ACCESS-DOC: regenerate with `npx tsx scripts/access-matrix.ts > docs/access-matrix.md`').toBe(true)
   })
 })
+
+// The vault's secret routes (task p0-1-vault-allowlist; acrobot 68727, barracuda 68726): the decision is on (agent, secret id, verb), not on the route.
+// WHAT TURNS THIS RED: the list changing without a review (its content is a literal here); a wildcard, a DELETE line, an agent beyond nautilus and
+// acrobot, or the live NAS business key on it; a pair outside the list passing; a route-level decision (the whole route to an agent) that lets the
+// second case through (IMMICH_OS_API_KEY).
+describe('the vault secrets', () => {
+  const N: Caller = { column: 'G', name: 'nautilus' }
+  const getAs = (caller: Caller, id: string) => allowed('GET', `/api/vault/${id}`, caller, vaultSecretAgents('GET', id))
+  const postAs = (caller: Caller, id: string) => allowed('POST', '/api/vault', caller, vaultSecretAgents('POST', id))
+  const deleteAs = (caller: Caller, id: string) => allowed('DELETE', `/api/vault/${id}`, caller, vaultSecretAgents('DELETE', id))
+
+  it('ACCESS-VAULT-LIST: the closed list, as a literal: the stage Immich ids only, exact, no DELETE, only the agents of the two tools', () => {
+    expect(VAULT_SECRET_ALLOWLIST.map((line) => `${line.verb} ${line.id}: ${line.agents.join(',')}`), 'ACCESS-VAULT-LIST').toEqual([
+      'GET IMMICH_STAGE_ADMIN_PASSWORD: nautilus,acrobot,murena',
+      'GET IMMICH_STAGE_OS_API_KEY: nautilus,acrobot',
+      'GET IMMICH_STAGE_OWNER_PASSWORD: murena,acrobot',
+      'GET IMMICH_STAGE_BUSINESS_PASSWORD: murena,acrobot',
+      'GET IMMICH_STAGE_OS_SHARED_API_KEY: murena,acrobot',
+      'POST IMMICH_STAGE_ADMIN_PASSWORD: nautilus,acrobot',
+      'POST IMMICH_STAGE_OS_API_KEY: nautilus,acrobot',
+      'POST IMMICH_STAGE_OWNER_PASSWORD: murena,acrobot',
+      'POST IMMICH_STAGE_BUSINESS_PASSWORD: murena,acrobot',
+      'POST IMMICH_STAGE_OS_SHARED_API_KEY: murena,acrobot',
+    ])
+    // the shape, so a later edit cannot slip a wildcard, a verb or an agent in unseen
+    expect(
+      VAULT_SECRET_ALLOWLIST.filter((line) => !/^IMMICH_STAGE_[A-Z_]+$/.test(line.id) || !['GET', 'POST'].includes(line.verb) || line.agents.some((a) => !['nautilus', 'acrobot', 'murena'].includes(a))),
+      'ACCESS-VAULT-LIST',
+    ).toEqual([])
+    expect(VAULT_SECRET_ALLOWLIST.some((line) => line.id.includes('IMMICH_OS_API_KEY') || line.id === 'IMMICH_ADMIN_API_KEY')).toBe(false)
+    // murena is on the shared tool's ids and NOT on nautilus's key; nautilus is on nautilus's ids and NOT on the shared tool's (barracuda 68735)
+    const agentsOf = (verb: string, id: string) => vaultSecretAgents(verb, id)
+    expect([agentsOf('GET', 'IMMICH_STAGE_OS_API_KEY').includes('murena'), agentsOf('POST', 'IMMICH_STAGE_OS_API_KEY').includes('murena'), agentsOf('GET', 'IMMICH_STAGE_OWNER_PASSWORD').includes('nautilus'), agentsOf('POST', 'IMMICH_STAGE_OS_SHARED_API_KEY').includes('nautilus')]).toEqual([false, false, false, false])
+  })
+
+  // barracuda 68735, condition 1: both tools read back what they store and start with a GET, so a POST line with no GET beside it (the same agents,
+  // the same id) lets the POST through and refuses the read-back: the stage init then deletes the Immich key it just made while the vault already
+  // holds its value. A test over the FLAT list, so a later edit of the list is caught too.
+  it('ACCESS-VAULT-READ-BACK: every agent that may store an id may also read it', () => {
+    const lacking = VAULT_SECRET_ALLOWLIST.filter((line) => line.verb === 'POST').flatMap((line) =>
+      line.agents.filter((agent) => !vaultSecretAgents('GET', line.id).includes(agent)).map((agent) => `${agent} POST ${line.id} has no GET`),
+    )
+    expect(lacking, 'ACCESS-VAULT-READ-BACK').toEqual([])
+    // control: the check can see a missing GET (a list as the first version had it)
+    const first = [{ verb: 'POST', id: 'X', agents: ['acrobot'] }, { verb: 'GET', id: 'X', agents: ['nautilus'] }] as const
+    const seen = first.filter((l) => l.verb === 'POST').flatMap((l) => l.agents.filter((a) => !first.some((g) => g.verb === 'GET' && g.id === l.id && (g.agents as readonly string[]).includes(a))))
+    expect(seen).toEqual(['acrobot'])
+  })
+
+  it('ACCESS-VAULT-ROUTES: the group covers exactly the three routes that carry one secret id; every other vault route stays administration or a reading route', () => {
+    const grouped = ROUTE_RULES.filter((rule) => accessOf(rule).group === 'vault-secret').map((rule) => `${rule.method} ${rule.path}`)
+    const rest = ROUTE_RULES.filter((rule) => rule.path.startsWith('/api/vault') && accessOf(rule).group !== 'vault-secret' && rule.class !== 'OLVASO')
+      .map((rule) => `${rule.method} ${rule.path} ${accessOf(rule).group}`)
+    expect(grouped.sort(), 'ACCESS-VAULT-ROUTES').toEqual(['DELETE /api/vault/:id', 'GET /api/vault/:id', 'POST /api/vault'])
+    expect(rest.every((line) => line.endsWith('administration') || line.includes('vault-ssh') || line.includes('class:')), 'ACCESS-VAULT-ROUTES').toBe(true)
+    // the sub-routes that share the `:id` shape are other rules (bindings, scan, ssh-servers), not this group
+    expect(['/api/vault/bindings', '/api/vault/scan', '/api/vault/ssh-servers'].map((path) => accessOf(matchRouteRule('GET', path)!).group)).not.toContain('vault-secret')
+  })
+
+  it('ACCESS-VAULT-DECIDE: the pairs of the brief: nautilus passes on IMMICH_STAGE_OS_API_KEY and not on IMMICH_OS_API_KEY; an unlisted id, a non-stage POST and DELETE pass for nobody', () => {
+    expect(
+      {
+        nautilusGetStageKey: getAs(N, 'IMMICH_STAGE_OS_API_KEY'),
+        nautilusGetNasKey: getAs(N, 'IMMICH_OS_API_KEY'),
+        nautilusGetUnlisted: getAs(N, 'IMMICH_STAGE_SOMETHING'),
+        nautilusStageInitPair: [getAs(N, 'IMMICH_STAGE_ADMIN_PASSWORD'), postAs(N, 'IMMICH_STAGE_ADMIN_PASSWORD')],
+        nautilusSharedTool: [getAs(N, 'IMMICH_STAGE_OWNER_PASSWORD'), postAs(N, 'IMMICH_STAGE_OWNER_PASSWORD'), postAs(N, 'IMMICH_STAGE_OS_SHARED_API_KEY')],
+        nautilusPostNonStage: postAs(N, 'IMMICH_OS_API_KEY'),
+        acrobotStagePairs: [getAs(A, 'IMMICH_STAGE_OS_API_KEY'), postAs(A, 'IMMICH_STAGE_OS_API_KEY'), getAs(A, 'IMMICH_STAGE_OWNER_PASSWORD'), postAs(A, 'IMMICH_STAGE_OWNER_PASSWORD')],
+        acrobotNas: [getAs(A, 'IMMICH_OS_API_KEY'), postAs(A, 'IMMICH_OS_API_KEY'), postAs(A, 'GITHUB_TOKEN')],
+        murenaSharedToolPairs: [getAs(G, 'IMMICH_STAGE_ADMIN_PASSWORD'), getAs(G, 'IMMICH_STAGE_OWNER_PASSWORD'), postAs(G, 'IMMICH_STAGE_OWNER_PASSWORD'), postAs(G, 'IMMICH_STAGE_BUSINESS_PASSWORD'), getAs(G, 'IMMICH_STAGE_OS_SHARED_API_KEY'), postAs(G, 'IMMICH_STAGE_OS_SHARED_API_KEY')],
+        murenaNotNautilusKey: [getAs(G, 'IMMICH_STAGE_OS_API_KEY'), postAs(G, 'IMMICH_STAGE_OS_API_KEY'), postAs(G, 'IMMICH_STAGE_ADMIN_PASSWORD')],
+        deleteNautilus: deleteAs(N, 'IMMICH_STAGE_OS_API_KEY'),
+        deleteAcrobot: deleteAs(A, 'IMMICH_STAGE_OS_API_KEY'),
+        deleteMurena: deleteAs(G, 'IMMICH_STAGE_OWNER_PASSWORD'),
+        deleteSession: deleteAs(S, 'IMMICH_STAGE_OS_API_KEY'),
+        sessionGetNas: getAs(S, 'IMMICH_OS_API_KEY'),
+        sessionPostAny: postAs(S, 'ANYTHING'),
+        legacy: [getAs(L, 'IMMICH_STAGE_OS_API_KEY'), postAs(L, 'IMMICH_STAGE_OS_API_KEY')],
+        device: [getAs(D, 'IMMICH_STAGE_OS_API_KEY'), postAs(D, 'IMMICH_STAGE_OS_API_KEY')],
+      },
+      'ACCESS-VAULT-DECIDE',
+    ).toEqual({
+      nautilusGetStageKey: true,
+      nautilusGetNasKey: false,
+      nautilusGetUnlisted: false,
+      nautilusStageInitPair: [true, true],
+      nautilusSharedTool: [false, false, false],
+      nautilusPostNonStage: false,
+      acrobotStagePairs: [true, true, true, true],
+      acrobotNas: [false, false, false],
+      murenaSharedToolPairs: [true, true, true, true, true, true],
+      murenaNotNautilusKey: [false, false, false],
+      deleteNautilus: false,
+      deleteAcrobot: false,
+      deleteMurena: false,
+      deleteSession: true,
+      sessionGetNas: true,
+      sessionPostAny: true,
+      legacy: [false, false],
+      device: [false, false],
+    })
+  })
+
+  it('ACCESS-VAULT-EXACT: an id is matched whole, as it is: no re-casing, no padding, no suffix, no wildcard, nothing for a missing id', () => {
+    expect(
+      [
+        vaultSecretAgents('GET', 'IMMICH_STAGE_OS_API_KEY'),
+        vaultSecretAgents('GET', 'immich_stage_os_api_key'),
+        vaultSecretAgents('GET', ' IMMICH_STAGE_OS_API_KEY'),
+        vaultSecretAgents('GET', 'IMMICH_STAGE_OS_API_KEY2'),
+        vaultSecretAgents('GET', 'IMMICH_STAGE_*'),
+        vaultSecretAgents('GET', ''),
+        vaultSecretAgents('GET', null),
+        vaultSecretAgents('DELETE', 'IMMICH_STAGE_OS_API_KEY'),
+        vaultSecretAgents('PUT', 'IMMICH_STAGE_OS_API_KEY'),
+      ],
+      'ACCESS-VAULT-EXACT',
+    ).toEqual([['nautilus', 'acrobot'], [], [], [], [], [], [], [], []])
+  })
+})
+
