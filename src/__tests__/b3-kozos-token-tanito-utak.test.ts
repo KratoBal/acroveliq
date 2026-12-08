@@ -43,11 +43,15 @@ describe('no code path teaches the shared dashboard token (B3)', () => {
     expect(kanbanMoveInstructions('k1', 'cody')).not.toMatch(SHARED)
   })
 
-  it('doctor.sh, fleet-safe-start.sh and the support-mail helper go through the resolver, not the shared file', () => {
+  // the support-mail helper no longer calls the vault's HTTP API at all (it resolves its password through scripts/vault-env-wrapper.sh,
+  // task vault-callers-binding), so it opens no token of any kind: vault-callers-binding.test.ts holds that. Here it only stays off the shared file.
+  it('doctor.sh and fleet-safe-start.sh go through the resolver, not the shared file; the support-mail helper opens no shared token', () => {
+    const helper = readFileSync(join(ROOT, 'scripts/support-mail/lib.py'), 'utf-8').split('\n').filter((l) => !/^\s*(#|\/\/)/.test(l)).join('\n')
+    expect(helper).not.toMatch(SHARED)
+    expect(helper).not.toMatch(/["'/]\.dashboard-token["']/)
     for (const [f, resolver] of [
       ['scripts/doctor.sh', 'dashboard_token_file'],
       ['scripts/fleet-safe-start.sh', 'dashboard_token_file'],
-      ['scripts/support-mail/lib.py', 'read_token'],
     ] as const) {
       const src = readFileSync(join(ROOT, f), 'utf-8')
       const code = src.split('\n').filter((l) => !/^\s*(#|\/\/)/.test(l)).join('\n')
