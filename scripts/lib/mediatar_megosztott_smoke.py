@@ -52,6 +52,9 @@ EXPECTED = int(os.environ.get("MEDIATAR_SMOKE_EXPECTED", "5"))
 # The OS upload album is shared with the business account on purpose, on the stage and live (the upload route puts the
 # uploaded picture there and the OS lists it). It is the one other album the business account may see; any third is red.
 UPLOAD_ALBUM = os.environ.get("MEDIATAR_SMOKE_UPLOAD_ALBUM", "OS feltoltes")
+# Told by its ID when this is set (barracuda on #507: by the name, a second album of the same name would pass too). Unset, the name is
+# the test, and then at most ONE album of that name is accepted; the output says which one ran.
+UPLOAD_ALBUM_ID = os.environ.get("MEDIATAR_SMOKE_UPLOAD_ALBUM_ID", "").strip()
 TIMEOUT = 30
 UNKNOWN_PICTURE = "00000000-0000-4000-8000-0000000fffff"
 
@@ -122,7 +125,13 @@ s_albums, albums = call("GET", "/mediatar/albums")
 names = [a.get("name") for a in albums] if s_albums == 200 and isinstance(albums, list) else []
 shared = next((a for a in albums if a.get("name") == ALBUM), None) if names else None
 check("a megosztott album listazva van", shared, f"albumok: {names or 'nem olvashato (HTTP %s)' % s_albums}")
-check("csak a megosztott album latszik (az uzleti fiok csak azt latja, amit megosztottak vele)", sorted(n for n in names if n != UPLOAD_ALBUM) == [ALBUM], f"albumok: {names}")
+if UPLOAD_ALBUM_ID:
+    print(f"INFO a feltolto album id szerint: {UPLOAD_ALBUM_ID}")
+    others = [a.get("name") for a in (albums if names else []) if a.get("id") != UPLOAD_ALBUM_ID]
+else:
+    print(f"INFO a feltolto album nev szerint ({UPLOAD_ALBUM}, legfeljebb egy ilyen; MEDIATAR_SMOKE_UPLOAD_ALBUM_ID nincs megadva)")
+    others = [n for n in names if n != UPLOAD_ALBUM] + [UPLOAD_ALBUM] * max(0, names.count(UPLOAD_ALBUM) - 1)
+check("csak a megosztott album latszik (az uzleti fiok csak azt latja, amit megosztottak vele)", sorted(others) == [ALBUM], f"albumok: {names}")
 
 s_own, own = call("GET", "/mediatar/search?size=50")
 own_count = len(own.get("items", [])) if s_own == 200 and isinstance(own, dict) else None
