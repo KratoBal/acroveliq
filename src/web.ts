@@ -5,13 +5,13 @@ import { readEnvFile } from './env.js'
 import { tmpdir } from 'node:os'
 import { execFileSync } from 'node:child_process'
 import { runLsof } from './lsof.js'
-import { PROJECT_ROOT, WEB_HOST, DASHBOARD_PUBLIC_URL, DASHBOARD_ALLOWED_ORIGINS, MAIN_AGENT_ID, ACCESS_MODE_SETTING, LEGACY_DASHBOARD_TOKEN_SETTING, sharedTokenAccepted, ACROVELIQ_HOST, ACROVELIQ_PORT_SETTING, ACROVELIQ_BIND_SETTING } from './config.js'
+import { PROJECT_ROOT, WEB_HOST, DASHBOARD_PUBLIC_URL, DASHBOARD_ALLOWED_ORIGINS, MAIN_AGENT_ID, ACCESS_MODE_SETTING, ACCESS_ENFORCE_GROUPS_SETTING, LEGACY_DASHBOARD_TOKEN_SETTING, sharedTokenAccepted, ACROVELIQ_HOST, ACROVELIQ_PORT_SETTING, ACROVELIQ_BIND_SETTING } from './config.js'
 import { acroveliqAllows, acroveliqBindAddress, isAcroveliqRequest, parseAcroveliqHost, parseAcroveliqPort } from './web/acroveliq-host.js'
 import { loadOrCreateDashboardToken } from './web/dashboard-auth.js'
 import { resolveAuth, requiresAuth, isFederationWireEndpoint, type AuthResult } from './web/auth-gate.js'
 import { discordTransportFromEnv, startApprovalDiscordPoller } from './web/approval-discord.js'
 import { actorOf, callerHint, recordRequestActor } from './web/auth-principals.js'
-import { accessGate, parseAccessMode, scheduleAgentFrom } from './web/access-enforcement.js'
+import { accessGate, parseAccessMode, parseEnforcedGroups, scheduleAgentFrom } from './web/access-enforcement.js'
 import { SCHEDULED_TASKS_DIR } from './web/scheduled-tasks-io.js'
 import { getDb, pruneToolCallLog } from './db.js'
 import { startToolLogPruner } from './web/tool-log-pruner.js'
@@ -122,6 +122,10 @@ export function startWebServer(port = 3420): http.Server {
   const access = parseAccessMode(ACCESS_MODE_SETTING)
   if (access.problem) logger.error(access.problem)
   logger.info({ mode: access.mode }, 'Access check')
+  // the groups enforced whatever the mode says (ACCESS_ENFORCE_GROUPS, task p0-1-enforce-groups): empty is today's behaviour; a typo is loud and strict
+  const enforcedGroups = parseEnforcedGroups(ACCESS_ENFORCE_GROUPS_SETTING)
+  if (enforcedGroups.problem) logger.error(enforcedGroups.problem)
+  logger.info({ groups: [...enforcedGroups.enforced.groups], all: enforcedGroups.enforced.all }, 'Access check, enforced groups')
   const acroveliqHost = parseAcroveliqHost(ACROVELIQ_HOST)
   if (acroveliqHost) logger.info({ host: acroveliqHost }, 'AcrovelIQ host filter')
   const acroveliqListener = parseAcroveliqPort(ACROVELIQ_PORT_SETTING, port)
@@ -220,7 +224,7 @@ export function startWebServer(port = 3420): http.Server {
 
     // The access matrix on this request (src/web/access-enforcement.ts):
     // logged in `naplo`, a 403 where the setting enforces it.
-    if (await accessGate({ auth, method, path, url, req, res }, access.mode, accessDeps)) return
+    if (await accessGate({ auth, method, path, url, req, res }, access.mode, accessDeps, enforcedGroups.enforced)) return
 
     // The mobile-login QR needs a URL the phone can actually reach. When the
     // desktop opens the dashboard on localhost, window.location.origin is
