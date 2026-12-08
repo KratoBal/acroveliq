@@ -143,6 +143,11 @@ def run_mode(args, mode, out, window=('--napok', '2')):
     if not isinstance(got, str) or os.path.realpath(got) != want:
         return None, None, f'{mode}: nem a vezerlopult adatbazisat olvasta ({adat(got)})'
     args.newest = data.get('newest') if isinstance(data.get('newest'), (int, float)) else None
+    # a typo in ACCESS_MODE / ACCESS_ENFORCE_GROUPS is the strictest position, said in the dashboard's log only until the preflight carried it (task
+    # access-settings-problem-visible): kept apart from the rows, a preflight from before it has no such key and is read as before
+    sp = data.get('settings_problems')
+    if isinstance(sp, list):
+        args.settings_problems = getattr(args, 'settings_problems', set()) | {str(x) for x in sp}
     return rows, data['unknown_routes'], None
 
 
@@ -195,7 +200,7 @@ def previous_legacy(last_file):
     return int(m.group(1)) if m else None
 
 
-def report_text(verdict, facts, errors, out_txt, previous=None, newest=None, window='az elmult 2 naptari nap'):
+def report_text(verdict, facts, errors, out_txt, previous=None, newest=None, window='az elmult 2 naptari nap', settings_problems=()):
     if errors:
         lines = ['JELZES: a hozzaferesi preflight nem ertekelheto:'] + [f'  {e}' for e in errors]
         lines.append(f'Kimenet: {out_txt}')
@@ -208,6 +213,11 @@ def report_text(verdict, facts, errors, out_txt, previous=None, newest=None, win
     ]
     lines.append('A legfrissebb naplozott tiltas: ' + (
         datetime.datetime.fromtimestamp(newest).strftime('%Y-%m-%d %H:%M') if newest else 'nincs (a tabla ures)') + '.')
+    if settings_problems:
+        lines.append('BEALLITAS-HIBA: a hozzaferesi kapcsolo elirasa a LEGSZIGORUBB allas (minden csoport kikenyszeritett), nem kikapcsolt kapcsolo; '
+                     'a .env egy soranak javitasa es a vezerlopult ujrainditasa szunteti meg. ADATOK:')
+        for problem in sorted(settings_problems)[:10]:
+            lines.append(f'  {adat(problem)}')
     if not facts['kontroll']:
         lines.append(f"A kontroll-hivas ({KONTROLL['actor']} {KONTROLL['method']} {KONTROLL['path_prefix']}...) nincs a "
                      'kikenyszerito lista tiltasai kozott: vagy nem futott ebben az ablakban, vagy a naplo-mod '
@@ -303,11 +313,14 @@ def futtat(args):
                 results[mode] = rows
                 unknown[mode] = unknown_rows
     facts = None
+    settings_problems = sorted(getattr(args, 'settings_problems', set()))
     if errors:
         verdict = 'JELZES'
     else:
         verdict, facts = classify(results, unknown)
-    text = report_text(verdict, facts, errors, out_txt, previous_legacy(p['last']), getattr(args, 'newest', None), window_words)
+        if settings_problems:
+            verdict = 'JELZES'  # a typo in an access setting is a state to act on, whatever the rows say
+    text = report_text(verdict, facts, errors, out_txt, previous_legacy(p['last']), getattr(args, 'newest', None), window_words, settings_problems)
     first = text.splitlines()[0]
     # .last: epoch first, so a shell can read it with `read` and nothing else
     with open(p['last'] + '.tmp', 'w') as fh:

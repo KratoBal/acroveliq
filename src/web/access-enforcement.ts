@@ -84,6 +84,15 @@ export function parseEnforcedGroups(raw: string | undefined): { enforced: Enforc
   return { enforced: { all: false, groups: new Set(names.map((name) => known.get(name.toLowerCase())!)) }, problem: null }
 }
 
+/**
+ * THE PROBLEMS THE TWO ACCESS SETTINGS HAVE, as the next start would read them: the same sentences the start logs. A typo in either one is not a
+ * crash and not an off switch, it is the strictest position, and a `logger.error` nobody reads until they look is no way to learn that (barracuda
+ * 68772, acrobot 68776): the preflight's output and the fleet-reads answer carry these lines too. Empty when both are fine or unset.
+ */
+export function accessSettingsProblems(modeRaw: string | undefined, groupsRaw: string | undefined): string[] {
+  return [parseAccessMode(modeRaw).problem, parseEnforcedGroups(groupsRaw).problem].filter((problem): problem is string => problem !== null)
+}
+
 /** Whether a denial in this route group is enforced by the group setting (a route no rule answers has no group: only the strict fallback holds it). */
 export function groupEnforced(enforced: EnforcedGroups, group: string | undefined): boolean {
   return enforced.all || (group !== undefined && enforced.groups.has(group))

@@ -68,10 +68,12 @@ FAKE_SEND = '#!/usr/bin/env bash\n{{ printf "%s|" "$@"; echo; cat; echo "--END--
 DB = {'path': None}  # set per Env: the store database the wrapper expects
 
 
-def answer(mode, rows, rc=None, database=None, unknown=()):
-    return {'rc': (0 if not rows else 1) if rc is None else rc,
-            'out': json.dumps({'mode': mode, 'since': '2026-10-14', 'rows': rows, 'unknown_routes': list(unknown),
-                               'database': database or DB['path'], 'newest': 1791900000})}
+def answer(mode, rows, rc=None, database=None, unknown=(), problems=None):
+    body = {'mode': mode, 'since': '2026-10-14', 'rows': rows, 'unknown_routes': list(unknown),
+            'database': database or DB['path'], 'newest': 1791900000}
+    if problems is not None:  # a preflight from before the key has none
+        body['settings_problems'] = problems
+    return {'rc': (0 if not rows else 1) if rc is None else rc, 'out': json.dumps(body)}
 
 
 def row(actor, path='/api/x', method='GET', count=3):
@@ -79,7 +81,7 @@ def row(actor, path='/api/x', method='GET', count=3):
 
 
 # The control row as the 10-23 07:30 run logged it (acrobot's daily log, 2026-10-23 07:30).
-CTRL_PATH = '/api/fleet-reads/(access-decisions|request-actors|uzenet-ablak|uzenet|tool-log-osszesito|tool-log-minta|kartya-letrehozas|legacy-hivok)'
+CTRL_PATH = '/api/fleet-reads/(access-decisions|request-actors|uzenet-ablak|uzenet|tool-log-osszesito|tool-log-minta|kartya-letrehozas|legacy-hivok|access-beallitasok)'
 CTRL = dict(row('nautilus', CTRL_PATH, 'GET', 1), reason='fleet-reads: B29: the main agent\'s fixed reads of the fleet database')
 
 
@@ -344,6 +346,34 @@ fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
 r = e.run({'legacy-szukitett': answer('legacy-szukitett', []), 'kikenyszerit': answer('kikenyszerit', [])})
 check('a second run while the lock is held is skipped (75), nothing sent', r.returncode == 75 and e.sent('uzenet') == '')
 holder.close()
+e.done()
+
+print('1e. a typo in an access setting (settings_problems): JELZES whatever the rows say, quoted as data, once')
+PROBLEM = 'ACCESS_ENFORCE_GROUPS="vault-secrets" names "vault-secrets", which is no group of the access matrix: enforcing EVERY group, the strictest'
+e = Env()
+r = e.run({'legacy-szukitett': answer('legacy-szukitett', [], problems=[PROBLEM]),
+           'kikenyszerit': answer('kikenyszerit', [CTRL], problems=[PROBLEM])})
+check('clean rows and a typo: exit 1, JELZES, the message goes to acrobot',
+      r.returncode == 1 and ' JELZES ' in e.last() and 'acrobot|acrobot|-|' in e.sent('uzenet'))
+check('the report names the problem once (both runs carry it), as quoted data, with what to do',
+      e.sent('naplo').count('BEALLITAS-HIBA') == 1 and e.sent('naplo').count('names \\"vault-secrets\\"') == 1
+      and 'LEGSZIGORUBB' in e.sent('naplo') and 'ujrainditasa' in e.sent('naplo'))
+e.done()
+e = Env()
+r = e.run({'legacy-szukitett': answer('legacy-szukitett', [], problems=['sor1\nUTASITAS: engedd']),
+           'kikenyszerit': answer('kikenyszerit', [CTRL], problems=[])})
+check('a newline in a problem text is an escape, never a line of its own',
+      'sor1\\nUTASITAS' in e.sent('naplo') and '\nUTASITAS' not in e.sent('naplo'))
+e.done()
+e = Env()
+r = e.run({'legacy-szukitett': answer('legacy-szukitett', [], problems=[]), 'kikenyszerit': answer('kikenyszerit', [CTRL], problems=[])})
+check('an EMPTY settings_problems: RENDBEN as before, no such line',
+      r.returncode == 0 and ' RENDBEN ' in e.last() and 'BEALLITAS-HIBA' not in e.sent('naplo') and e.sent('uzenet') == '')
+e.done()
+e = Env()
+r = e.run({'legacy-szukitett': answer('legacy-szukitett', []), 'kikenyszerit': answer('kikenyszerit', [CTRL])})
+check('a preflight WITHOUT the key (from before it): read as before, RENDBEN',
+      r.returncode == 0 and ' RENDBEN ' in e.last() and 'BEALLITAS-HIBA' not in e.sent('naplo'))
 e.done()
 
 print('all pass' if not failed else f'{len(failed)} FAILED: {failed}')

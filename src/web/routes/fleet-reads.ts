@@ -20,15 +20,19 @@
 //                      User-Agent product, self-declared name, remote address): the one table
 //                      that says WHERE a residual shared-token call came from, and until now
 //                      nothing read it (card 809a2f48, task p0-1-preflight-tisztitas)
+//   access-beallitasok  (no parameter) the two access settings as the dashboard read them at its start: the mode, the groups enforced beside it, and
+//                      `problems`, the sentences of a typo in either (a typo is the strictest position, said in the log only until now;
+//                      task access-settings-problem-visible). One row.
 // Answer: { sorok: [...], darab: n }.
 import { getDb } from '../../db.js'
-import { MAIN_AGENT_ID } from '../../config.js'
+import { ACCESS_ENFORCE_GROUPS_SETTING, ACCESS_MODE_SETTING, MAIN_AGENT_ID } from '../../config.js'
+import { accessSettingsProblems, parseAccessMode, parseEnforcedGroups } from '../access-enforcement.js'
 import { listAgentNames } from '../agent-config.js'
 import { SECRET_PATTERNS } from '../../security/secret-gate.js'
 import { json } from '../http-helpers.js'
 import type { RouteContext } from './types.js'
 
-export const FLEET_READS = ['access-decisions', 'request-actors', 'uzenet-ablak', 'uzenet', 'tool-log-osszesito', 'tool-log-minta', 'kartya-letrehozas', 'legacy-hivok'] as const
+export const FLEET_READS = ['access-decisions', 'request-actors', 'uzenet-ablak', 'uzenet', 'tool-log-osszesito', 'tool-log-minta', 'kartya-letrehozas', 'legacy-hivok', 'access-beallitasok'] as const
 const MAX_ROWS = 500
 const CUT = 200
 const DAY = 86400
@@ -101,6 +105,16 @@ type Row = Record<string, unknown>
 function answer(name: string, sp: URLSearchParams): Row[] {
   const db = getDb()
   switch (name) {
+    case 'access-beallitasok': {
+      const mode = parseAccessMode(ACCESS_MODE_SETTING)
+      const groups = parseEnforcedGroups(ACCESS_ENFORCE_GROUPS_SETTING)
+      return [{
+        access_mode: mode.mode,
+        enforce_groups: [...groups.enforced.groups],
+        enforce_every_group: groups.enforced.all,
+        problems: accessSettingsProblems(ACCESS_MODE_SETTING, ACCESS_ENFORCE_GROUPS_SETTING),
+      }]
+    }
     case 'access-decisions': {
       const actor = actorName(sp, 'actor', false)
       // the table stores `denied` and `would-deny` (access-enforcement.ts); `deny` is accepted for `denied`
@@ -198,8 +212,8 @@ function answer(name: string, sp: URLSearchParams): Row[] {
 
 export async function tryHandleFleetReads(ctx: RouteContext): Promise<boolean> {
   const { res, method, path } = ctx
-  // the eight names spelled out, so the route inventory reads this matcher as the rule's route
-  const m = path.match(/^\/api\/fleet-reads\/(access-decisions|request-actors|uzenet-ablak|uzenet|tool-log-osszesito|tool-log-minta|kartya-letrehozas|legacy-hivok)$/)
+  // the nine names spelled out, so the route inventory reads this matcher as the rule's route
+  const m = path.match(/^\/api\/fleet-reads\/(access-decisions|request-actors|uzenet-ablak|uzenet|tool-log-osszesito|tool-log-minta|kartya-letrehozas|legacy-hivok|access-beallitasok)$/)
   if (!m || method !== 'GET') return false
   const name = m[1]!
   const a = ctx.auth
