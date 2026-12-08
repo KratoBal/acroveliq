@@ -130,6 +130,34 @@ describe('mediatar_megosztott_smoke.py', () => {
     expect({ code: r.code, red: red(r.out) }, 'MEDIATAR-SMOKE-FELTOLTO').toEqual({ code: 0, red: [] })
   })
 
+  it('MEDIATAR-SMOKE-FELTOLTO-ID: told by its id, only that upload album is let through, and a second album of the same name is red; by the name, at most one is; the output says which', async () => {
+    const UPLOAD_ID = '33333333-3333-4333-8333-333333333333'
+    const shared = { id: ALBUM_ID, name: 'Megosztott proba' }
+    const upload = { id: UPLOAD_ID, name: 'OS feltoltes' }
+    const twin = { id: '44444444-4444-4444-8444-444444444444', name: 'OS feltoltes' }
+    const ONLY = 'csak a megosztott album latszik (az uzleti fiok csak azt latja, amit megosztottak vele)'
+    const byId = { MEDIATAR_SMOKE_UPLOAD_ALBUM_ID: UPLOAD_ID }
+    const cases = {
+      idOne: await run({ albums: [shared, upload] }, byId),
+      idTwin: await run({ albums: [shared, upload, twin] }, byId),
+      // the id names the upload album: one of the same name but another id is a third album
+      idOnlyTwin: await run({ albums: [shared, twin] }, byId),
+      nameOne: await run({ albums: [shared, upload] }),
+      nameTwin: await run({ albums: [shared, upload, twin] }),
+    }
+    const seenAs = (out: string) => out.split('\n').find((l) => l.startsWith('INFO a feltolto album'))?.split(' ')[4] ?? null
+    expect(
+      Object.fromEntries(Object.entries(cases).map(([k, r]) => [k, { code: r.code, red: red(r.out), by: seenAs(r.out) }])),
+      'MEDIATAR-SMOKE-FELTOLTO-ID',
+    ).toEqual({
+      idOne: { code: 0, red: [], by: 'id' },
+      idTwin: { code: 1, red: [ONLY], by: 'id' },
+      idOnlyTwin: { code: 1, red: [ONLY], by: 'id' },
+      nameOne: { code: 0, red: [], by: 'nev' },
+      nameTwin: { code: 1, red: [ONLY], by: 'nev' },
+    })
+  })
+
   it('MEDIATAR-SMOKE-PIROS: every way the world stops being the live shape is red, and names the check', async () => {
     const own = { id: '9', fileName: 'sajat.jpg' }
     const cases = {
