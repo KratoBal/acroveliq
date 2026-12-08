@@ -23,9 +23,11 @@ import { initDatabase, getDb } from '../db.js'
 import { PROBE_UNRULED_PATH, probesFor } from '../web/access-mode-switch.js'
 import { readBody } from '../web/http-helpers.js'
 import {
-  ACCESS_MODES, accessGate, callerOf, enforces, ensureAccessDecisionSchema, parseAccessMode, scheduleAgentFrom, SECRET_ID_MISSING, SECRET_ID_ODD,
-  type AccessMode, type CallerSource, type OwnerDeps,
+  ACCESS_MODES, accessGate, callerOf, enforces, ensureAccessDecisionSchema, NO_ENFORCED_GROUPS, parseAccessMode, parseEnforcedGroups, scheduleAgentFrom,
+  SECRET_ID_MISSING, SECRET_ID_ODD,
+  type AccessMode, type CallerSource, type EnforcedGroups, type OwnerDeps,
 } from '../web/access-enforcement.js'
+import { ACCESS_GROUP_NAMES } from '../web/route-access.js'
 
 const root = mkdtempSync(join(tmpdir(), 'access-enforcement-'))
 const tasksDir = join(root, 'scheduled-tasks')
@@ -42,6 +44,7 @@ const D: CallerSource = { kind: 'device', device: 'telefon' }
 let server: Server
 let port = 0
 let mode: AccessMode = 'naplo'
+let groups: EnforcedGroups = NO_ENFORCED_GROUPS
 let auth: CallerSource = L
 let failDb = false
 let deps: OwnerDeps
@@ -71,7 +74,7 @@ beforeAll(async () => {
   server = createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://x')
     void (async () => {
-      if (await accessGate({ auth, method: req.method ?? 'GET', path: url.pathname, url, req, res }, mode, deps)) return
+      if (await accessGate({ auth, method: req.method ?? 'GET', path: url.pathname, url, req, res }, mode, deps, groups)) return
       const body = (await readBody(req)).toString()
       // ?valasz=404: a path no handler serves, as the dashboard answers it
       res.writeHead(url.searchParams.get('valasz') === '404' ? 404 : 200, { 'Content-Type': 'application/json' })
@@ -90,6 +93,7 @@ afterAll(() => {
 beforeEach(() => {
   getDb().prepare('DELETE FROM access_decisions').run()
   failDb = false
+  groups = NO_ENFORCED_GROUPS
 })
 
 async function call(as: CallerSource, method: string, path: string, body?: unknown): Promise<{ status: number; body: string }> {
@@ -367,7 +371,7 @@ describe('access enforcement: through the gate', () => {
     const source = readFileSync(join(process.cwd(), 'src', 'web.ts'), 'utf-8')
     const at = (needle: string) => source.indexOf(needle)
     const auth = at('resolveAuth(req, url, path, method, DASHBOARD_TOKEN, SHARED_TOKEN_ACCEPTED)')
-    const gate = at('if (await accessGate({ auth, method, path, url, req, res }, access.mode, accessDeps)) return')
+    const gate = at('if (await accessGate({ auth, method, path, url, req, res }, access.mode, accessDeps, enforcedGroups.enforced)) return')
     const firstHandler = at('if (await tryHandle')
     const networkInfo = at("if (path === '/api/network-info'")
     expect([auth > 0, gate > auth, gate < firstHandler, gate < networkInfo], 'ACCESS-WIRED').toEqual([true, true, true, true])
@@ -547,6 +551,122 @@ describe('access enforcement: the vault secrets', () => {
       [{ name: 'access_decisions' }],
     ])
     old.close()
+  })
+})
+
+// ACCESS_ENFORCE_GROUPS: a group enforced whatever ACCESS_MODE says (task p0-1-enforce-groups; barracuda 68749, acrobot 68750).
+// WHAT TURNS THIS RED: the setting not enforcing the named group (the vault's secret routes above all) in `naplo`; or enforcing another group, or
+// the whole matrix, beside it (the mode is still the mode for every other group); an empty or missing setting changing anything in any mode; a typo
+// passing silently, or being read as "no group" (it must be loud and the strictest, as an ACCESS_MODE typo); a group's denial logged as only
+// "would-deny" or without saying it was the group; the failing check (the group's route) opening where the mode would close.
+describe('access enforcement: ACCESS_ENFORCE_GROUPS', () => {
+  const status = async (as: CallerSource, method: string, path: string, body?: unknown) => (await call(as, method, path, body)).status
+  const log = () => getDb().prepare('SELECT actor, method, path, outcome, mode, secret_id FROM access_decisions ORDER BY path, actor, method').all()
+
+  // "an error at start": web.ts parses the setting once, says a problem at error level, and hands the result to the gate (a typo then enforces)
+  it('ACCESS-GROUPS-WIRED: the setting is read from .env at start, a problem is logged as an error, the gate gets the result, and .env.example documents it', () => {
+    const web = readFileSync(join(process.cwd(), 'src', 'web.ts'), 'utf-8')
+    const config = readFileSync(join(process.cwd(), 'src', 'config.ts'), 'utf-8')
+    const example = readFileSync(join(process.cwd(), '.env.example'), 'utf-8')
+    expect(
+      [
+        web.includes('const enforcedGroups = parseEnforcedGroups(ACCESS_ENFORCE_GROUPS_SETTING)'),
+        web.includes('if (enforcedGroups.problem) logger.error(enforcedGroups.problem)'),
+        web.includes('access.mode, accessDeps, enforcedGroups.enforced)'),
+        config.includes("export const ACCESS_ENFORCE_GROUPS_SETTING = env['ACCESS_ENFORCE_GROUPS']"),
+        example.includes('# ACCESS_ENFORCE_GROUPS='),
+      ],
+      'ACCESS-GROUPS-WIRED',
+    ).toEqual([true, true, true, true, true])
+  })
+
+  it('ACCESS-GROUPS-PARSE: names are read without regard to case and spaces, an empty value is no group, a name that is no group is a loud problem and EVERY group', () => {
+    expect([parseEnforcedGroups(undefined), parseEnforcedGroups(''), parseEnforcedGroups(' , ,')], 'ACCESS-GROUPS-PARSE').toEqual(Array(3).fill({ enforced: NO_ENFORCED_GROUPS, problem: null }))
+    const one = parseEnforcedGroups('vault-secret')
+    const many = parseEnforcedGroups(' Vault-Secret , class:KRITIKUS,')
+    expect([[...one.enforced.groups], one.enforced.all, one.problem], 'ACCESS-GROUPS-PARSE').toEqual([['vault-secret'], false, null])
+    expect([[...many.enforced.groups].sort(), many.enforced.all, many.problem], 'ACCESS-GROUPS-PARSE').toEqual([['class:KRITIKUS', 'vault-secret'], false, null])
+    const typo = parseEnforcedGroups('vault-secrets')
+    const mixed = parseEnforcedGroups('vault-secret, nincs-ilyen')
+    expect([typo.enforced.all, typo.problem?.includes('"vault-secrets"'), typo.problem?.includes('EVERY group')], 'ACCESS-GROUPS-PARSE').toEqual([true, true, true])
+    expect([mixed.enforced.all, mixed.problem?.includes('"nincs-ilyen"'), mixed.problem?.includes('"vault-secret"')], 'ACCESS-GROUPS-PARSE').toEqual([true, true, false]) // only the unknown name is named
+    // every name a rule can carry is a valid value
+    expect(ACCESS_GROUP_NAMES.filter((name) => parseEnforcedGroups(name).problem !== null), 'ACCESS-GROUPS-PARSE').toEqual([])
+  })
+
+  it('ACCESS-GROUPS-VAULT: in naplo, the named group is enforced and nothing else is: the same caller\'s other group is only logged', async () => {
+    mode = 'naplo'
+    groups = parseEnforcedGroups('vault-secret').enforced
+    const vault = [
+      await status(G, 'GET', '/api/vault/IMMICH_OS_API_KEY'), // not on the list: enforced by the group
+      await status(G, 'GET', '/api/vault/IMMICH_STAGE_OWNER_PASSWORD'), // murena's tool: allowed
+      await status(G2, 'GET', '/api/vault/IMMICH_STAGE_OWNER_PASSWORD'), // not nautilus's tool: enforced
+      await status(G2, 'DELETE', '/api/vault/IMMICH_STAGE_OS_API_KEY'), // nobody deletes: enforced
+      await status(S, 'DELETE', '/api/vault/IMMICH_OS_API_KEY'), // the session: allowed by the matrix
+    ]
+    const other = [await status(G, 'PUT', '/api/messages/18', { status: 'done' }), await status(L, 'POST', '/api/schedules', { agent: 'acrobot', prompt: 'x' })] // other groups: the mode (naplo) only logs
+    expect([vault, other], 'ACCESS-GROUPS-VAULT').toEqual([[403, 200, 403, 403, 200], [200, 200]])
+    expect(log(), 'ACCESS-GROUPS-VAULT').toEqual([
+      { actor: 'murena', method: 'PUT', path: '/api/messages/:id', outcome: 'would-deny', mode: 'naplo', secret_id: '' },
+      { actor: 'legacy', method: 'POST', path: '/api/schedules', outcome: 'would-deny', mode: 'naplo', secret_id: '' },
+      { actor: 'murena', method: 'GET', path: '/api/vault/:id', outcome: 'denied', mode: 'naplo+csoport', secret_id: 'IMMICH_OS_API_KEY' },
+      { actor: 'nautilus', method: 'DELETE', path: '/api/vault/:id', outcome: 'denied', mode: 'naplo+csoport', secret_id: 'IMMICH_STAGE_OS_API_KEY' },
+      { actor: 'nautilus', method: 'GET', path: '/api/vault/:id', outcome: 'denied', mode: 'naplo+csoport', secret_id: 'IMMICH_STAGE_OWNER_PASSWORD' },
+    ])
+  })
+
+  it('ACCESS-GROUPS-EMPTY: with the setting empty or missing, no mode changes: the statuses are the mode\'s alone', async () => {
+    const sample = async () => [
+      await status(G, 'GET', '/api/vault/IMMICH_OS_API_KEY'),
+      await status(G, 'PUT', '/api/messages/18', { status: 'done' }),
+      await status(L, 'POST', '/api/schedules', { agent: 'acrobot', prompt: 'x' }),
+      await status(G, 'GET', '/api/kanban/x/y'), // no rule
+      await status(S, 'DELETE', '/api/vault/IMMICH_OS_API_KEY'),
+    ]
+    const expected = { naplo: [200, 200, 200, 200, 200], 'legacy-szukitett': [200, 200, 403, 200, 200], kikenyszerit: [403, 403, 403, 403, 200] } as const
+    const got: Record<string, number[]> = {}
+    for (const m of ACCESS_MODES) {
+      mode = m
+      groups = parseEnforcedGroups('').enforced // the empty setting, parsed as the dashboard parses it
+      const empty = await sample()
+      groups = NO_ENFORCED_GROUPS
+      const none = await sample()
+      expect(empty, `ACCESS-GROUPS-EMPTY ${m}`).toEqual(none)
+      got[m] = empty
+    }
+    expect(got, 'ACCESS-GROUPS-EMPTY').toEqual(expected)
+  })
+
+  it('ACCESS-GROUPS-MODE: ACCESS_MODE is untouched: the mode still enforces its own columns, the group its own routes, and nothing else', async () => {
+    groups = parseEnforcedGroups('vault-secret').enforced
+    mode = 'legacy-szukitett'
+    const legacy = [
+      await status(L, 'POST', '/api/schedules', { agent: 'acrobot', prompt: 'x' }), // the shared token: the mode
+      await status(G, 'GET', '/api/vault/IMMICH_OS_API_KEY'), // the group
+      await status(G, 'PUT', '/api/messages/18', { status: 'done' }), // neither
+    ]
+    mode = 'kikenyszerit'
+    const all = [await status(G, 'PUT', '/api/messages/18', { status: 'done' }), await status(G, 'GET', '/api/vault/IMMICH_OS_API_KEY'), await status(G, 'GET', '/api/vault/IMMICH_STAGE_OWNER_PASSWORD')] // the mode enforces everything; an allowed pair still passes
+    expect([legacy, all], 'ACCESS-GROUPS-MODE').toEqual([[403, 403, 200], [403, 403, 200]])
+  })
+
+  it('ACCESS-GROUPS-TYPO: a name that is no group is every group: the strictest, as an ACCESS_MODE typo is kikenyszerit', async () => {
+    mode = 'naplo'
+    groups = parseEnforcedGroups('vault-secrets').enforced
+    const r = [await status(G, 'PUT', '/api/messages/18', { status: 'done' }), await status(G, 'GET', '/api/kanban/x/y'), await status(S, 'PUT', '/api/messages/18', { status: 'done' }), await status(G, 'GET', '/api/vault/IMMICH_STAGE_OWNER_PASSWORD')]
+    expect(r, 'ACCESS-GROUPS-TYPO').toEqual([403, 403, 200, 200]) // another group and an unruled route enforced, the session and an allowed pair pass
+  })
+
+  it('ACCESS-GROUPS-FAIL-CLOSED: a failing check on a route of an enforced group closes (not the session), and on another group follows the mode', async () => {
+    mode = 'naplo'
+    groups = parseEnforcedGroups('message-state').enforced
+    failDb = true
+    const r = [
+      await status(G, 'PUT', '/api/messages/17', { status: 'done' }), // its own message, but the owner lookup fails: the group is enforced
+      await status(S, 'PUT', '/api/messages/17', { status: 'done' }), // the session is the way back in
+      await status(G, 'PUT', '/api/kanban/c-murena/move', { status: 'done' }), // another group, naplo: not held
+    ]
+    expect(r, 'ACCESS-GROUPS-FAIL-CLOSED').toEqual([403, 200, 200])
   })
 })
 

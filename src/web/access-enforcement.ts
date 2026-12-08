@@ -22,7 +22,7 @@ import type Database from 'better-sqlite3'
 import { ACTOR_LOG_DAYS, DEFAULT_PROJECT, localDay, type Principal } from './auth-principals.js'
 import { json, primeBody } from './http-helpers.js'
 import { logger } from '../logger.js'
-import { accessOf, BASH_COMMAND_CATEGORY, decide, vaultSecretAgents, type Caller, type Decision, type OwnerSource } from './route-access.js'
+import { ACCESS_GROUP_NAMES, accessOf, BASH_COMMAND_CATEGORY, decide, vaultSecretAgents, type Caller, type Decision, type OwnerSource } from './route-access.js'
 import { matchRouteRule, ruleParams, unknownRouteKey } from './route-match.js'
 import type { RouteRule } from './route-rules.js'
 import { safeJoin, sanitizeScheduleName } from './sanitize.js'
@@ -47,6 +47,46 @@ export function enforces(mode: AccessMode, column: Caller['column']): boolean {
   if (mode === 'kikenyszerit') return true
   if (mode === 'legacy-szukitett') return column === 'L'
   return false
+}
+
+/**
+ * THE GROUPS THAT ARE ENFORCED WHATEVER `ACCESS_MODE` SAYS (task p0-1-enforce-groups; barracuda 68749, acrobot 68750).
+ *
+ * `ACCESS_MODE` is one global, three-position setting, and `enforces()` looks only at the caller's column, never at the route's group: `kikenyszerit`
+ * enforces on every route. A group's denials could not be turned on alone, so the vault's secret routes (group `vault-secret`) could not be enforced
+ * while everything else only logs. `ACCESS_ENFORCE_GROUPS` is a SEPARATE setting, a comma-separated list of the matrix's group names (its "Csoport"
+ * column; the first value: `vault-secret`). A denial in a listed group is enforced in every mode; a denial in any other group follows `ACCESS_MODE`
+ * exactly as before. `ACCESS_MODE` is not touched. Empty or missing: today's behaviour, nothing changes. Read once at start, like the mode.
+ *
+ * A TYPO MUST NOT LEAVE OPEN WHAT IT MEANT TO CLOSE (the rule of `ACCESS_MODE` itself): a name that is no group is reported loudly at start and the
+ * setting falls to the strictest position, EVERY group enforced (the way an `ACCESS_MODE` typo is `kikenyszerit`). It is never a silent "no group".
+ */
+export interface EnforcedGroups {
+  /** Every group (and every unruled route): the strict fallback of a typo. */
+  all: boolean
+  groups: ReadonlySet<string>
+}
+
+export const NO_ENFORCED_GROUPS: EnforcedGroups = { all: false, groups: new Set() }
+
+/** The setting's groups; `problem` is set when a name was no group (then `enforced.all`). Names are matched without regard to case and spaces. */
+export function parseEnforcedGroups(raw: string | undefined): { enforced: EnforcedGroups; problem: string | null } {
+  const names = (raw ?? '').split(',').map((name) => name.trim()).filter(Boolean)
+  if (names.length === 0) return { enforced: NO_ENFORCED_GROUPS, problem: null }
+  const known = new Map(ACCESS_GROUP_NAMES.map((name) => [name.toLowerCase(), name]))
+  const unknown = names.filter((name) => !known.has(name.toLowerCase()))
+  if (unknown.length > 0) {
+    return {
+      enforced: { all: true, groups: new Set() },
+      problem: `ACCESS_ENFORCE_GROUPS=${JSON.stringify(raw)} names ${unknown.map((n) => JSON.stringify(n)).join(', ')}, which ${unknown.length === 1 ? 'is' : 'are'} no group of the access matrix: enforcing EVERY group, the strictest (the groups are in docs/access-matrix.md, "Csoport")`,
+    }
+  }
+  return { enforced: { all: false, groups: new Set(names.map((name) => known.get(name.toLowerCase())!)) }, problem: null }
+}
+
+/** Whether a denial in this route group is enforced by the group setting (a route no rule answers has no group: only the strict fallback holds it). */
+export function groupEnforced(enforced: EnforcedGroups, group: string | undefined): boolean {
+  return enforced.all || (group !== undefined && enforced.groups.has(group))
 }
 
 /** The auth result fields the check reads (a structural subset of AuthResult). */
@@ -236,8 +276,10 @@ export interface AccessVerdict {
   rule: RouteRule | null
   caller: Caller
   decision: Decision
-  /** True when the denial is enforced in the current mode (a 403), false when only logged. */
+  /** True when the denial is enforced (a 403), false when only logged. */
   enforced: boolean
+  /** True when it is enforced ONLY because its group is (ACCESS_ENFORCE_GROUPS), not by the mode. */
+  byGroup?: boolean
   /** The request's path, for the family of a route no rule answers; never logged itself. */
   requestPath?: string
   /** The secret's id on a vault secret route (the id only, in a loggable shape); empty on every other route. */
@@ -255,6 +297,7 @@ export async function checkAccess(
   request: { auth: CallerSource; method: string; path: string; url: URL; req: http.IncomingMessage },
   mode: AccessMode,
   deps: OwnerDeps,
+  enforcedGroups: EnforcedGroups = NO_ENFORCED_GROUPS,
 ): Promise<AccessVerdict | null> {
   if (!inAccessScope(request.path)) return null
   const caller = callerOf(request.auth, deps.mainAgent)
@@ -273,7 +316,9 @@ export async function checkAccess(
     !decision.allowed && rule && caller.column !== 'F' && accessOf(rule).owner?.from === 'vault-secret'
       ? await vaultSecretIdForLog(rule, request.req, request.path)
       : undefined
-  return { rule, caller, decision, enforced: !decision.allowed && enforces(mode, caller.column), requestPath: request.path, secretId }
+  const byMode = !decision.allowed && enforces(mode, caller.column)
+  const byGroup = !decision.allowed && !byMode && groupEnforced(enforcedGroups, rule ? accessOf(rule).group : undefined)
+  return { rule, caller, decision, enforced: byMode || byGroup, byGroup: byGroup || undefined, requestPath: request.path, secretId }
 }
 
 export function ensureAccessDecisionSchema(db: Database.Database): void {
@@ -363,7 +408,7 @@ export function recordAccessDenial(db: Database.Database, verdict: AccessVerdict
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
        ON CONFLICT (day, project, actor, method, path, outcome, secret_id)
        DO UPDATE SET count = count + 1, last_seen = excluded.last_seen, mode = excluded.mode, reason = excluded.reason`,
-    ).run(...key, verdict.secretId ?? '', mode, logReason(verdict.decision.reason), now, now)
+    ).run(...key, verdict.secretId ?? '', verdict.byGroup ? `${mode}+csoport` : mode, logReason(verdict.decision.reason), now, now)
     return key
   } catch {
     // the log is a measurement, not a gate
@@ -402,9 +447,10 @@ export async function accessGate(
   request: { auth: CallerSource; method: string; path: string; url: URL; req: http.IncomingMessage; res: http.ServerResponse },
   mode: AccessMode,
   deps: OwnerDeps,
+  enforcedGroups: EnforcedGroups = NO_ENFORCED_GROUPS,
 ): Promise<boolean> {
   try {
-    const verdict = await checkAccess(request, mode, deps)
+    const verdict = await checkAccess(request, mode, deps, enforcedGroups)
     if (!verdict || verdict.decision.allowed) return false
     const key = recordAccessDenial(deps.db, verdict, mode, request.method, Math.floor(Date.now() / 1000))
     if (!verdict.enforced) {
@@ -422,7 +468,15 @@ export async function accessGate(
   } catch (err) {
     logger.error({ err, method: request.method, path: request.path }, 'access check failed')
     const column = callerOf(request.auth, deps.mainAgent)?.column
-    if (!column || column === 'S' || !enforces(mode, column)) return false
+    // a route of an enforced group fails closed too, like the mode does (the rule lookup reads no database, so it can answer here)
+    let held = false
+    try {
+      const rule = matchRouteRule(request.method, request.path)
+      held = groupEnforced(enforcedGroups, rule ? accessOf(rule).group : undefined)
+    } catch {
+      held = enforcedGroups.all
+    }
+    if (!column || column === 'S' || !(enforces(mode, column) || held)) return false
     json(request.res, { error: 'Forbidden', reason: 'access check failed' }, 403)
     return true
   }

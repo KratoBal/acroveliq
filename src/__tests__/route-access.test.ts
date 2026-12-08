@@ -16,7 +16,7 @@ import { join } from 'node:path'
 import { ROUTE_RULES } from '../web/route-rules.js'
 import { matchRouteRule } from '../web/route-match.js'
 import {
-  accessOf, COLUMNS, decide, LEGACY_KEPT, renderAccessMatrix, VAULT_SECRET_ALLOWLIST, vaultSecretAgents, type Caller, type Column,
+  ACCESS_GROUP_NAMES, accessOf, COLUMNS, decide, LEGACY_KEPT, renderAccessMatrix, VAULT_SECRET_ALLOWLIST, vaultSecretAgents, type Caller, type Column,
 } from '../web/route-access.js'
 
 const S: Caller = { column: 'S', name: 'session:balazs' }
@@ -302,6 +302,15 @@ describe('the vault secrets', () => {
       ],
       'ACCESS-VAULT-EXACT',
     ).toEqual([['nautilus', 'acrobot'], [], [], [], [], [], [], [], []])
+  })
+})
+
+describe('the group names (ACCESS_ENFORCE_GROUPS)', () => {
+  it('ACCESS-GROUP-NAMES: every group a rule carries is a valid value of the setting, and the first value is there', () => {
+    const carried = [...new Set(ROUTE_RULES.map((rule) => accessOf(rule).group))]
+    expect(carried.filter((name) => !ACCESS_GROUP_NAMES.includes(name)), 'ACCESS-GROUP-NAMES').toEqual([])
+    expect(['vault-secret', 'administration', 'class:KRITIKUS'].filter((name) => !ACCESS_GROUP_NAMES.includes(name)), 'ACCESS-GROUP-NAMES').toEqual([])
+    expect(new Set(ACCESS_GROUP_NAMES).size, 'ACCESS-GROUP-NAMES: no name twice').toBe(ACCESS_GROUP_NAMES.length)
   })
 })
 

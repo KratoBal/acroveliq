@@ -286,6 +286,9 @@ export const MAIN_AGENT_ID = env['MAIN_AGENT_ID'] ?? 'marveen'
 // The access check's position (acrovelIQ P0-1, src/web/access-enforcement.ts):
 // naplo (default), legacy-szukitett or kikenyszerit. Read once at start.
 export const ACCESS_MODE_SETTING = env['ACCESS_MODE']
+// The groups of the access matrix that are enforced whatever ACCESS_MODE says (task p0-1-enforce-groups): comma-separated group names, the first
+// `vault-secret`. Empty or unset: nothing changes. ACCESS_MODE is not touched. Read once at start.
+export const ACCESS_ENFORCE_GROUPS_SETTING = env['ACCESS_ENFORCE_GROUPS']
 // The shared dashboard token's retirement (Security Baseline B3, task b3-kozos-token-visszavonas; Balazs 2026-12-06
 // 20:37:06 UTC): `ki` and the gate accepts the shared store/.dashboard-token nowhere (header or SSE query); anything else,
 // or unset, accepts it as before. Every agent has its own token, a device its key, the owner a session. Read once at start.

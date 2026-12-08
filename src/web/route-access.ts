@@ -344,6 +344,15 @@ const GROUPS: Group[] = [
 ]
 
 /**
+ * EVERY GROUP NAME A RULE CAN CARRY (`Access.group`): the named groups above and the class defaults (`class:KRITIKUS`, ...). Derived, so a new
+ * group is a valid name at once; ACCESS_ENFORCE_GROUPS (access-enforcement.ts) is read against this list.
+ */
+export const ACCESS_GROUP_NAMES: readonly string[] = [
+  ...GROUPS.map((group) => group.name),
+  ...Object.keys(CLASS_DEFAULT).map((cls) => `class:${cls}`),
+]
+
+/**
  * The legacy minimum (P0-1 deployment steps, point 6): the old shared token
  * (L) keeps only the routes its residual callers really used. Every other
  * route is L `no`, whatever its group or class says; S, A, G and D do not
@@ -475,6 +484,12 @@ const BEFORE_ENFORCING = [
   '   az ő mezője önbevallott marad, a másik két állásban `legacy-ismeretlen`, nem ellenőrzött jelöléssel. Egy',
   '   eszköz `kikenyszerit` állásban `device:<név>` néven ír, nem bármelyik ágens nevében. A bekapcsolás előtt',
   '   tehát minden ágensnek saját tokennel kell hívnia, különben a feladója ismeretlen lesz.',
+  '6. **Csoportonkénti kikényszerítés (`ACCESS_ENFORCE_GROUPS`).** Az `ACCESS_MODE` globális: a `kikenyszerit` minden útvonalon tilt. Egy KÜLÖN',
+  '   kapcsoló, a `.env`-ben, vesszővel elválasztott csoportnevekkel (a mátrix „Csoport” oszlopa; az első érték: `vault-secret`), csak azokat a csoportokat',
+  '   tartatja be, bármi is az `ACCESS_MODE`; az `ACCESS_MODE`-hoz nem nyúl. Üres vagy hiányzó: a mai viselkedés, semmi nem változik. Egy ismeretlen',
+  '   csoportnév (elírás) induláskor hangos hiba, és a szigorúbb irányba esik: MINDEN csoport kikényszerített (ahogy az `ACCESS_MODE` elírása is a',
+  '   `kikenyszerit`). Egy kikényszerített csoport tiltásai `denied` sorként kerülnek a naplóba (a mód oszlopban `<mód>+csoport`), a többi csoport tiltása',
+  '   `would-deny` marad. Visszaállítás: a sor törlése és a dashboard újraindítása.',
   '5. **Az ütemezett feladatok.** A `command`, `preCheck` és `targetSession` mezőt (és a `command` típust) API-n',
   '   csak a munkamenet írhatja, MINDEN állásban, `naplo`-ban is (403): ez parancsfuttatási út, nem',
   '   hozzáférési szűrő, és Balázs a beállítástól függetlenül zárta (2026-10-12 11:18:50 UTC). Az ágens vagy a',
