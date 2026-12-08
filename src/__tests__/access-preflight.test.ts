@@ -39,6 +39,34 @@ const preflight = (db: string, ...args: string[]) => {
 }
 
 describe('access preflight', () => {
+  it('ACCESS-PREFLIGHT-SECRET: two secrets of one caller are two listed rows, each with its id (the id only), in the text and in the json', () => {
+    const file = join(root, `${Math.random().toString(36).slice(2)}.db`)
+    const db = new Database(file)
+    ensureAccessDecisionSchema(db)
+    const now = Math.floor(Date.now() / 1000)
+    const put = (secret: string, count: number) =>
+      db.prepare(
+        `INSERT INTO access_decisions (day, project, actor, method, path, outcome, secret_id, mode, reason, count, first_seen, last_seen)
+         VALUES (?, 'acropora', 'murena', 'GET', '/api/vault/:id', 'would-deny', ?, 'naplo', 'vault-secret: not its own', ?, ?, ?)`,
+      ).run(localDay(now), secret, count, now, now)
+    put('IMMICH_STAGE_ADMIN_PASSWORD', 3)
+    put('IMMICH_STAGE_OWNER_PASSWORD', 5)
+    put('', 2) // a row with no secret on the same route: its own row, no id shown
+    db.close()
+    const json = JSON.parse(preflight(file, '--json').out.trim().split('\n').at(-1)!) as { rows: Array<{ secret_id: string; count: number }> }
+    const text = preflight(file).out
+    expect(
+      [
+        json.rows.map((r) => [r.secret_id, r.count]).sort(),
+        text.includes('[titok: IMMICH_STAGE_ADMIN_PASSWORD]  (3x'),
+        text.includes('[titok: IMMICH_STAGE_OWNER_PASSWORD]  (5x'),
+        text.includes('[titok: ]'),
+        text.match(/\/api\/vault\/:id/g)?.length,
+      ],
+      'ACCESS-PREFLIGHT-SECRET',
+    ).toEqual([[['', 2], ['IMMICH_STAGE_ADMIN_PASSWORD', 3], ['IMMICH_STAGE_OWNER_PASSWORD', 5]], true, true, false, 3])
+  }, 30_000)
+
   it('ACCESS-PREFLIGHT-SINCE-TS: the window is the last_seen time, not the day: yesterday after the start is in, before it is out', () => {
     const file = join(root, `${Math.random().toString(36).slice(2)}.db`)
     const db = new Database(file)

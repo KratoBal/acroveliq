@@ -37,6 +37,8 @@ export type OwnerSource =
   | { from: 'query'; name: string }
   | { from: 'body'; name: string; defaultsToMain?: boolean }
   | { from: 'lookup'; record: LookupRecord; param: string }
+  // the agents the closed vault allowlist names for (this verb, this secret id): VAULT_SECRET_ALLOWLIST
+  | { from: 'vault-secret' }
 
 /**
  * A record looked up by an id in the path (the named parameter): its owner. A card's assignee, a
@@ -88,6 +90,46 @@ const ADMIN_MODULES = new Set([
   'settings', 'updates', 'migrate', 'vault-ssh', 'vault-ssh-keys', 'security', 'onboarding', 'autonomy', 'profiles',
   'auth', 'connectors', 'connectors-hu', 'federation', 'fleet', 'skills', 'agents-skills', 'voice', 'bridge-service-ports',
 ])
+
+/**
+ * THE VAULT'S SECRET ROUTES DECIDE ON (AGENT, SECRET ID, VERB), NOT ON THE ROUTE (acrobot 68727, barracuda 68726; task p0-1-vault-allowlist).
+ *
+ * Until now every non-reading vault route was the session's alone, so an agent that stores or reads one stage key (the Immich stage
+ * tools) could only pass if the whole route was opened to it: any secret, for any agent. This list is the OTHER shape: a small CLOSED
+ * list in code (not in a setting: widening it is a code change with a review, like a grant), each line one verb on one secret id for the
+ * agents named. Everything not on it keeps today's rule (the session only), and DELETE is on it for nobody.
+ *
+ * Built from what the stage tools really call (the names only, no value ever): nautilus's agents/nautilus/immich-stage/eszkoz/
+ * immich-stage-init.mjs reads IMMICH_STAGE_ADMIN_PASSWORD and IMMICH_STAGE_OS_API_KEY and stores both; scripts/immich-stage-megosztott-init.mjs
+ * stores IMMICH_STAGE_OWNER_PASSWORD, IMMICH_STAGE_BUSINESS_PASSWORD and IMMICH_STAGE_OS_SHARED_API_KEY. The NAS tool's ids
+ * (immich-nas-init.mjs: IMMICH_ADMIN_API_KEY, IMMICH_OS_USER_PASSWORD, IMMICH_OS_API_KEY, the live business key) are NOT here: they stay the session's.
+ *
+ * OPEN QUESTIONS FOR THE REVIEW, deliberately not decided in the code: (1) the megosztott tool is run by murena today, who is not on the
+ * list (it reads the four ids above and stores three): murena is NOT added by murena; (2) every writer reads back what it stored
+ * (a vaultSet is a POST and a GET of the same id), so a POST-only line leaves that read-back denied once the mode enforces: acrobot has
+ * no GET line, and nautilus none on the three megosztott ids.
+ */
+export interface VaultSecretGrant {
+  verb: 'GET' | 'POST'
+  id: string
+  agents: readonly string[]
+}
+
+export const VAULT_SECRET_ALLOWLIST: readonly VaultSecretGrant[] = [
+  { verb: 'GET', id: 'IMMICH_STAGE_ADMIN_PASSWORD', agents: ['nautilus'] },
+  { verb: 'GET', id: 'IMMICH_STAGE_OS_API_KEY', agents: ['nautilus'] },
+  { verb: 'POST', id: 'IMMICH_STAGE_ADMIN_PASSWORD', agents: ['nautilus', 'acrobot'] },
+  { verb: 'POST', id: 'IMMICH_STAGE_OS_API_KEY', agents: ['nautilus', 'acrobot'] },
+  { verb: 'POST', id: 'IMMICH_STAGE_OWNER_PASSWORD', agents: ['nautilus', 'acrobot'] },
+  { verb: 'POST', id: 'IMMICH_STAGE_BUSINESS_PASSWORD', agents: ['nautilus', 'acrobot'] },
+  { verb: 'POST', id: 'IMMICH_STAGE_OS_SHARED_API_KEY', agents: ['nautilus', 'acrobot'] },
+]
+
+/** The agents the list names for this verb on this secret id; none for an unknown id, a missing one, or any other verb (DELETE included). */
+export function vaultSecretAgents(verb: string, id: string | null | undefined): string[] {
+  if (!id) return []
+  return VAULT_SECRET_ALLOWLIST.filter((grant) => grant.verb === verb && grant.id === id).flatMap((grant) => [...grant.agents])
+}
 
 /** The plan's groups. The first that matches a rule sets its access. */
 const GROUPS: Group[] = [
@@ -241,6 +283,14 @@ const GROUPS: Group[] = [
     grants: g('yes', 'yes', 'own', 'yes', 'yes'),
     owner: { from: 'lookup', record: 'kanban-card', param: 'id' },
     why: 'an agent changes the cards assigned to it (plan 3); it hands one on only to the main agent, the escalation the dispatch asks for (assigning is the main agent\'s job, acrobot 28671); creating a card and commenting stay open; the measurement (last measured field) rewrites the card\'s own basis and result, so it follows the card\'s owner too',
+  },
+  {
+    name: 'vault-secret',
+    // only the three routes that carry ONE secret's id; every other vault route stays administration (the session only)
+    match: any(is('GET', '/api/vault/:id'), is('POST', '/api/vault'), is('DELETE', '/api/vault/:id')),
+    grants: g('yes', 'own', 'own', 'no', 'no'),
+    owner: { from: 'vault-secret' },
+    why: 'a secret by its id: the session, and an agent only for the (verb, secret id) pairs the closed list in route-access.ts names (VAULT_SECRET_ALLOWLIST); delete: the session only',
   },
   {
     name: 'administration',
@@ -402,7 +452,13 @@ const BEFORE_ENFORCING = [
 export function renderAccessMatrix(rules: readonly RouteRule[] = ROUTE_RULES): string {
   const mark = (grant: Grant) => (grant === 'yes' ? '✓' : grant === 'no' ? '✗' : 'saját')
   const owner = (source?: OwnerSource) =>
-    !source ? '' : source.from === 'lookup' ? `rekord: ${source.record} (:${source.param})` : `${source.from}: ${source.name}`
+    !source
+      ? ''
+      : source.from === 'lookup'
+        ? `rekord: ${source.record} (:${source.param})`
+        : source.from === 'vault-secret'
+          ? 'zárt lista: (ige, titokazonosító) -> ágensek (VAULT_SECRET_ALLOWLIST)'
+          : `${source.from}: ${source.name}`
   const lines = [
     '# Jogosultsági mátrix (acrovelIQ P0-1)',
     '',

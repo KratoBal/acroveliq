@@ -18,11 +18,12 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import type { AddressInfo } from 'node:net'
+import Database from 'better-sqlite3'
 import { initDatabase, getDb } from '../db.js'
 import { PROBE_UNRULED_PATH, probesFor } from '../web/access-mode-switch.js'
 import { readBody } from '../web/http-helpers.js'
 import {
-  ACCESS_MODES, accessGate, callerOf, enforces, parseAccessMode, scheduleAgentFrom,
+  ACCESS_MODES, accessGate, callerOf, enforces, ensureAccessDecisionSchema, parseAccessMode, scheduleAgentFrom, SECRET_ID_MISSING, SECRET_ID_ODD,
   type AccessMode, type CallerSource, type OwnerDeps,
 } from '../web/access-enforcement.js'
 
@@ -372,3 +373,150 @@ describe('access enforcement: through the gate', () => {
     expect([auth > 0, gate > auth, gate < firstHandler, gate < networkInfo], 'ACCESS-WIRED').toEqual([true, true, true, true])
   })
 })
+
+// The vault's secret routes decide on (agent, secret id, verb), not on the route (task p0-1-vault-allowlist; acrobot 68727, barracuda 68726).
+// WHAT TURNS THIS RED: an agent reaches a secret that is not on the closed list (the live NAS business key above all), or a verb the list does not
+// give it (DELETE nobody; acrobot's read-back GET, which is a finding, not a grant); a padded, re-cased or longer id passes for a listed one; the
+// session loses a secret route; another vault route (bindings, sync, scan) opens to an agent; the denial log lacks WHICH secret, or keeps a VALUE,
+// or an odd id as text; the old log table loses its rows when it gets the new column.
+describe('access enforcement: the vault secrets', () => {
+  const STAGE_KEY = 'IMMICH_STAGE_OS_API_KEY'
+  const status = async (as: CallerSource, method: string, path: string, body?: unknown) => (await call(as, method, path, body)).status
+
+  it('ACCESS-VAULT-GET: nautilus reads the two stage ids, and nothing else; no other agent, device or the shared token reads any', async () => {
+    mode = 'kikenyszerit'
+    const nautilus = [
+      await status(G2, 'GET', `/api/vault/${STAGE_KEY}`),
+      await status(G2, 'GET', '/api/vault/IMMICH_STAGE_ADMIN_PASSWORD'),
+      await status(G2, 'GET', `/api/vault/${encodeURIComponent(STAGE_KEY)}`), // the same id, escaped (a tool encodes it)
+      await status(G2, 'GET', '/api/vault/IMMICH_OS_API_KEY'), // the live NAS business key: never
+      await status(G2, 'GET', '/api/vault/IMMICH_STAGE_OS_SHARED_API_KEY'), // a stage id nautilus has no GET line for
+      await status(G2, 'GET', '/api/vault/NOT_ON_THE_LIST'),
+      await status(G2, 'GET', `/api/vault/${STAGE_KEY.toLowerCase()}`), // the id is exact: no re-casing
+      await status(G2, 'GET', `/api/vault/${STAGE_KEY}x`),
+    ]
+    const others = [
+      await status(G, 'GET', `/api/vault/${STAGE_KEY}`), // murena: not on the list (a question for the review, not decided here)
+      await status(G3, 'GET', `/api/vault/${STAGE_KEY}`),
+      await status(A, 'GET', `/api/vault/${STAGE_KEY}`), // acrobot has no GET line (only POST)
+      await status(L, 'GET', `/api/vault/${STAGE_KEY}`),
+      await status(D, 'GET', `/api/vault/${STAGE_KEY}`),
+    ]
+    expect([nautilus, others], 'ACCESS-VAULT-GET').toEqual([[200, 200, 200, 403, 403, 403, 403, 403], [403, 403, 403, 403, 403]])
+  })
+
+  it('ACCESS-VAULT-POST: nautilus and acrobot store the five stage ids and no other; the id is the body\'s, exactly', async () => {
+    mode = 'kikenyszerit'
+    const ids = ['IMMICH_STAGE_ADMIN_PASSWORD', STAGE_KEY, 'IMMICH_STAGE_OWNER_PASSWORD', 'IMMICH_STAGE_BUSINESS_PASSWORD', 'IMMICH_STAGE_OS_SHARED_API_KEY']
+    const stored = [] as number[]
+    for (const as of [G2, A]) for (const id of ids) stored.push(await status(as, 'POST', '/api/vault', { id, label: 'x', value: 'v' }))
+    const refused = [
+      await status(G2, 'POST', '/api/vault', { id: 'IMMICH_OS_API_KEY', label: 'x', value: 'v' }), // not a stage id
+      await status(G2, 'POST', '/api/vault', { id: 'IMMICH_STAGE_ANOTHER', label: 'x', value: 'v' }), // a stage-looking id the list does not name: no wildcard
+      await status(A, 'POST', '/api/vault', { id: 'GITHUB_TOKEN', label: 'x', value: 'v' }),
+      await status(G2, 'POST', '/api/vault', { id: ` ${STAGE_KEY}`, label: 'x', value: 'v' }), // padded: the handler trims it, the list does not
+      await status(G2, 'POST', '/api/vault', { label: 'x', value: 'v' }), // no id
+      await status(G2, 'POST', '/api/vault', { id: 5, value: 'v' }), // an id that is no string
+      await status(G, 'POST', '/api/vault', { id: STAGE_KEY, label: 'x', value: 'v' }), // murena: a question for the review, not decided here
+      await status(G3, 'POST', '/api/vault', { id: STAGE_KEY, label: 'x', value: 'v' }),
+      await status(L, 'POST', '/api/vault', { id: STAGE_KEY, label: 'x', value: 'v' }),
+      await status(D, 'POST', '/api/vault', { id: STAGE_KEY, label: 'x', value: 'v' }),
+    ]
+    expect([stored, refused], 'ACCESS-VAULT-POST').toEqual([Array(10).fill(200), Array(10).fill(403)])
+  })
+
+  it('ACCESS-VAULT-HANDLER-READS-THE-BODY: an allowed POST still reaches the handler with its whole body (the gate read it without eating it)', async () => {
+    mode = 'kikenyszerit'
+    const r = await call(G2, 'POST', '/api/vault', { id: STAGE_KEY, label: 'stage', value: 'v' })
+    expect([r.status, JSON.parse(r.body).body], 'ACCESS-VAULT-HANDLER-READS-THE-BODY').toEqual([200, JSON.stringify({ id: STAGE_KEY, label: 'stage', value: 'v' })])
+  })
+
+  it('ACCESS-VAULT-DELETE: nobody but the session deletes a secret, a listed id included', async () => {
+    mode = 'kikenyszerit'
+    const agents = [G2, A, G, G3, L, D]
+    const refused: number[] = []
+    for (const as of agents) for (const id of [STAGE_KEY, 'IMMICH_STAGE_ADMIN_PASSWORD', 'IMMICH_OS_API_KEY']) refused.push(await status(as, 'DELETE', `/api/vault/${id}`))
+    const session = [await status(S, 'DELETE', `/api/vault/${STAGE_KEY}`), await status(S, 'GET', '/api/vault/IMMICH_OS_API_KEY'), await status(S, 'POST', '/api/vault', { id: 'ANYTHING', value: 'v' })]
+    expect([refused, session], 'ACCESS-VAULT-DELETE').toEqual([Array(18).fill(403), [200, 200, 200]])
+  })
+
+  it('ACCESS-VAULT-OTHER-ROUTES: every other vault route keeps today\'s rule: the reads stay open, the writes are the session\'s', async () => {
+    mode = 'kikenyszerit'
+    const agent = [
+      await status(G2, 'GET', '/api/vault'), // the list of ids: a reading route, as before
+      await status(G2, 'GET', '/api/vault/bindings'),
+      await status(G2, 'POST', '/api/vault/bindings', { vaultSecretId: STAGE_KEY }),
+      await status(G2, 'POST', '/api/vault/sync'),
+      await status(G2, 'POST', '/api/vault/import'),
+      await status(G2, 'GET', '/api/vault/scan'),
+      await status(A, 'POST', '/api/vault/sync'),
+    ]
+    expect(agent, 'ACCESS-VAULT-OTHER-ROUTES').toEqual([200, 200, 403, 403, 403, 403, 403])
+  })
+
+  it('ACCESS-VAULT-LOG: a logged denial carries WHICH secret (the id only), one row a secret, no value, no owner list, an odd id as a marker', async () => {
+    mode = 'naplo' // nothing is denied: every would-be denial is a row
+    await call(G, 'GET', '/api/vault/IMMICH_OS_API_KEY')
+    await call(G, 'GET', '/api/vault/IMMICH_OS_API_KEY')
+    await call(G, 'GET', '/api/vault/GITHUB_TOKEN')
+    await call(G, 'POST', '/api/vault', { id: 'IMMICH_STAGE_OWNER_PASSWORD', label: 'l', value: 'titkos-ertek-123' })
+    await call(G, 'POST', '/api/vault', { label: 'l', value: 'titkos-ertek-123' }) // no id
+    await call(G, 'POST', '/api/vault', { id: 'titkos ertek sok szoveggel, nem azonosito', value: 'v' })
+    await call(G, 'GET', `/api/vault/${'a'.repeat(200)}`)
+    await call(G2, 'GET', `/api/vault/${STAGE_KEY}`) // allowed: not a denial, not a row
+    const log = getDb().prepare('SELECT actor, method, path, secret_id, outcome, reason, count FROM access_decisions ORDER BY secret_id, method').all() as Array<Record<string, unknown>>
+    const dump = JSON.stringify(getDb().prepare('SELECT * FROM access_decisions').all())
+    expect(
+      [
+        log.map((r) => [r.method, r.path, r.secret_id, r.count]),
+        [...new Set(log.map((r) => r.reason))],
+        [...new Set(log.map((r) => r.actor))],
+        dump.includes('titkos-ertek-123'),
+        dump.includes('nautilus') || dump.includes('acrobot'),
+      ],
+      'ACCESS-VAULT-LOG',
+    ).toEqual([
+      [
+        ['POST', '/api/vault', SECRET_ID_MISSING, 1],
+        ['GET', '/api/vault/:id', SECRET_ID_ODD, 1], // 200 characters: not an id's shape
+        ['POST', '/api/vault', SECRET_ID_ODD, 1], // a sentence for an id
+        ['GET', '/api/vault/:id', 'GITHUB_TOKEN', 1],
+        ['GET', '/api/vault/:id', 'IMMICH_OS_API_KEY', 2],
+        ['POST', '/api/vault', 'IMMICH_STAGE_OWNER_PASSWORD', 1],
+      ],
+      ['vault-secret: not its own'], // without the owner: the log does not say who IS on the list
+      ['murena'],
+      false,
+      false,
+    ])
+  })
+
+  it('ACCESS-VAULT-LOG-SCHEMA: a log table from before the secret column keeps every row, gets the column empty, and then holds two secrets of one caller apart', () => {
+    const old = new Database(':memory:')
+    old.exec(`CREATE TABLE access_decisions (
+      day TEXT NOT NULL, project TEXT NOT NULL, actor TEXT NOT NULL, method TEXT NOT NULL, path TEXT NOT NULL,
+      outcome TEXT NOT NULL CHECK (outcome IN ('denied', 'would-deny')), mode TEXT NOT NULL, reason TEXT NOT NULL,
+      count INTEGER NOT NULL, first_seen INTEGER NOT NULL, last_seen INTEGER NOT NULL,
+      PRIMARY KEY (day, project, actor, method, path, outcome)
+    )`) // the oldest shape: no not_found either
+    old.prepare("INSERT INTO access_decisions VALUES ('2026-12-07', 'acropora', 'murena', 'GET', '/api/vault/:id', 'would-deny', 'naplo', 'r', 23, 1, 2)").run()
+    old.prepare("INSERT INTO access_decisions VALUES ('2026-12-07', 'acropora', 'legacy', 'POST', '/api/schedules', 'would-deny', 'naplo', 'r2', 4, 3, 5)").run()
+    ensureAccessDecisionSchema(old)
+    ensureAccessDecisionSchema(old) // a second start changes nothing
+    const rows = old.prepare('SELECT actor, path, count, not_found, secret_id FROM access_decisions ORDER BY actor').all()
+    const insert = old.prepare("INSERT INTO access_decisions (day, project, actor, method, path, outcome, secret_id, mode, reason, count, first_seen, last_seen) VALUES ('2026-12-07', 'acropora', 'murena', 'GET', '/api/vault/:id', 'would-deny', ?, 'naplo', 'r', 1, 1, 1)")
+    insert.run('A_ID')
+    insert.run('B_ID')
+    const leftovers = old.prepare("SELECT name FROM sqlite_master WHERE name LIKE 'access_decisions%' ORDER BY name").all()
+    expect([rows, (old.prepare('SELECT COUNT(*) AS n FROM access_decisions').get() as { n: number }).n, leftovers], 'ACCESS-VAULT-LOG-SCHEMA').toEqual([
+      [
+        { actor: 'legacy', path: '/api/schedules', count: 4, not_found: 0, secret_id: '' },
+        { actor: 'murena', path: '/api/vault/:id', count: 23, not_found: 0, secret_id: '' },
+      ],
+      4,
+      [{ name: 'access_decisions' }],
+    ])
+    old.close()
+  })
+})
+

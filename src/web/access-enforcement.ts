@@ -22,7 +22,7 @@ import type Database from 'better-sqlite3'
 import { ACTOR_LOG_DAYS, DEFAULT_PROJECT, localDay, type Principal } from './auth-principals.js'
 import { json, primeBody } from './http-helpers.js'
 import { logger } from '../logger.js'
-import { accessOf, BASH_COMMAND_CATEGORY, decide, type Caller, type Decision, type OwnerSource } from './route-access.js'
+import { accessOf, BASH_COMMAND_CATEGORY, decide, vaultSecretAgents, type Caller, type Decision, type OwnerSource } from './route-access.js'
 import { matchRouteRule, ruleParams, unknownRouteKey } from './route-match.js'
 import type { RouteRule } from './route-rules.js'
 import { safeJoin, sanitizeScheduleName } from './sanitize.js'
@@ -139,6 +139,14 @@ export async function resolveOwner(
   if (source.from === 'query') return url.searchParams.get(source.name) || null
   if (source.from === 'body') return bodyField(await parsedBody(req), source.name, source.defaultsToMain ?? false, deps.mainAgent)
 
+  // the agents the closed vault list names for this (verb, secret id): the caller is "its own" when it is one of them. The id is read the way the
+  // handler reads it (the path segment decoded for GET and DELETE, the body's `id` for POST) and compared EXACTLY: the handler trims a POST id,
+  // and a padded id simply matches no line, so a difference between the two can only deny, never allow.
+  if (source.from === 'vault-secret') {
+    const secretId = rule.method === 'POST' ? bodyField(await parsedBody(req), 'id', false, deps.mainAgent) : (params['id'] ?? null)
+    return vaultSecretAgents(rule.method, secretId)
+  }
+
   // the id by its name: a later route with two parameters takes the right one (barracuda, #25)
   const id = params[source.param]
   if (!id) return null
@@ -203,6 +211,22 @@ export async function resolveOwner(
   }
 }
 
+/** A secret id that may be written to the decision log: the shape the vault's own ids have. Anything else is logged as a marker, never as the text. */
+const LOGGABLE_SECRET_ID = /^[A-Za-z0-9_.-]{1,80}$/
+export const SECRET_ID_MISSING = '(nincs azonosito)'
+export const SECRET_ID_ODD = '(szokatlan azonosito)'
+
+/**
+ * The secret id of a vault request, for the decision log (the id only, NEVER the value: the body's `value` is not read). A request value is not
+ * kept as such (the owner rule above): an id of an unexpected shape (a pasted value, a very long string) is logged as a marker.
+ */
+export async function vaultSecretIdForLog(rule: RouteRule, req: http.IncomingMessage, path: string): Promise<string> {
+  const params = ruleParams(rule.path, path) ?? {}
+  const raw = rule.method === 'POST' ? bodyField(await parsedBody(req), 'id', false, '') : (params['id'] ?? null)
+  if (!raw) return SECRET_ID_MISSING
+  return LOGGABLE_SECRET_ID.test(raw) ? raw : SECRET_ID_ODD
+}
+
 export interface AccessVerdict {
   rule: RouteRule | null
   caller: Caller
@@ -211,6 +235,8 @@ export interface AccessVerdict {
   enforced: boolean
   /** The request's path, for the family of a route no rule answers; never logged itself. */
   requestPath?: string
+  /** The secret's id on a vault secret route (the id only, in a loggable shape); empty on every other route. */
+  secretId?: string
 }
 
 /** Only the API and the fleet manifest are checked, the same scope as the actor log. */
@@ -237,10 +263,17 @@ export async function checkAccess(
     }
   }
   const decision = decide(rule, caller, owner)
-  return { rule, caller, decision, enforced: !decision.allowed && enforces(mode, caller.column), requestPath: request.path }
+  // only a denial is logged, so only a denied vault request needs its secret id looked up
+  const secretId =
+    !decision.allowed && rule && caller.column !== 'F' && accessOf(rule).owner?.from === 'vault-secret'
+      ? await vaultSecretIdForLog(rule, request.req, request.path)
+      : undefined
+  return { rule, caller, decision, enforced: !decision.allowed && enforces(mode, caller.column), requestPath: request.path, secretId }
 }
 
 export function ensureAccessDecisionSchema(db: Database.Database): void {
+  // `secret_id` (task p0-1-vault-allowlist): the id of the secret a denied vault request named, so the log says WHICH secret an agent tried and
+  // not only the route; '' on every other row. The id only, never a value. It is part of the key: two secrets of one caller are two rows.
   db.exec(`
     CREATE TABLE IF NOT EXISTS access_decisions (
       day TEXT NOT NULL,
@@ -254,7 +287,9 @@ export function ensureAccessDecisionSchema(db: Database.Database): void {
       count INTEGER NOT NULL,
       first_seen INTEGER NOT NULL,
       last_seen INTEGER NOT NULL,
-      PRIMARY KEY (day, project, actor, method, path, outcome)
+      not_found INTEGER NOT NULL DEFAULT 0,
+      secret_id TEXT NOT NULL DEFAULT '',
+      PRIMARY KEY (day, project, actor, method, path, outcome, secret_id)
     )
   `)
   // How many of a row's logged calls the dashboard answered with a 404 (task p01-preflight-ismeretlen-utvonalak,
@@ -264,6 +299,37 @@ export function ensureAccessDecisionSchema(db: Database.Database): void {
     db.exec('ALTER TABLE access_decisions ADD COLUMN not_found INTEGER NOT NULL DEFAULT 0')
   } catch {
     // the column is there already
+  }
+  // A table from before `secret_id` has the old six-column key, and a key cannot be altered in SQLite: the table is rebuilt once, every row kept
+  // (its secret_id empty), in one transaction, so a failure leaves the old table as it was.
+  const columns = db.prepare('PRAGMA table_info(access_decisions)').all() as Array<{ name: string }>
+  if (!columns.some((column) => column.name === 'secret_id')) {
+    db.transaction(() => {
+      db.exec('ALTER TABLE access_decisions RENAME TO access_decisions_before_secret_id')
+      db.exec(`
+        CREATE TABLE access_decisions (
+          day TEXT NOT NULL,
+          project TEXT NOT NULL,
+          actor TEXT NOT NULL,
+          method TEXT NOT NULL,
+          path TEXT NOT NULL,
+          outcome TEXT NOT NULL CHECK (outcome IN ('denied', 'would-deny')),
+          mode TEXT NOT NULL,
+          reason TEXT NOT NULL,
+          count INTEGER NOT NULL,
+          first_seen INTEGER NOT NULL,
+          last_seen INTEGER NOT NULL,
+          not_found INTEGER NOT NULL DEFAULT 0,
+          secret_id TEXT NOT NULL DEFAULT '',
+          PRIMARY KEY (day, project, actor, method, path, outcome, secret_id)
+        )
+      `)
+      db.exec(`
+        INSERT INTO access_decisions (day, project, actor, method, path, outcome, mode, reason, count, first_seen, last_seen, not_found, secret_id)
+        SELECT day, project, actor, method, path, outcome, mode, reason, count, first_seen, last_seen, not_found, '' FROM access_decisions_before_secret_id
+      `)
+      db.exec('DROP TABLE access_decisions_before_secret_id')
+    })()
   }
 }
 
@@ -288,11 +354,11 @@ export function recordAccessDenial(db: Database.Database, verdict: AccessVerdict
     const label = verdict.caller.column === 'F' ? `federation:${actor}` : actor
     const key: DecisionKey = [day, project, label, method, verdict.rule?.path ?? unknownRouteKey(verdict.requestPath ?? ''), verdict.enforced ? 'denied' : 'would-deny']
     db.prepare(
-      `INSERT INTO access_decisions (day, project, actor, method, path, outcome, mode, reason, count, first_seen, last_seen)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
-       ON CONFLICT (day, project, actor, method, path, outcome)
+      `INSERT INTO access_decisions (day, project, actor, method, path, outcome, secret_id, mode, reason, count, first_seen, last_seen)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+       ON CONFLICT (day, project, actor, method, path, outcome, secret_id)
        DO UPDATE SET count = count + 1, last_seen = excluded.last_seen, mode = excluded.mode, reason = excluded.reason`,
-    ).run(...key, mode, logReason(verdict.decision.reason), now, now)
+    ).run(...key, verdict.secretId ?? '', mode, logReason(verdict.decision.reason), now, now)
     return key
   } catch {
     // the log is a measurement, not a gate
