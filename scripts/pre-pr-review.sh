@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Optional cross-review by ChatGPT and Gemini before pushing a PR.
-# Requires OPENAI_API_KEY and/or GEMINI_API_KEY: in the process's own environment (a launch through scripts/vault-env-wrapper.sh with
-# OPENAI_API_KEY=vault:OPENAI_API_KEY puts it there, without the vault's HTTP API), else stored in the vault and read with the caller's own token.
+# Requires OPENAI_API_KEY and/or GEMINI_API_KEY: stored in the vault and read over its HTTP API with the caller's OWN token (the vault decides per
+# agent and secret id, P0-1), or already in the process's environment when an OUTSIDE launcher put them there (the fleet's agents do not).
 # If a key is NOT STORED (the vault answers 404) the reviewer is skipped, and the line says so. Any other answer of the vault (a 403: it refused
 # this caller; an error; no answer) is a loud error line ("a vault megtagadta: <id>, HTTP <kod>") and the run ends with exit code 3: a refusal
-# is never "not set" (P0-1: the second opinion used to vanish unnoticed once the vault refused the caller).
+# is never "not set" (the second opinion used to vanish unnoticed). A key an agent should be able to read is a list line to ask for, per key.
 #
 # Usage: ./scripts/pre-pr-review.sh [base-ref]
 #   base-ref defaults to upstream/main

@@ -1,12 +1,15 @@
-// The two scripts that called the vault's HTTP API with the caller's own token (P0-1, card 1d708d9f; barracuda 68749, acrobot 68750).
+// The two scripts that called the vault's HTTP API with the caller's own token (P0-1, card 1d708d9f; barracuda 68749 and 68756, acrobot 68750 and 68759).
 // WHAT TURNS THIS RED:
 //   - scripts/pre-pr-review.sh turns a vault REFUSAL (403, any error, no answer) back into "not set"/"skipped" and exit 0: the second opinion vanishes
 //     and nobody sees it; or a 404 (the key really is not stored) is called a refusal; or a key already in the environment is not used;
-//     or a refused reviewer stops the OTHER reviewer from running; or a key value reaches the output;
-//   - scripts/support-mail/lib.py reads the mailbox password through the vault's HTTP API again (a vault right the live mail service must not need),
-//     or does not resolve it through scripts/vault-env-wrapper.sh, or takes the unresolved `vault:<id>` text for a password, or prints the secret.
+//     or a refused reviewer stops the OTHER reviewer from running; or a key value reaches the output; or its header recommends the wrapper again;
+//   - scripts/support-mail/lib.py leaves the vault's HTTP API (the way the decision is per agent and secret id AND shows in the decision log) for the
+//     env wrapper, which reads the vault FILE and escapes the gate (barracuda 68756: it was the wrong direction, and this file now holds the right one);
+//     or starts a child process; or takes the unresolved `vault:<id>` text for a password; or hides a refusal as "not found"; or prints the secret.
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
+import { createServer, type Server } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -101,80 +104,97 @@ esac
 })
 
 // ------------------------------------------------------------------------------------------------------------------------
-// scripts/support-mail/lib.py, through the REAL scripts/vault-env-wrapper.sh and a stub resolver (the real one reads the vault file)
+// scripts/support-mail/lib.py, against a stub dashboard on a local port (the real one is the HTTP API, decided per agent and secret id)
 // ------------------------------------------------------------------------------------------------------------------------
-describe('support-mail lib.py: the mailbox password through the env binding, not the vault HTTP API', () => {
+describe('support-mail lib.py: the mailbox password over the vault HTTP API with the caller\'s own token', () => {
   const mail = join(root, 'mail')
-  const resolverLog = join(mail, 'resolver.log')
+  const bin = join(mail, 'bin')
+  const children = join(mail, 'children.log')
+  const tokenFile = join(mail, 'caller.token')
+  const seen: Array<{ path: string; auth: string | undefined }> = []
+  let answer = { status: 200, body: JSON.stringify({ id: 'MAILBOX_KEY', value: 'hunter2-test-password' }) }
+  let server: Server
+  let port = 0
 
-  beforeAll(() => {
+  beforeAll(async () => {
     mkdirSync(join(mail, 'scripts', 'support-mail'), { recursive: true })
+    mkdirSync(join(mail, 'scripts', 'lib'), { recursive: true })
+    mkdirSync(bin, { recursive: true })
     copyFileSync(join(REPO, 'scripts', 'support-mail', 'lib.py'), join(mail, 'scripts', 'support-mail', 'lib.py'))
-    copyFileSync(join(REPO, 'scripts', 'vault-env-wrapper.sh'), join(mail, 'scripts', 'vault-env-wrapper.sh'))
-    // the stub of vault-resolve.mjs: the same protocol (VAR=secret_id lines in, VAR=value lines out); only MAILBOX_KEY exists, and every call is logged
-    writeFileSync(
-      join(mail, 'scripts', 'vault-resolve.mjs'),
-      `import { appendFileSync } from 'node:fs'
-let data = ''
-process.stdin.setEncoding('utf-8')
-process.stdin.on('data', (c) => { data += c })
-process.stdin.on('end', () => {
-  appendFileSync(${JSON.stringify(resolverLog)}, data.trim() + '\\n')
-  for (const line of data.trim().split('\\n')) {
-    const eq = line.indexOf('=')
-    if (eq > 0 && line.slice(eq + 1) === 'MAILBOX_KEY') process.stdout.write(line.slice(0, eq) + '=hunter2-test-password\\n')
-  }
-})
-`,
-    )
+    copyFileSync(join(REPO, 'scripts', 'lib', 'dashboard_token.py'), join(mail, 'scripts', 'lib', 'dashboard_token.py'))
     writeFileSync(join(mail, '.env'), 'SUPPORT_MAILBOX=support@example.invalid\nSUPPORT_VAULT_KEY=MAILBOX_KEY\n')
-  })
-
-  const password = (env: Record<string, string> = {}, dir = mail) => {
-    writeFileSync(resolverLog, '')
-    const r = spawnSync('python3', ['-c', "import sys; sys.path.insert(0, sys.argv[1] + '/scripts/support-mail'); import lib; print(lib.password())", dir], {
-      encoding: 'utf-8',
-      env: { PATH: process.env.PATH ?? '', HOME: mail, ...env },
+    writeFileSync(tokenFile, 'caller-own-token\n')
+    // a bash that records being started: a child process of the helper would show here (the env wrapper is run by bash)
+    writeFileSync(join(bin, 'bash'), `#!/bin/sh\necho "$*" >> ${JSON.stringify(children)}\nexit 1\n`)
+    chmodSync(join(bin, 'bash'), 0o755)
+    server = createServer((req, res) => {
+      seen.push({ path: req.url ?? '', auth: req.headers.authorization })
+      res.writeHead(answer.status, { 'Content-Type': 'application/json' })
+      res.end(answer.body)
     })
-    return { code: r.status, out: (r.stdout ?? '').trim(), err: r.stderr ?? '', resolved: existsSync(resolverLog) ? readFileSync(resolverLog, 'utf-8') : '' }
-  }
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    port = (server.address() as AddressInfo).port
+  })
+  afterAll(() => server?.close())
 
-  it('SMAIL-WRAPPER: the password is resolved through the wrapper from the configured vault key, and nothing else prints it', () => {
-    const r = password()
-    expect([r.code, r.out, r.resolved.trim()], 'SMAIL-WRAPPER').toEqual([0, 'hunter2-test-password', 'SUPPORT_MAILBOX_PASSWORD=MAILBOX_KEY'])
+  const password = (env: Record<string, string> = {}, dir = mail) =>
+    new Promise<{ code: number | null; out: string; err: string }>((resolve) => {
+      seen.length = 0
+      writeFileSync(children, '')
+      const child = spawn('python3', ['-c', "import sys; sys.path.insert(0, sys.argv[1] + '/scripts/support-mail'); import lib; print(lib.password())", dir], {
+        env: { PATH: `${bin}:${process.env.PATH}`, HOME: mail, WEB_PORT: String(port), MARVEEN_TOKEN_FILE: tokenFile, ...env },
+      })
+      let out = ''
+      let err = ''
+      child.stdout.on('data', (c) => (out += c))
+      child.stderr.on('data', (c) => (err += c))
+      child.on('close', (code) => resolve({ code, out: out.trim(), err }))
+    })
+
+  it('SMAIL-HTTP: the password is the vault answer for the configured key, asked with the caller\'s OWN token, and no child process is started', async () => {
+    answer = { status: 200, body: JSON.stringify({ id: 'MAILBOX_KEY', value: 'hunter2-test-password' }) }
+    const r = await password()
+    expect([r.code, r.out, seen], 'SMAIL-HTTP').toEqual([0, 'hunter2-test-password', [{ path: '/api/vault/MAILBOX_KEY', auth: 'Bearer caller-own-token' }]])
+    expect(readFileSync(children, 'utf-8'), 'SMAIL-HTTP: no bash, so no wrapper').toBe('')
   })
 
-  it('SMAIL-ENV: a password already in the environment (a launch under the wrapper) is used without resolving anything', () => {
-    const r = password({ SUPPORT_MAILBOX_PASSWORD: 'already-resolved-1' })
-    expect([r.code, r.out, r.resolved], 'SMAIL-ENV').toEqual([0, 'already-resolved-1', ''])
+  it('SMAIL-REFUSED: a vault refusal (403) is an error that says the vault answered 403, never "not found" and never a password', async () => {
+    answer = { status: 403, body: JSON.stringify({ error: 'Forbidden', reason: 'vault-secret: not its own' }) }
+    const r = await password()
+    expect([r.code !== 0, r.out, r.err.includes('the vault answered HTTP 403'), r.err.includes('not found')], 'SMAIL-REFUSED').toEqual([true, '', true, false])
+    answer = { status: 404, body: JSON.stringify({ error: 'Not found' }) }
+    const missing = await password()
+    expect([missing.code !== 0, missing.err.includes('the vault answered HTTP 404')], 'SMAIL-REFUSED').toEqual([true, true])
+    answer = { status: 200, body: JSON.stringify({ id: 'MAILBOX_KEY', value: '' }) }
+    const empty = await password()
+    expect([empty.code !== 0, empty.err.includes('support mailbox password not found in vault')], 'SMAIL-REFUSED').toEqual([true, true])
   })
 
-  it('SMAIL-UNRESOLVED: a secret the vault does not have leaves the plain `vault:<id>` text, and that is an error, never the password', () => {
-    writeFileSync(join(mail, '.env'), 'SUPPORT_MAILBOX=support@example.invalid\nSUPPORT_VAULT_KEY=NO_SUCH_KEY\n')
-    const missing = password()
-    const unresolvedInEnv = password({ SUPPORT_MAILBOX_PASSWORD: 'vault:NO_SUCH_KEY' })
-    writeFileSync(join(mail, '.env'), 'SUPPORT_MAILBOX=support@example.invalid\nSUPPORT_VAULT_KEY=MAILBOX_KEY\n')
-    expect([missing.code !== 0, missing.out, missing.err.includes('support mailbox password not found in vault')], 'SMAIL-UNRESOLVED').toEqual([true, '', true])
-    expect([unresolvedInEnv.code !== 0, unresolvedInEnv.out], 'SMAIL-UNRESOLVED').toEqual([true, ''])
+  it('SMAIL-ENV: a password a launcher outside the fleet put in the environment is used without asking the vault; an unresolved vault: text there is an error', async () => {
+    answer = { status: 200, body: JSON.stringify({ id: 'MAILBOX_KEY', value: 'from-the-vault' }) }
+    const given = await password({ SUPPORT_MAILBOX_PASSWORD: 'already-resolved-1' })
+    const givenSeen = seen.length
+    const unresolved = await password({ SUPPORT_MAILBOX_PASSWORD: 'vault:MAILBOX_KEY' })
+    expect([given.code, given.out, givenSeen], 'SMAIL-ENV').toEqual([0, 'already-resolved-1', 0])
+    expect([unresolved.code !== 0, unresolved.out, seen.length, unresolved.err.includes('unresolved')], 'SMAIL-ENV').toEqual([true, '', 0, true])
   })
 
-  it('SMAIL-CONFIG: an unconfigured mailbox, and a missing wrapper, are named errors that carry no secret', () => {
-    const bare = join(root, 'mail-bare')
-    mkdirSync(join(bare, 'scripts', 'support-mail'), { recursive: true })
-    copyFileSync(join(REPO, 'scripts', 'support-mail', 'lib.py'), join(bare, 'scripts', 'support-mail', 'lib.py'))
-    writeFileSync(join(bare, '.env'), 'SUPPORT_MAILBOX=support@example.invalid\nSUPPORT_VAULT_KEY=MAILBOX_KEY\n') // configured, but no wrapper beside it
-    const noWrapper = password({}, bare)
+  it('SMAIL-CONFIG: an unconfigured mailbox is a named error before any request', async () => {
     const empty = join(root, 'mail-empty')
     mkdirSync(join(empty, 'scripts', 'support-mail'), { recursive: true })
     copyFileSync(join(REPO, 'scripts', 'support-mail', 'lib.py'), join(empty, 'scripts', 'support-mail', 'lib.py'))
-    const unconfigured = password({}, empty)
-    expect([noWrapper.code !== 0, noWrapper.err.includes('could not be resolved through scripts/vault-env-wrapper.sh'), noWrapper.err.includes('MAILBOX_KEY')], 'SMAIL-CONFIG').toEqual([true, true, false])
-    expect([unconfigured.code !== 0, unconfigured.err.includes('support mailbox not configured: set SUPPORT_MAILBOX and SUPPORT_VAULT_KEY in .env')], 'SMAIL-CONFIG').toEqual([true, true])
+    const r = await password({}, empty)
+    expect([r.code !== 0, r.err.includes('support mailbox not configured: set SUPPORT_MAILBOX and SUPPORT_VAULT_KEY in .env'), seen.length], 'SMAIL-CONFIG').toEqual([true, true, 0])
   })
 
-  it('SMAIL-NO-HTTP: the helper no longer calls the vault API, opens no token, and goes through the wrapper (as code, not comments)', () => {
+  it('SMAIL-NO-WRAPPER: as code (not comments) the helper starts no process and names no wrapper, the resolver of the vault FILE, or the shared token file', () => {
     const src = readFileSync(join(REPO, 'scripts', 'support-mail', 'lib.py'), 'utf-8')
     const code = src.split('\n').filter((line) => !/^\s*#/.test(line)).join('\n').replace(/"""[\s\S]*?"""/g, '')
-    expect([/api\/vault/.test(code), /urllib/.test(code), /read_token|dashboard_token|\.dashboard-token/.test(code), code.includes('vault-env-wrapper.sh')], 'SMAIL-NO-HTTP').toEqual([false, false, false, true])
+    expect([/subprocess|os\.system|os\.popen|Popen/.test(code), /vault-env-wrapper|vault-resolve|vault\.json|\.vault-key/.test(code), /store\/\.dashboard-token|["']\.dashboard-token["']/.test(code), /api\/vault\//.test(code)], 'SMAIL-NO-WRAPPER').toEqual([false, false, false, true])
+  })
+
+  it('PRR-HEADER: pre-pr-review.sh does not recommend a launch through the wrapper (it reads the vault file, past the gate)', () => {
+    const src = readFileSync(join(REPO, 'scripts', 'pre-pr-review.sh'), 'utf-8')
+    expect([/vault-env-wrapper/.test(src), /vault-resolve/.test(src)], 'PRR-HEADER').toEqual([false, false])
   })
 })

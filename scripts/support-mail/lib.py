@@ -4,13 +4,10 @@
 All deployment-specific values (mailbox address, vault key, mail hosts) are
 config-driven via env / the project .env, with empty or generic defaults --
 nothing operator-specific is baked into the repo. The mailbox password lives
-ONLY in the vault and is resolved at runtime through the vault's env binding
-(scripts/vault-env-wrapper.sh), NOT through the dashboard's vault HTTP API: it
-is never written to disk or printed, and this tool needs no vault right of its
-own on the HTTP side (P0-1: the vault's secret routes are decided per agent and
-secret id; the support mailbox is a live outgoing service and stays off that list).
+ONLY in the vault and is fetched at runtime via the dashboard vault API; it is
+never written to disk or printed.
 """
-import os, subprocess
+import json, os, urllib.error, urllib.request
 from pathlib import Path
 
 # Project root = scripts/support-mail/lib.py -> two levels up. Never hardcode it.
@@ -45,9 +42,11 @@ FROM_NAME = _env("SUPPORT_FROM_NAME", "Support")
 # Outgoing From address; may differ from the login mailbox (e.g. a product
 # alias hosted on a primary account). Defaults to the login address.
 FROM_ADDRESS = _env("SUPPORT_FROM_ADDRESS") or EMAIL
+WEB_PORT = _env("WEB_PORT", "3420")
 
-# The environment variable the password arrives in: set already when this process was launched under scripts/vault-env-wrapper.sh
-# (with `vault:<id>` in it), else bound for one child process below.
+
+# The environment variable a LAUNCHER outside the fleet may put the password in (a future dedicated service user, say): used as it is. The fleet's
+# own agents do not set it: they read the vault over HTTP below, where the decision is per agent and secret id and shows in the decision log.
 PASSWORD_ENV = "SUPPORT_MAILBOX_PASSWORD"
 
 
@@ -56,29 +55,26 @@ def password() -> str:
         raise RuntimeError(
             "support mailbox not configured: set SUPPORT_MAILBOX and SUPPORT_VAULT_KEY in .env"
         )
-    reference = "vault:" + VAULT_KEY
-    # 1. already in this process's environment (launched under the wrapper)
     value = os.environ.get(PASSWORD_ENV, "")
-    # 2. else bind it for ONE child, through the wrapper, which resolves `vault:<id>` from the vault file. The child only prints it back to
-    # this process; nothing is written to disk and nothing is printed from here.
-    if not value:
-        wrapper = ROOT / "scripts" / "vault-env-wrapper.sh"
-        try:
-            done = subprocess.run(
-                ["bash", str(wrapper), "printenv", PASSWORD_ENV],
-                env={**os.environ, PASSWORD_ENV: reference},
-                capture_output=True, text=True, timeout=30,
-            )
-        except (OSError, subprocess.SubprocessError) as exc:
-            raise RuntimeError(
-                f"support mailbox password could not be resolved through scripts/vault-env-wrapper.sh ({type(exc).__name__})"
-            ) from None
-        if done.returncode != 0:
-            raise RuntimeError(
-                f"support mailbox password could not be resolved through scripts/vault-env-wrapper.sh (exit {done.returncode})"
-            )
-        value = done.stdout[:-1] if done.stdout.endswith("\n") else done.stdout
-    # the wrapper leaves a reference it could not resolve (no such secret) as the plain `vault:<id>` text: that is NOT a password
-    if not value or value.startswith("vault:"):
+    if value:
+        # a launcher that binds `vault:<id>` and could not resolve it leaves that plain text behind: that is no password
+        if value.startswith("vault:"):
+            raise RuntimeError("support mailbox password not found in vault (the launcher left the reference unresolved)")
+        return value
+    # the caller's own token through the shared resolver (Security Baseline B3), not the shared store/.dashboard-token
+    import sys
+    sys.path.insert(0, str(ROOT / "scripts" / "lib"))
+    from dashboard_token import read_token
+    tok = read_token(str(ROOT))
+    req = urllib.request.Request(
+        f"http://localhost:{WEB_PORT}/api/vault/{VAULT_KEY}",
+        headers={"Authorization": "Bearer " + tok},
+    )
+    try:
+        pw = json.load(urllib.request.urlopen(req, timeout=10)).get("value", "")
+    except urllib.error.HTTPError as exc:
+        # said as what it is: the vault decides per agent and secret id (P0-1), so a refusal is a list line to ask for, not "not found"
+        raise RuntimeError(f"support mailbox password: the vault answered HTTP {exc.code} for the configured SUPPORT_VAULT_KEY") from None
+    if not pw:
         raise RuntimeError("support mailbox password not found in vault")
-    return value
+    return pw
