@@ -8,11 +8,13 @@ import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 /*
-  fleet-api.sh message-status: a 403 is "not yours", not "no such message" (card 9bf16d71, P0-1).
-  With a sub-agent's own token a message between two other agents is not the caller's, and the
-  enforcement answers 403. The command printed "nincs <id> azonositoju uzenet" for it: a message
-  that exists, maybe delivered, reported as missing. What turns these red: the 403 read as a
-  missing message; the 404 or a real row changing how it reads; a non-zero exit lost.
+  fleet-api.sh message-status: asks the STATE route, never the full message (acrobot 68787, barracuda 68721 e; task
+  message-status-endpoint). The full read answers a third party 403 ("not yours") for a question that gives nothing away;
+  the state route (GET /api/messages/<id>/status) carries no text and no receipt and any agent token reads it.
+  What turns these red: the command asking GET /api/messages/<id> again (the fake server records every path asked and
+  has no answer for the full one); a 403 read as a missing message; the 404 of an OLDER release (no such route, another body) read as
+  "no such message"; a real row reading differently; the times line lost; a non-zero exit lost.
+  (Before, card 9bf16d71: a 403 is "not yours", not "no such message".)
 */
 
 const root = mkdtempSync(join(tmpdir(), 'fleet-message-status-'))
@@ -20,13 +22,16 @@ const script = join(root, 'scripts', 'fleet-api.sh')
 let server: Server
 let port = 0
 
+const requested: string[] = []
 const answers: Record<string, { status: number; body: unknown }> = {
-  '/api/messages/5': { status: 403, body: { error: 'Forbidden', reason: 'not its own' } },
-  '/api/messages/6': { status: 404, body: { error: 'message not found', id: 6 } },
-  '/api/messages/7': {
+  '/api/messages/5/status': { status: 403, body: { error: 'Forbidden', reason: 'legacy token' } },
+  '/api/messages/6/status': { status: 404, body: { error: 'message not found', id: 6 } },
+  '/api/messages/7/status': {
     status: 200,
-    body: { id: 7, from_agent: 'acrobot', to_agent: 'nautilus', status: 'delivered', created_at: 1792550000, content: 'x' },
+    body: { id: 7, from_agent: 'acrobot', to_agent: 'nautilus', status: 'delivered', created_at: 1792550000, delivered_at: 1792550060, completed_at: null },
   },
+  // an older release: no such route, the dashboard's own 404
+  '/api/messages/8/status': { status: 404, body: { error: 'Not found' } },
 }
 
 beforeAll(async () => {
@@ -36,6 +41,7 @@ beforeAll(async () => {
   copyFileSync(join(process.cwd(), 'scripts', 'lib', 'dashboard_token.py'), join(root, 'scripts', 'lib', 'dashboard_token.py'))
   writeFileSync(join(root, 'store', '.dashboard-token'), 'test-token')
   server = createServer((req, res) => {
+    if (req.url !== '/api/agents') requested.push(req.url ?? '')
     const a = req.url === '/api/agents' ? { status: 200, body: [{ name: 'acrobot' }, { name: 'nautilus' }] } : answers[req.url ?? '']
     res.writeHead(a?.status ?? 404, { 'Content-Type': 'application/json' })
     res.end(JSON.stringify(a?.body ?? { error: 'not found' }))
@@ -57,10 +63,10 @@ function status(id: string): Promise<{ code: number; out: string }> {
 }
 
 describe('fleet-api.sh message-status', () => {
-  it('a 403 says the message is not yours, never that it does not exist', async () => {
+  it('a 403 says the token may not ask, never that the message does not exist', async () => {
     const r = await status('5')
     expect(r.code).toBe(1)
-    expect(r.out).toMatch(/^FAIL: a 5 uzenet nem a tied, vagy nem letezik \(403: not its own\)/)
+    expect(r.out).toMatch(/^FAIL: a 5 uzenet allapotat ez a token nem kerdezheti le \(403: legacy token\)/)
     expect(r.out).not.toMatch(/nincs 5 azonositoju/)
   })
 
@@ -75,5 +81,20 @@ describe('fleet-api.sh message-status', () => {
     expect(r.code).toBe(0)
     expect(r.out).toMatch(/^7 \| acrobot -> nautilus \| delivered \| letrehozva /)
     expect(r.out).toMatch(/MEGKAPTA/)
+    expect(r.out).toMatch(/kezbesitve \d\d:\d\d:\d\d/)
+    expect(r.out).not.toMatch(/lezarva /)
+  })
+
+  it('an older release (no state route, another 404 body) is not reported as a missing message', async () => {
+    const r = await status('8')
+    expect(r.code).toBe(1)
+    expect(r.out).toMatch(/^FAIL: a 8 uzenet allapota nem kerdezheto le/)
+    expect(r.out).not.toMatch(/nincs 8 azonositoju/)
+  })
+
+  it('asks the state route and never the full message', async () => {
+    requested.length = 0
+    await status('7')
+    expect(requested, 'MSG-STATUS-CMD-PATH').toEqual(['/api/messages/7/status'])
   })
 })

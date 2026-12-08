@@ -1501,7 +1501,15 @@ if r:
     # utolso 200-ban", mikozben a sor ott allt az adatbazisban. Ket agens ezt a RENDSZER
     # korlatjanak vette ("a regi uzenetek idejet nem lehet lemerni"), pedig csak a parancs
     # nezett rossz helyre. Az uj /api/messages/<id> vegpont egy sort ad, ablak nelkul.
-    get "/messages/${ID}" | MSG_ID="$ID" AGENTS_JSON="$AGENTS_JSON" MAIN_AGENT="${MAIN_AGENT_ID:-acrobot}" python3 -c '
+    #
+    # 2026-12-08: A PARANCS MAR NEM A TELJES UZENETET KERI, HANEM CSAK AZ ALLAPOTAT
+    # (GET /api/messages/<id>/status; acrobot 68787, barracuda 68721 e). A teljes
+    # uzenet jogosultsagi szabalya (csak a felado es a cimzett olvassa) egy HARMADIK
+    # felet, aki csak azt kerdezi, megkapta-e valaki, 403-mal utasitotta el -- pedig
+    # a kerdes nem ad ki semmit. Az allapot-vegpont az azonositot, a felado/cimzett
+    # nevet, az allapotot es az idopontokat adja, a SZOVEGET ES A NYUGTAT NEM. Aki a
+    # sajat uzenete nyugtajat akarja, a `message-read <id>` parancsot hasznalja.
+    get "/messages/${ID}/status" | MSG_ID="$ID" AGENTS_JSON="$AGENTS_JSON" MAIN_AGENT="${MAIN_AGENT_ID:-acrobot}" python3 -c '
 import json, os, sys, time
 mid = int(os.environ["MSG_ID"])
 d = json.load(sys.stdin)
@@ -1515,7 +1523,12 @@ m = d if isinstance(d, dict) and d.get("id") == mid and d.get("status") and not 
 # "nincs ilyen uzenet": egy letezo, akar kezbesitett uzenetrol. Ugyanugy kell mondani, mint a
 # message-read: nem a tied (a kikenyszerito allasban a nem letezo uzenet is ide jut).
 if m is None and isinstance(d, dict) and d.get("error") == "Forbidden":
-    print("FAIL: a %d uzenet nem a tied, vagy nem letezik (403: %s). A kezbesitest a felado vagy a cimzett kerdezheti le." % (mid, d.get("reason", "")))
+    print("FAIL: a %d uzenet allapotat ez a token nem kerdezheti le (403: %s). Az allapot-vegpontot minden agens tokenje eri el; a kozos (legacy) token nem." % (mid, d.get("reason", "")))
+    raise SystemExit(1)
+# Egy REGEBBI kiadas nem ismeri a /status utat: a 404 torzse nem "message not found", es nincs status mezo.
+# Ezt nem szabad "nincs ilyen uzenet"-nek mondani (a letezo uzenetrol hamis negativ lenne).
+if m is None and isinstance(d, dict) and d.get("error") and d.get("error") != "message not found":
+    print("FAIL: a %d uzenet allapota nem kerdezheto le: a szerver valasza %s (egy regebbi kiadas nem ismeri a GET /api/messages/<id>/status utat?)" % (mid, json.dumps(d)[:200]))
     raise SystemExit(1)
 if m is None:
     print("FAIL: nincs %d azonositoju uzenet (a szerver valasza: %s)" % (mid, json.dumps(d)[:200]))
@@ -1523,24 +1536,17 @@ if m is None:
 print("%d | %s -> %s | %s | letrehozva %s" % (
     m["id"], m.get("from_agent"), m.get("to_agent"), m.get("status"),
     time.strftime("%H:%M:%S", time.localtime(m.get("created_at", 0)))))
+# Az allapot-vegpont a kezbesites es a lezaras idejet is adja (null, ha meg nem tortent meg).
+_t = [("kezbesitve", m.get("delivered_at")), ("lezarva", m.get("completed_at"))]
+_t = ["%s %s" % (k, time.strftime("%H:%M:%S", time.localtime(v))) for k, v in _t if isinstance(v, (int, float))]
+if _t:
+    print("           " + ", ".join(_t))
 # A status a lenyeg, ezert kulon is kimondjuk, mit jelent.
 s = m.get("status")
 print({"pending":   "MEG NEM ALL RAJTA A KEZBESITES. Frissen kuldott uzenetnel varj fel percet es kerdezd ujra:\n           a router elobb beirja a cimzett sessionjebe, a statuszt csak utana allitja at.\n           Ha percek mulva is pending: a cimzett foglalt, engedelykeresen all, vagy betelt a kontextusa.",
        "delivered": "MEGKAPTA. Ez az, amire hivatkozni lehet.",
-       "done":      "LEZARVA -- de NEM feltetlenul a cimzett zarta le. A `done`-t barki\n           beallithatja a PUT /api/messages/<id> hivassal (a fougens is, pl. ha\n           visszavon egy elavult vagy kezbesithetetlen uzenetet). Ha van alatta\n           EREDMENY sor, azt olvasd el: az mondja meg, ki es miert zarta le.",
+       "done":      "LEZARVA -- de NEM feltetlenul a cimzett zarta le. A `done`-t barki\n           beallithatja a PUT /api/messages/<id> hivassal (a fougens is, pl. ha\n           visszavon egy elavult vagy kezbesithetetlen uzenetet). Az indokot\n           (a nyugtat) ez az ag nem adja: a sajat uzeneted nyugtajat a `message-read <id>` mutatja.",
        "failed":    "NEM KAPTA MEG, es a probalkozas veget ert."}.get(s, "ismeretlen statusz: %s" % s))
-# A result mezo az egyetlen hely, ahol a lezaras INDOKA all. `done`-nal ez donti el,
-# hogy a cimzett dolgozta-e fel, vagy valaki mas vonta vissza. (Korall merte 2026-08-18:
-# a "MEGKAPTA es lezarta" szoveg egy kezbesithetetlen uzenetre is kiirodott.)
-r = m.get("result")
-if r:
-    _r = str(r).replace("\n", " ")
-    if len(_r) > 300:
-        print("EREDMENY (LEVAGVA: %d karakterbol az elso 300 latszik): %s" % (len(_r), _r[:300]))
-        print("           A TELJES SZOVEG NEM EZEN AZ UTON JON. Kerd el a kuldotol uzenetben,")
-        print("           vagy olvasd ki a GET /api/messages valaszabol a result mezot.")
-    else:
-        print("EREDMENY: %s" % _r)
 # Gepileg ellenorizheto jel: letezik-e egyaltalan a cimzett. Ha nem, a status
 # BARMI is, az uzenet SOHA nem jutott el emberi/agens olvasohoz.
 try:
