@@ -125,6 +125,11 @@ describe('mediatar_megosztott_smoke.py', () => {
     })
   })
 
+  it('MEDIATAR-SMOKE-FELTOLTO: the OS upload album shared next to the shared album is the live shape too (the upload route lists it), so it stays green', async () => {
+    const r = await run({ albums: [{ id: ALBUM_ID, name: 'Megosztott proba' }, { id: '3', name: 'OS feltoltes' }] })
+    expect({ code: r.code, red: red(r.out) }, 'MEDIATAR-SMOKE-FELTOLTO').toEqual({ code: 0, red: [] })
+  })
+
   it('MEDIATAR-SMOKE-PIROS: every way the world stops being the live shape is red, and names the check', async () => {
     const own = { id: '9', fileName: 'sajat.jpg' }
     const cases = {
@@ -132,6 +137,11 @@ describe('mediatar_megosztott_smoke.py', () => {
       ownPictures: { w: { ownItems: [own] }, red: ['album nelkul a kereses nulla talalat (az eles alak, a fiok nem tulajdonos)'] },
       secondAlbum: {
         w: { albums: [{ id: ALBUM_ID, name: 'Megosztott proba' }, { id: '2', name: 'Masik' }] },
+        red: ['csak a megosztott album latszik (az uzleti fiok csak azt latja, amit megosztottak vele)'],
+      },
+      // a third album (a measurement album left shared) is still red; the upload album alone is not (see the green case below)
+      thirdAlbum: {
+        w: { albums: [{ id: ALBUM_ID, name: 'Megosztott proba' }, { id: '3', name: 'OS feltoltes' }, { id: '4', name: 'Fajszint meres' }] },
         red: ['csak a megosztott album latszik (az uzleti fiok csak azt latja, amit megosztottak vele)'],
       },
       noAlbum: {

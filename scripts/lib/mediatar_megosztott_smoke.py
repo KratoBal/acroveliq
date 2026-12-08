@@ -49,6 +49,9 @@ EMAIL = os.environ.get("MEDIATAR_SMOKE_EMAIL", "flotta-smoke-admin@acropora.hu")
 PASSWORD_FILE = os.environ.get("MEDIATAR_SMOKE_PASSWORD_FILE", "/home/marveen/marveen/exchange/stage-smoke/admin-password")
 ALBUM = os.environ.get("MEDIATAR_SMOKE_ALBUM", "Megosztott proba")
 EXPECTED = int(os.environ.get("MEDIATAR_SMOKE_EXPECTED", "5"))
+# The OS upload album is shared with the business account on purpose, on the stage and live (the upload route puts the
+# uploaded picture there and the OS lists it). It is the one other album the business account may see; any third is red.
+UPLOAD_ALBUM = os.environ.get("MEDIATAR_SMOKE_UPLOAD_ALBUM", "OS feltoltes")
 TIMEOUT = 30
 UNKNOWN_PICTURE = "00000000-0000-4000-8000-0000000fffff"
 
@@ -119,7 +122,7 @@ s_albums, albums = call("GET", "/mediatar/albums")
 names = [a.get("name") for a in albums] if s_albums == 200 and isinstance(albums, list) else []
 shared = next((a for a in albums if a.get("name") == ALBUM), None) if names else None
 check("a megosztott album listazva van", shared, f"albumok: {names or 'nem olvashato (HTTP %s)' % s_albums}")
-check("csak a megosztott album latszik (az uzleti fiok csak azt latja, amit megosztottak vele)", names == [ALBUM], f"albumok: {names}")
+check("csak a megosztott album latszik (az uzleti fiok csak azt latja, amit megosztottak vele)", sorted(n for n in names if n != UPLOAD_ALBUM) == [ALBUM], f"albumok: {names}")
 
 s_own, own = call("GET", "/mediatar/search?size=50")
 own_count = len(own.get("items", [])) if s_own == 200 and isinstance(own, dict) else None
