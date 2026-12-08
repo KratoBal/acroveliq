@@ -220,6 +220,12 @@ const GROUPS: Group[] = [
     why: 'an agent reads its own messages (plan 3)',
   },
   {
+    name: 'message-status',
+    match: is('GET', '/api/messages/:id/status'),
+    grants: g('yes', 'yes', 'yes', 'yes', 'yes'),
+    why: 'the delivery state of one message (who, to whom, the state, the times) is no secret and carries neither the text nor the receipt: any agent may ask whether a message it SENT TO somebody else, or one it was told of, arrived; the full read below keeps its own rule (acrobot 68787, barracuda 68721 e)',
+  },
+  {
     name: 'message-read-one',
     match: is('GET', '/api/messages/:id'),
     grants: g('yes', 'yes', 'own', 'yes', 'yes'),

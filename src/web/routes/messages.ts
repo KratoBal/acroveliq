@@ -262,6 +262,30 @@ export async function tryHandleMessages(ctx: RouteContext): Promise<boolean> {
   // that for a limit of the system ("regi uzenetek idejet nem lehet lemerni")
   // when only the command was missing. A row keyed by its own id cannot age out
   // of a window it does not use.
+  // THE DELIVERY STATE OF ONE MESSAGE, NOTHING ELSE (acrobot 68787, barracuda 68721 direction e).
+  // `message-status` only needs to know whether the recipient got the message, and it used to ask
+  // the full-message route for that: whose rule (sender or recipient only) answered a third party
+  // "not yours" for a question that gives nothing away. This route returns the state and the times,
+  // never the text (`content`) and never the receipt (`result`, `result_by`, `origin_note`): any
+  // agent token may ask, the full read keeps its own rule. The fields are NAMED, not stripped from
+  // the row, so a column added to the table later is not sent until someone adds it here.
+  const msgStatusMatch = path.match(/^\/api\/messages\/(\d+)\/status$/)
+  if (msgStatusMatch && method === 'GET') {
+    const id = parseInt(msgStatusMatch[1], 10)
+    const msg = getAgentMessage(id)
+    if (!msg) { json(res, { error: 'message not found', id }, 404); return true }
+    json(res, {
+      id: msg.id,
+      from_agent: msg.from_agent,
+      to_agent: msg.to_agent,
+      status: msg.status,
+      created_at: msg.created_at,
+      delivered_at: msg.delivered_at ?? null,
+      completed_at: msg.completed_at ?? null,
+    })
+    return true
+  }
+
   const msgGetMatch = path.match(/^\/api\/messages\/(\d+)$/)
   if (msgGetMatch && method === 'GET') {
     const id = parseInt(msgGetMatch[1], 10)

@@ -244,6 +244,7 @@ vagy a `legacy-szukitett` állás előtt ezeket kell eldönteni vagy lemérni:
 | GET | `/api/messages/backlog` | OLVASO | ✓ | ✓ | saját | ✗ | ✓ | message-read | query: agent |
 | GET | `/api/messages` | OLVASO | ✓ | ✓ | saját | ✓ | ✓ | message-read | query: agent |
 | GET | `/api/messages/:id` | OLVASO | ✓ | ✓ | saját | ✗ | ✓ | message-read-one | rekord: message-participants (:id) |
+| GET | `/api/messages/:id/status` | OLVASO | ✓ | ✓ | ✓ | ✗ | ✓ | message-status |  |
 | PUT | `/api/messages/:id` | KRITIKUS | ✓ | ✓ | saját | ✗ | ✓ | message-state | rekord: message-closer (:id) |
 | POST | `/api/memories` | ERZEKENY | ✓ | ✓ | saját | ✗ | ✓ | memory-write | body: agent_id |
 | GET | `/api/memories` | OLVASO | ✓ | ✓ | ✓ | ✓ | ✓ | class:OLVASO |  |
@@ -412,6 +413,7 @@ Az L oszlopban csak ezek ✓, akármit ad a csoport vagy az osztály (a többi s
 - **message-send**: anyone may send; the stored sender is the token's owner, never the body's `from` (PR 3b); the shared token sends as `legacy-ismeretlen`, marked unverified
 - **message-state**: closing a message can inject text into a pane: an agent only its own messages (the recipient); the sender may withdraw its own message while it is still pending (a wrong recipient, the documented message-close), never a delivered one
 - **message-read**: an agent reads its own messages (plan 3)
+- **message-status**: the delivery state of one message (who, to whom, the state, the times) is no secret and carries neither the text nor the receipt: any agent may ask whether a message it SENT TO somebody else, or one it was told of, arrived; the full read below keeps its own rule (acrobot 68787, barracuda 68721 e)
 - **message-read-one**: an agent reads its own messages, sent or received (plan 3)
 - **schedule-create**: only its own scheduled task; on another agent only from the session (plan 3); an agent-created task runs with a peer frame (PR 3b)
 - **schedule-change**: only its own scheduled task, run-now included (plan 3); an update that would move it to another agent is not its own

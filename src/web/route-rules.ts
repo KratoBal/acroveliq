@@ -221,6 +221,7 @@ export const ROUTE_RULES: RouteRule[] = [
   { method: 'GET', path: '/api/messages/backlog', module: 'messages', class: 'OLVASO' },
   { method: 'GET', path: '/api/messages', module: 'messages', class: 'OLVASO' },
   { method: 'GET', path: '/api/messages/:id', module: 'messages', class: 'OLVASO' },
+  { method: 'GET', path: '/api/messages/:id/status', module: 'messages', class: 'OLVASO', note: 'csak az állapot és az idők (id, felado, cimzett, status, idopontok): sem a szöveg, sem a nyugta nem' },
   { method: 'PUT', path: '/api/messages/:id', module: 'messages', class: 'KRITIKUS', note: "bármely üzenet lezárásával szöveg juttatható egy másik agens paneljébe, egy harmadik agens nevében" },
   { method: 'POST', path: '/api/memories', module: 'memories', class: 'ERZEKENY' },
   { method: 'GET', path: '/api/memories', module: 'memories', class: 'OLVASO' },
