@@ -25,6 +25,8 @@ interface World {
   unreachable?: boolean
   /** true: `system-df` does not answer (exit 124, as `timeout` leaves); `df -P` still does (prod, 2026-12-09) */
   systemDfTimesOut?: boolean
+  /** true: `system-df` fails with exit 1 (not a timeout) */
+  systemDfFails?: boolean
 }
 
 /** A fake `ssh` first on PATH: it records the host and answers the two gate operations from the world. */
@@ -39,7 +41,7 @@ function run(args: string[], world: World) {
 echo "$@" >> "${dir}/ssh.log"
 ${world.unreachable ? 'exit 255' : ''}
 case "$*" in
-  *"system-df --format"*) ${world.systemDfTimesOut ? 'exit 124' : `cat "${dir}/docker.txt"`} ;;
+  *"system-df --format"*) ${world.systemDfTimesOut ? 'exit 124' : world.systemDfFails ? 'exit 1' : `cat "${dir}/docker.txt"`} ;;
   *" df -P"*) cat "${dir}/df.txt" ;;
   *) exit 99 ;;
 esac
@@ -148,17 +150,27 @@ describe('lemez-kapu.sh eles: the cache cannot be measured', () => {
     systemDfTimesOut: true,
   }
 
-  it('a timed-out system-df does not fail the gate: the disk decides with 70 percent, and the line says the cache was not measured', () => {
+  it('the measured prod state of 2026-12-09 (Docker disk 70, it moves between 66 and 70) SKIPs at 75 percent: 70 woke every round for nothing (acrobot 69750)', () => {
     const r = run(['eles'], PROD_1209)
-    expect(r.code).toBe(0)
-    expect(r.out).toMatch(/^\[preCheck meres, eles\] lemez 70%/)
-    expect(r.out).toContain('cache: nem merve')
-    expect(r.out).toMatch(/lemez 70% >= 70% \(a cache nem merheto\)/)
+    expect([r.code, r.out]).toEqual([0, 'SKIP'])
   })
 
-  it('under 70 percent with the cache not measured it SKIPs', () => {
-    const r = run(['eles'], withDisk(PROD_1209, ['/dev/sda1 1 1 1 45% /', '/dev/sdb 1 1 1 69% /var/lib/docker']))
+  it('a timed-out system-df does not fail the gate: at 75 percent the disk wakes it, and the line says the call did not answer', () => {
+    const r = run(['eles'], withDisk(PROD_1209, ['/dev/sda1 1 1 1 45% /', '/dev/sdb 1 1 1 75% /var/lib/docker']))
+    expect(r.code).toBe(0)
+    expect(r.out).toMatch(/^\[preCheck meres, eles\] lemez 75%/)
+    expect(r.out).toMatch(/cache: nem merve \(a system-df \d+ s alatt nem valaszolt\)/)
+    expect(r.out).toMatch(/lemez 75% >= 75% \(a cache nem merheto\)/)
+  })
+
+  it('just under 75 percent with the cache not measured it SKIPs', () => {
+    const r = run(['eles'], withDisk(PROD_1209, ['/dev/sda1 1 1 1 45% /', '/dev/sdb 1 1 1 74% /var/lib/docker']))
     expect([r.code, r.out]).toEqual([0, 'SKIP'])
+  })
+
+  it('a system-df that fails (not a timeout) says its exit code in the line', () => {
+    const r = run(['eles'], { disks: ['/dev/sda1 1 1 1 80% /'], docker: [], systemDfFails: true })
+    expect(r.out).toContain('cache: nem merve (a system-df hibaval tert vissza (exit 1))')
   })
 
   it('a measured cache keeps the 80 percent line: 75 percent with 0 B of cache SKIPs', () => {

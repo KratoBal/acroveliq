@@ -27,15 +27,18 @@
 # THRESHOLDS (change them HERE, with the measurement that justifies it):
 #   disk            >= 80 percent of the fuller disk (the two disks of the host: / and /var/lib/docker)
 #   Build Cache     >= 2 GB reclaimable
-#   disk alone      >= 70 percent, when the Build Cache cannot be measured (below)
+#   disk alone      >= 75 percent, when the Build Cache cannot be measured (below)
 #
 # WHEN `system-df` DOES NOT ANSWER (card 1149b46f, task os-flotta-lemez-kapu-df, acrobot 69738): from 2026-12-07 the prod
 # host's `docker system df` did not answer even in 60 s (measured 2026-12-09 20:5x with timeout 60; `df -P` answered in
 # 2 s: root 45 percent, Docker disk 70 percent). The 7 s limit cut it every round, the script left with exit 1, and the
 # runner woke the agent for nothing: 10 of 11 rounds of week 49 (task_runs: fired 10, skipped 1). Now a failed or
 # timed-out `system-df` does not fail the gate: the cache is "not measured", and the decision stands on the disk with
-# the lower 70 percent threshold (it wakes with "cache: nem merve" in its line, and SKIPs under it). A failed `df -P`
-# (an unreachable host) still exits 1, and an answer that cannot be parsed still exits 1.
+# a lower threshold (it wakes with "cache: nem merve" in its line, and SKIPs under it). A failed `df -P` (an unreachable
+# host) still exits 1, and an answer that cannot be parsed still exits 1. The threshold was 70 percent in #511 and is 75
+# percent since (acrobot 69750, barracuda 69747): the prod Docker disk moves between 66 and 70 percent (acrobot, 2026-12-09),
+# so 70 woke the agent every round with nothing it could do. The wake line also says how the `system-df` call ended
+# (no answer in N s, or the exit code it left with): its hanging since 2026-12-07 is a finding of its own.
 #
 # TIME LIMITS: the runner kills this after 10 s (src/web/schedule-runner.ts runPreCheck), so the two gate operations get
 # 2 s (`df -P`) and 7 s (`system-df --format`): 9 s together, one under the runner's. The `system-df` limit was 4 s
@@ -54,15 +57,22 @@ case "${1:-}" in
 esac
 DISK_PCT=80
 CACHE_GB=2
-DISK_PCT_NO_CACHE=70
+DISK_PCT_NO_CACHE=75
 
 # $1: the time limit in seconds, the rest is the gate operation
 gate() { local t="$1"; shift; timeout "$t" ssh -o BatchMode=yes -o ConnectTimeout=3 -i /home/marveen/.ssh/id_ed25519_acropora_monitor "$HOST" "$@"; }
 # (df's header line has no "%", so the parser below skips it)
 m=$(gate 2 df -P) || exit 1
 # the cache's call may fail or time out on its own (see WHEN `system-df` DOES NOT ANSWER): then the disk decides alone
-if c=$(gate 7 system-df --format); then m="$m"$'\n'"$c"; CACHE=measured; else CACHE=unmeasured; fi
-printf '%s\n' "$m" | WHICH="$1" DISK_PCT="$DISK_PCT" CACHE_GB="$CACHE_GB" DISK_PCT_NO_CACHE="$DISK_PCT_NO_CACHE" CACHE="$CACHE" python3 -c '
+t0=$(date +%s)
+if c=$(gate 7 system-df --format); then
+  m="$m"$'\n'"$c"; CACHE=measured; CACHE_NOTE=""
+else
+  rc=$?; CACHE=unmeasured
+  # 124: `timeout` cut it (the limit, as measured); anything else: the call itself failed, with that code
+  if [ "$rc" -eq 124 ]; then CACHE_NOTE="a system-df $(( $(date +%s) - t0 )) s alatt nem valaszolt"; else CACHE_NOTE="a system-df hibaval tert vissza (exit $rc)"; fi
+fi
+printf '%s\n' "$m" | WHICH="$1" DISK_PCT="$DISK_PCT" CACHE_GB="$CACHE_GB" DISK_PCT_NO_CACHE="$DISK_PCT_NO_CACHE" CACHE="$CACHE" CACHE_NOTE="$CACHE_NOTE" python3 -c '
 import os, re, sys
 lines = sys.stdin.read().splitlines()
 units = {"B": 1, "kB": 1e3, "KB": 1e3, "MB": 1e6, "GB": 1e9, "TB": 1e12}
@@ -86,7 +96,7 @@ else:
     if cache >= float(os.environ["CACHE_GB"]) * 1e9: reasons.append("Build Cache visszanyerheto %.2f GB >= %s GB" % (cache / 1e9, os.environ["CACHE_GB"]))
 if not reasons: print("SKIP")
 else:
-    cache_text = "Build Cache visszanyerheto %.2f GB" % (cache / 1e9) if measured else "cache: nem merve (a system-df nem valaszolt)"
+    cache_text = "Build Cache visszanyerheto %.2f GB" % (cache / 1e9) if measured else "cache: nem merve (%s)" % os.environ["CACHE_NOTE"]
     print("[preCheck meres, %s] lemez %d%% (gyoker es Docker-lemez kozul a telebb: %s), %s: %s" % (
         os.environ["WHICH"], disk, "/".join(map(str, disks)), cache_text, "; ".join(reasons)))
 '
