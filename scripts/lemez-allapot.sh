@@ -110,6 +110,18 @@ else
 fi
 
 echo
+echo "===== NAS (az Immich konyvtar lemeze, a Mediatar kepei es videoi) ====="
+# a separate script (scripts/nas-tarhely.sh): one read with an Immich key that has ONLY server.storage; its own
+# threshold (80), it says WHY a number is missing (the vault, the key, the NAS) and never prints the secret
+NAS_OUT="$(timeout 60 bash "$(dirname "$0")/nas-tarhely.sh" 2>&1)"
+NAS_RC=$?
+echo "$NAS_OUT" | sed 's/^/  /'
+if (( NAS_RC == 124 )); then
+  echo "  NEM ERHETO EL: a NAS 60 masodperc alatt nem valaszolt."
+elif (( NAS_RC != 0 )); then
+  echo "  (kilepesi kod $NAS_RC: a fenti sor mondja meg, mi hianyzik; ez NEM a lemez allapota)"
+fi
+echo
 echo "=========================================================================="
 echo " HA A BUILD CACHE NOTT MEG (csak a stage gepen merheto):"
 echo "   ssh -i $STAGE_KEY $STAGE_HOST builder-prune"
