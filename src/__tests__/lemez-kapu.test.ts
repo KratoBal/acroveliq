@@ -23,6 +23,8 @@ interface World {
   docker: string[]
   /** true: the ssh stub fails like an unreachable host */
   unreachable?: boolean
+  /** true: `system-df` does not answer (exit 124, as `timeout` leaves); `df -P` still does (prod, 2026-12-09) */
+  systemDfTimesOut?: boolean
 }
 
 /** A fake `ssh` first on PATH: it records the host and answers the two gate operations from the world. */
@@ -37,7 +39,7 @@ function run(args: string[], world: World) {
 echo "$@" >> "${dir}/ssh.log"
 ${world.unreachable ? 'exit 255' : ''}
 case "$*" in
-  *"system-df --format"*) cat "${dir}/docker.txt" ;;
+  *"system-df --format"*) ${world.systemDfTimesOut ? 'exit 124' : `cat "${dir}/docker.txt"`} ;;
   *" df -P"*) cat "${dir}/df.txt" ;;
   *) exit 99 ;;
 esac
@@ -129,6 +131,44 @@ describe('lemez-kapu.sh eles', () => {
     const noDisk = run(['eles'], withDisk(PROD_NOW, []))
     const badSize = run(['eles'], withDocker(PROD_NOW, ['Build Cache|kb|many']))
     expect([noCache.code === 0, noDisk.code === 0, badSize.code === 0]).toEqual([false, false, false])
+  })
+})
+
+/*
+  WHEN `system-df` DOES NOT ANSWER (card 1149b46f, acrobot 69738): from 2026-12-07 the prod host's `docker system df` did not
+  answer in 60 s, the 7 s limit cut it every round, and the gate woke the agent for nothing (10 of 11 rounds of week 49).
+  WHAT TURNS THIS RED: a timed-out system-df that still fails the gate; one that SKIPs a full disk; the lower 70 percent
+  applied when the cache WAS measured; an empty system-df answer read as "not measured" instead of a failure.
+*/
+describe('lemez-kapu.sh eles: the cache cannot be measured', () => {
+  // the prod state measured 2026-12-09 20:5x: df answered (root 45, Docker disk 70), system-df did not in 60 s
+  const PROD_1209: World = {
+    disks: ['/dev/sda1 1 1 1 45% /', '/dev/sdb 1 1 1 70% /var/lib/docker'],
+    docker: [],
+    systemDfTimesOut: true,
+  }
+
+  it('a timed-out system-df does not fail the gate: the disk decides with 70 percent, and the line says the cache was not measured', () => {
+    const r = run(['eles'], PROD_1209)
+    expect(r.code).toBe(0)
+    expect(r.out).toMatch(/^\[preCheck meres, eles\] lemez 70%/)
+    expect(r.out).toContain('cache: nem merve')
+    expect(r.out).toMatch(/lemez 70% >= 70% \(a cache nem merheto\)/)
+  })
+
+  it('under 70 percent with the cache not measured it SKIPs', () => {
+    const r = run(['eles'], withDisk(PROD_1209, ['/dev/sda1 1 1 1 45% /', '/dev/sdb 1 1 1 69% /var/lib/docker']))
+    expect([r.code, r.out]).toEqual([0, 'SKIP'])
+  })
+
+  it('a measured cache keeps the 80 percent line: 75 percent with 0 B of cache SKIPs', () => {
+    const r = run(['eles'], withDisk(PROD_NOW, ['/dev/sda1 1 1 1 75% /']))
+    expect(r.out).toBe('SKIP')
+  })
+
+  it('an answer that is there but cannot be read still fails open (exit 1), it is not "not measured"', () => {
+    const r = run(['eles'], withDocker(PROD_NOW, []))
+    expect(r.code === 0).toBe(false)
   })
 })
 
