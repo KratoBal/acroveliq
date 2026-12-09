@@ -111,8 +111,8 @@ fi
 
 echo
 echo "===== NAS (az Immich konyvtar lemeze, a Mediatar kepei es videoi) ====="
-# a separate script (scripts/nas-tarhely.sh): one Immich session of the OS business account, read only; its own
-# threshold (80), it says WHY a number is missing (the vault, the login, the NAS) and never prints the secret
+# a separate script (scripts/nas-tarhely.sh): one read with an Immich key that has ONLY server.storage; its own
+# threshold (80), it says WHY a number is missing (the vault, the key, the NAS) and never prints the secret
 NAS_OUT="$(timeout 60 bash "$(dirname "$0")/nas-tarhely.sh" 2>&1)"
 NAS_RC=$?
 echo "$NAS_OUT" | sed 's/^/  /'
