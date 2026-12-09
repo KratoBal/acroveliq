@@ -27,6 +27,15 @@
 # THRESHOLDS (change them HERE, with the measurement that justifies it):
 #   disk            >= 80 percent of the fuller disk (the two disks of the host: / and /var/lib/docker)
 #   Build Cache     >= 2 GB reclaimable
+#   disk alone      >= 70 percent, when the Build Cache cannot be measured (below)
+#
+# WHEN `system-df` DOES NOT ANSWER (card 1149b46f, task os-flotta-lemez-kapu-df, acrobot 69738): from 2026-12-07 the prod
+# host's `docker system df` did not answer even in 60 s (measured 2026-12-09 20:5x with timeout 60; `df -P` answered in
+# 2 s: root 45 percent, Docker disk 70 percent). The 7 s limit cut it every round, the script left with exit 1, and the
+# runner woke the agent for nothing: 10 of 11 rounds of week 49 (task_runs: fired 10, skipped 1). Now a failed or
+# timed-out `system-df` does not fail the gate: the cache is "not measured", and the decision stands on the disk with
+# the lower 70 percent threshold (it wakes with "cache: nem merve" in its line, and SKIPs under it). A failed `df -P`
+# (an unreachable host) still exits 1, and an answer that cannot be parsed still exits 1.
 #
 # TIME LIMITS: the runner kills this after 10 s (src/web/schedule-runner.ts runPreCheck), so the two gate operations get
 # 2 s (`df -P`) and 7 s (`system-df --format`): 9 s together, one under the runner's. The `system-df` limit was 4 s
@@ -45,12 +54,15 @@ case "${1:-}" in
 esac
 DISK_PCT=80
 CACHE_GB=2
+DISK_PCT_NO_CACHE=70
 
 # $1: the time limit in seconds, the rest is the gate operation
 gate() { local t="$1"; shift; timeout "$t" ssh -o BatchMode=yes -o ConnectTimeout=3 -i /home/marveen/.ssh/id_ed25519_acropora_monitor "$HOST" "$@"; }
 # (df's header line has no "%", so the parser below skips it)
-m=$(gate 2 df -P && gate 7 system-df --format) || exit 1
-printf '%s\n' "$m" | WHICH="$1" DISK_PCT="$DISK_PCT" CACHE_GB="$CACHE_GB" python3 -c '
+m=$(gate 2 df -P) || exit 1
+# the cache's call may fail or time out on its own (see WHEN `system-df` DOES NOT ANSWER): then the disk decides alone
+if c=$(gate 7 system-df --format); then m="$m"$'\n'"$c"; CACHE=measured; else CACHE=unmeasured; fi
+printf '%s\n' "$m" | WHICH="$1" DISK_PCT="$DISK_PCT" CACHE_GB="$CACHE_GB" DISK_PCT_NO_CACHE="$DISK_PCT_NO_CACHE" CACHE="$CACHE" python3 -c '
 import os, re, sys
 lines = sys.stdin.read().splitlines()
 units = {"B": 1, "kB": 1e3, "KB": 1e3, "MB": 1e6, "GB": 1e9, "TB": 1e12}
@@ -63,13 +75,18 @@ cache = None
 for l in lines:
     if l.startswith("Build Cache|"): cache = size(l.split("|")[2])
     elif "%" in l and not "|" in l: disks.append(int(re.search(r"(\d+)%", l).group(1)))
-if not disks or cache is None: raise SystemExit(1)
+measured = os.environ["CACHE"] == "measured"
+if not disks or (measured and cache is None): raise SystemExit(1)
 disk = max(disks)
 reasons = []
-if disk >= int(os.environ["DISK_PCT"]): reasons.append("lemez %d%% >= %s%%" % (disk, os.environ["DISK_PCT"]))
-if cache >= float(os.environ["CACHE_GB"]) * 1e9: reasons.append("Build Cache visszanyerheto %.2f GB >= %s GB" % (cache / 1e9, os.environ["CACHE_GB"]))
+if not measured:
+    if disk >= int(os.environ["DISK_PCT_NO_CACHE"]): reasons.append("lemez %d%% >= %s%% (a cache nem merheto)" % (disk, os.environ["DISK_PCT_NO_CACHE"]))
+else:
+    if disk >= int(os.environ["DISK_PCT"]): reasons.append("lemez %d%% >= %s%%" % (disk, os.environ["DISK_PCT"]))
+    if cache >= float(os.environ["CACHE_GB"]) * 1e9: reasons.append("Build Cache visszanyerheto %.2f GB >= %s GB" % (cache / 1e9, os.environ["CACHE_GB"]))
 if not reasons: print("SKIP")
 else:
-    print("[preCheck meres, %s] lemez %d%% (gyoker es Docker-lemez kozul a telebb: %s), Build Cache visszanyerheto %.2f GB: %s" % (
-        os.environ["WHICH"], disk, "/".join(map(str, disks)), cache / 1e9, "; ".join(reasons)))
+    cache_text = "Build Cache visszanyerheto %.2f GB" % (cache / 1e9) if measured else "cache: nem merve (a system-df nem valaszolt)"
+    print("[preCheck meres, %s] lemez %d%% (gyoker es Docker-lemez kozul a telebb: %s), %s: %s" % (
+        os.environ["WHICH"], disk, "/".join(map(str, disks)), cache_text, "; ".join(reasons)))
 '
