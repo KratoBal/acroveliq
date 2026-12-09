@@ -153,6 +153,8 @@ cat > "$T/git-auth-stub.sh" <<STUB
 #!/usr/bin/env bash
 # fetch origin main pull/<N>/head:pr-<N> -f  ->  origin/main = C1, pr-<N> = the commit in fetched-head
 n="\${4#pull/}"; n="\${n%%/*}"
+# a sequence of heads, one per fetch (the pull ref catching up between tries): the first line is taken
+if [ -s $T/fetched-seq ]; then head -n1 $T/fetched-seq > $T/fetched-head; sed -i 1d $T/fetched-seq; fi
 git update-ref refs/remotes/origin/main $C1 && git branch -f "pr-\$n" "\$(cat $T/fetched-head)" >/dev/null
 STUB
 printf 'titok\n' > "$T/tok"
@@ -169,7 +171,8 @@ cp "$HERE/../lib/review-kor.sh" "$T/lib/review-kor.sh"   # the rounds across fol
 cp "$HERE/../lib/untrusted_envelope.py" "$T/lib/untrusted_envelope.py"   # the author frame of the packet diff (B44), loaded next to the script
 check 'the copy points at the stubs' 2 "$(grep -cE "^(GIT_AUTH=$T/git-auth-stub.sh|GH_API=file://$T/api)\$" "$T/csomag.sh")"
 check '... and its helper at the test token, the broker nowhere' 2 "$(grep -cE "^(GITHUB_OWNER_TOKEN_FILE=$T/tok|GITHUB_TOKEN_BROKER=$T/nincs-broker)\$" "$T/lib/github-token.sh")"
-pk() { FLEET_GITHUB_APP=off REVIEW_CSOMAG_REPO="$F" REVIEW_CSOMAG_DIR="$T/zona" bash "$T/csomag.sh" marveen "$1" tcl-proba 2>&1; }
+# no waiting between the tries here (REVIEW_CSOMAG_FEJ_VAR=0), two tries: a stale head is asked once more, then refused
+pk() { FLEET_GITHUB_APP=off REVIEW_CSOMAG_FEJ_VAR=0 REVIEW_CSOMAG_FEJ_PROBA=2 REVIEW_CSOMAG_REPO="$F" REVIEW_CSOMAG_DIR="$T/zona" bash "$T/csomag.sh" marveen "$1" tcl-proba 2>&1; }
 pkr() { pk "$@" >"$T/pk.out"; echo $?; }
 printf '%s' "$C2" > "$T/fetched-head"
 api 120 "{\"head\":{\"sha\":\"$C2\"}}"
@@ -187,6 +190,26 @@ check '... and keeps the folder of the earlier round' 0 "$([ -s "$T/zona/pr-marv
 printf '%s' "$C3" > "$T/fetched-head"
 check 'once the pull ref caught up -> 0, a v2 round' 0 "$(pkr 120)"
 check '... with the new head' 1 "$(grep -c "^v2: task_id tcl-proba, fej $C3," "$T/zona/pr-marveen120/README.md")"
+echo 'the waiting and the head the packager pushed (barracuda, acrobot 69463; murena 69461)'
+# the pull ref catches up on the second fetch: the packet is made, from the fresh head, after one wait line
+printf '%s\n%s\n' "$C2" "$C3" > "$T/fetched-seq"
+api 124 "{\"head\":{\"sha\":\"$C3\"}}"
+check 'a stale pull ref that catches up on the next try -> 0' 0 "$(pkr 124)"
+check '... the README names the fresh head' 1 "$(grep -c "^fej: $C3\$" "$T/zona/pr-marveen124/README.md")"
+check '... and it said it waited once' 1 "$(grep -c '^varok: a PR feje meg nem a vart (1/2' "$T/pk.out")"
+# the pull ref AND the API both still name the old head (the case the old guard let through): the packager's head stops it
+printf '%s' "$C2" > "$T/fetched-head"
+api 125 "{\"head\":{\"sha\":\"$C2\"}}"
+check 'both stale, the packager names its pushed head -> 1' 1 "$(REVIEW_CSOMAG_FEJ="$C3" pkr 125)"
+check '... says the head is not the expected one' 1 "$(grep -c 'nem a vart fej' "$T/pk.out")"
+check '... asked twice, waited once' 1 "$(grep -c '^varok:' "$T/pk.out")"
+check '... and leaves no folder' 1 "$([ -e "$T/zona/pr-marveen125" ] && echo 0 || echo 1)"
+check 'without the pushed head the same stale pair passes (the guard can only compare what it is given)' 0 "$(pkr 125)"
+printf '%s' "$C3" > "$T/fetched-head"
+api 126 "{\"head\":{\"sha\":\"$C3\"}}"
+check 'the pushed head as a 12-character prefix, matching -> 0' 0 "$(REVIEW_CSOMAG_FEJ="${C3:0:12}" pkr 126)"
+check 'a REVIEW_CSOMAG_FEJ that is no commit id -> 1, before any fetch' 1 "$(REVIEW_CSOMAG_FEJ='HEAD~1' pkr 127)"
+check '... says what it must be, and leaves no folder' '1 1' "$(grep -c '7-40 kisbetus hex' "$T/pk.out") $([ -e "$T/zona/pr-marveen127" ] && echo 0 || echo 1)"
 api 122 '{"message":"Not Found"}'
 check 'the API names no head -> 1' 1 "$(pkr 122)"
 check '... and says it cannot check' 1 "$(grep -c 'nem adott head.sha-t' "$T/pk.out")"

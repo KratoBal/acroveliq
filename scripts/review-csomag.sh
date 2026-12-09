@@ -61,7 +61,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit 1
 declare -F kor_legutobbi >/dev/null || { echo "FAIL: a kor-segedfuggvenyek nem toltodtek be (scripts/lib/review-kor.sh)" >&2; exit 1; }
 # the caller's uid, one line: the takeover test replaces it in a copy (a second real uid is not available there)
 ME_UID="$(id -u)"
-USAGE="usage: [REVIEW_CSOMAG_REPO=<sajat klon>] review-csomag.sh <os|commerce|marveen|ai|cap|barka> <PR> <task_id> [cimke]
+USAGE="usage: [REVIEW_CSOMAG_REPO=<sajat klon>] [REVIEW_CSOMAG_FEJ=<a pusholt fej>] review-csomag.sh <os|commerce|marveen|ai|cap|barka> <PR> <task_id> [cimke]
        review-csomag.sh docs <fajl> <task_id> [cimke]"
 ZONA="${REVIEW_CSOMAG_DIR:-/home/marveen/marveen/review-csomagok}"
 
@@ -194,23 +194,38 @@ if [ "$rc" = 3 ]; then ATVETEL=1; ELSO="$(stat -c %U "$D")"
 elif [ "$rc" != 0 ]; then exit 1; fi
 [ "${REVIEW_CSOMAG_GUARD_ONLY:-0}" = 1 ] && { echo "ok: $D$([ "$ATVETEL" = 1 ] && echo " atvetel (az elso korok: $ELSO, a kovetkezo kor: $D.r$(kor_kovetkezo "$ZONA" "${PFX}${PR}"))") pr: $PRREF umask=$(umask)"; exit 0; }
 cd "$REPO" || exit 1
-if ! ferr=$(bash "$GIT_AUTH" fetch origin main "pull/$PR/head:pr-$PR" -f 2>&1 >/dev/null); then
-  echo "FAIL: fetch ($REPO): $ferr" >&2; exit 1
-fi
-H=$(git rev-parse "pr-$PR"); M=$(git rev-parse origin/main); B=$(git merge-base "$M" "$H")
-
 # The fetched head must be the PR's head NOW (task review-csomag-fej-egyezes, acrobot 30276).
 # Right after a push GitHub's pull/<N>/head ref can still name the previous commit: #106 v2
 # (2026-10-14) was packaged from 73f560c while the PR stood at 857d6ca, its README named the
-# old head, and the stale diff looked like a fresh round. The API's head.sha follows the
-# branch at once, so the two are compared, and a difference stops BEFORE anything is
-# written. The token comes from github_token (lib/github-token.sh) into python through the
-# environment, and goes to curl on stdin: not on any command line (P0-1).
+# old head, and the stale diff looked like a fresh round. The API's head.sha usually follows the
+# branch at once, so the two are compared, and a difference stops BEFORE anything is written.
+# The token comes from github_token (lib/github-token.sh) into python through the environment,
+# and goes to curl on stdin: not on any command line (P0-1).
+#
+# WAITING, AND THE PACKAGER'S OWN HEAD (barracuda, acrobot 69463; murena 69461, 2026-12-09): a stale
+# pull ref is a matter of seconds, so a difference is asked again (REVIEW_CSOMAG_FEJ_PROBA times,
+# REVIEW_CSOMAG_FEJ_VAR seconds apart, 6 x 5 s by default) before it stops. And right after a push the
+# API's head.sha can be the old one TOO: the two agree on a stale head, and the old guard let it
+# through. The packager knows the head it pushed (`git rev-parse HEAD`): with REVIEW_CSOMAG_FEJ=<sha>
+# (a full id or a prefix of at least 7) the fetched head and the API's must both be that one.
 if ! GH_TOK="$(github_token "$SLUG" olvas)"; then
   echo "FAIL: a PR fejet nem tudom ellenorizni: nincs olvaso token a(z) $SLUG repohoz" >&2
   rmdir "$D" 2>/dev/null; exit 1
 fi
-API_HEAD="$(GH_TOK="$GH_TOK" URL="$GH_API/repos/$SLUG/pulls/$PR" python3 -c '
+VART="${REVIEW_CSOMAG_FEJ:-}"
+if [ -n "$VART" ] && ! [[ "$VART" =~ ^[0-9a-f]{7,40}$ ]]; then
+  echo "FAIL: a REVIEW_CSOMAG_FEJ egy commit-azonosito legyen (7-40 kisbetus hex): '$VART'" >&2
+  rmdir "$D" 2>/dev/null; exit 1
+fi
+PROBA="${REVIEW_CSOMAG_FEJ_PROBA:-6}"; VAR="${REVIEW_CSOMAG_FEJ_VAR:-5}"
+[[ "$PROBA" =~ ^[1-9][0-9]?$ ]] || PROBA=6
+[[ "$VAR" =~ ^[0-9]{1,2}$ ]] || VAR=5
+fej_olvas() {  # fetches the pull ref and reads the API's head: H, M, B, API_HEAD, PR_AUTHOR; 1 when either cannot be read
+  if ! ferr=$(bash "$GIT_AUTH" fetch origin main "pull/$PR/head:pr-$PR" -f 2>&1 >/dev/null); then
+    echo "FAIL: fetch ($REPO): $ferr" >&2; return 2
+  fi
+  H=$(git rev-parse "pr-$PR"); M=$(git rev-parse origin/main); B=$(git merge-base "$M" "$H")
+  API_HEAD="$(GH_TOK="$GH_TOK" URL="$GH_API/repos/$SLUG/pulls/$PR" python3 -c '
 import json, os, subprocess, sys
 tok = os.environ.pop("GH_TOK", "").strip()
 r = subprocess.run(["curl", "-s", "-H", "@-", "-H", "Accept: application/vnd.github+json", os.environ["URL"]],
@@ -224,16 +239,33 @@ print(sha)
 # B44: the author of the PR (a login or empty) is the second line; the first line stays the head the checks below compare
 print(((pr.get("user") or {}).get("login") or "").replace(chr(10), " ")[:80])
 ')"
-PR_AUTHOR="${API_HEAD#*$'\n'}"; [ "$PR_AUTHOR" = "$API_HEAD" ] && PR_AUTHOR=""
-API_HEAD="${API_HEAD%%$'\n'*}"
-if ! [[ "$API_HEAD" =~ ^[0-9a-f]{40}$ ]]; then
-  echo "FAIL: a PR fejet nem tudom ellenorizni: az API nem adott head.sha-t ($SLUG#$PR)" >&2
-  rmdir "$D" 2>/dev/null; exit 1
-fi
-if [ "$H" != "$API_HEAD" ]; then
-  echo "FAIL: a letoltott fej ($H) nem a PR mostani feje ($API_HEAD): a GitHub pull refje meg nem frissult. Nem csomagolok elavult diffet; probald ujra nehany masodperc mulva." >&2
-  rmdir "$D" 2>/dev/null; exit 1
-fi
+  PR_AUTHOR="${API_HEAD#*$'\n'}"; [ "$PR_AUTHOR" = "$API_HEAD" ] && PR_AUTHOR=""
+  API_HEAD="${API_HEAD%%$'\n'*}"
+  if ! [[ "$API_HEAD" =~ ^[0-9a-f]{40}$ ]]; then
+    echo "FAIL: a PR fejet nem tudom ellenorizni: az API nem adott head.sha-t ($SLUG#$PR)" >&2; return 2
+  fi
+  return 0
+}
+fej_rendben() {  # the fetched head is the API's, and the packager's own when it named one
+  [ "$H" = "$API_HEAD" ] || return 1
+  [ -z "$VART" ] || [ "${H#"$VART"}" != "$H" ]
+}
+kor=1
+while :; do
+  fej_olvas; rc=$?
+  [ "$rc" = 2 ] && { rmdir "$D" 2>/dev/null; exit 1; }
+  fej_rendben && break
+  if [ "$kor" -ge "$PROBA" ]; then
+    if [ "$H" != "$API_HEAD" ]; then
+      echo "FAIL: a letoltott fej ($H) nem a PR mostani feje ($API_HEAD): a GitHub pull refje $PROBA probalkozas utan sem frissult. Nem csomagolok elavult diffet; probald ujra kesobb." >&2
+    else
+      echo "FAIL: a PR feje ($H) nem a vart fej ($VART): a GitHub (a pull ref es az API is) $PROBA probalkozas utan is a regit mondja, vagy a push nem ment ki. Nem csomagolok elavult diffet." >&2
+    fi
+    rmdir "$D" 2>/dev/null; exit 1
+  fi
+  echo "varok: a PR feje meg nem a vart ($kor/$PROBA; letoltve ${H:0:12}, API ${API_HEAD:0:12}${VART:+, vart ${VART:0:12}})" >&2
+  sleep "$VAR"; kor=$((kor + 1))
+done
 if [ "$ATVETEL" = 1 ]; then
   # the round number is the PR's next over every folder; mkdir refuses an existing name, so a round taken
   # by someone else in the meantime is not written over
