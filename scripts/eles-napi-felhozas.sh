@@ -46,7 +46,7 @@
 #      Az elfogado lepes a megallas szovegeben all. Ha nincs meg mentett allapot, a szkript most menti, es
 #      ezen az egyetlen futason megall (egy --nez futas is menti: az csak helyi fajl, nem telepites).
 #   6. (A KIADAS UTAN, nem kapu) AZ ELES MEDIATAR UTO-ELLENORZESE (acrobot, task mediatar-eles-utoellenorzes, 2026-12-07): a deploy utan
-#      scripts/lib/mediatar_eles_utoellenorzes.py csak olvas az eles OS-en a flotta admin fiokkal (album lista, az elso album keresese >0 talalat, egy
+#      scripts/lib/mediatar_eles_utoellenorzes.py csak olvas az eles OS-en a flotta admin fiokkal (album lista, az elso nem ures album keresese >0 talalat, egy
 #      belyegkep 200; a belepesen kivul POST nincs). Piros VAGY nem futtathato: agent-msg acrobotnak es naplo, DE A KIADAS NEM ALL MEG (mar kiment);
 #      a lelet a KESZ sor mellett all. A jelszo a store/.os-flotta-jelszo fajlbol jon futaskor, soha nem irodik ki.
 #   (az eles lemezt ez a szkript NEM meri: a flotta ssh-ja az eles gepen csak docker ps-t futtathat;

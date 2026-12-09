@@ -12,7 +12,7 @@ sent to anyone), through the live OS API as the fleet admin (flotta@acropora.hu,
 server-side session, so a daily run does not leave a session standing until it expires; the CSRF token of the session goes in its header, as the OS asks
 of a write. A logout that fails is noted ("FIGYELEM") and changes nothing in the result:
   1. the library's albums are listed (at least one)
-  2. the search of the FIRST album (what the screen opens with nothing chosen) finds pictures
+  2. the search of the DEFAULT album (what the screen opens with nothing chosen: the first album with pictures, else the first) finds pictures
   3. the thumbnail of one of them answers 200 through the album
 The names and the pictures are not printed: only counts and statuses.
 
@@ -22,7 +22,7 @@ alike: it messages acrobot and logs; the rollout is NOT stopped (it has already 
 ENVIRONMENT (defaults in brackets):
   MEDIATAR_ELES_BASE (https://app.acropora.hu: must be on the host list below)  MEDIATAR_ELES_EMAIL (flotta@acropora.hu)
   MEDIATAR_ELES_PASSWORD_FILE (/home/marveen/marveen/store/.os-flotta-jelszo)
-  MEDIATAR_ELES_ALBUM_ID (unset: the first album; a test sets it to a made-up id to see the check go red)
+  MEDIATAR_ELES_ALBUM_ID (unset: the default album as above; a test sets it to a made-up id to see the check go red)
 Run by hand once to see it: python3 scripts/lib/mediatar_eles_utoellenorzes.py
 """
 import http.cookiejar
@@ -108,14 +108,17 @@ s_albums, albums = call("GET", "/mediatar/albums")
 listed = albums if s_albums == 200 and isinstance(albums, list) else []
 check("az eles Mediatar albumai listazva vannak", len(listed) > 0, f"albumok: {len(listed)} (HTTP {s_albums})")
 
-album_id = FORCED_ALBUM or (listed[0].get("id") if listed else None)
+# the album the screen opens with (effectiveAlbum in apps/web mediatar-format.ts): the first album with pictures, else the first. On live the OS upload
+# album came first with 0 pictures (2026-12-09); measuring listed[0] would have kept this red while the screen opened on the library album.
+default_album = next((a for a in listed if isinstance(a.get("assetCount"), int) and a["assetCount"] > 0), listed[0] if listed else None)
+album_id = FORCED_ALBUM or (default_album.get("id") if default_album else None)
 items = []
 if album_id:
     s_search, found = call("GET", f"/mediatar/search?albumId={urllib.parse.quote(str(album_id))}&size=5")
     items = found.get("items", []) if s_search == 200 and isinstance(found, dict) else []
-    check("az elso album keresese kepeket ad (ezzel nyilik a Mediatar)", len(items) > 0, f"talalat: {len(items)} (HTTP {s_search})")
+    check("az alapertelmezett album keresese kepeket ad (ezzel nyilik a Mediatar)", len(items) > 0, f"talalat: {len(items)} (HTTP {s_search})")
 else:
-    check("az elso album keresese kepeket ad (ezzel nyilik a Mediatar)", False, "nincs album, amit keresni lehetne")
+    check("az alapertelmezett album keresese kepeket ad (ezzel nyilik a Mediatar)", False, "nincs album, amit keresni lehetne")
 
 if items:
     s_thumb, _ = call("GET", f"/mediatar/assets/{urllib.parse.quote(str(items[0]['id']))}/thumbnail")
