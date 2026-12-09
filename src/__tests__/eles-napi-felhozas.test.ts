@@ -532,7 +532,7 @@ exit 0
   // nothing to bring up, or after a rollout that stopped (nothing went out then).
   it('ELES-FELHOZAS-ELES-MEDIATAR-UTO: green is logged beside KESZ; red or unrunnable messages acrobot and logs, and the rollout still ends 0', () => {
     const green = run({ live: true })
-    const red = run({ live: true, uto: { code: 1, out: 'OK az eles Mediatar albumai listazva vannak\nRED az elso album keresese kepeket ad (ezzel nyilik a Mediatar): talalat: 0 (HTTP 200)\nELES-UTOELLENORZES ok=2 red=1' } })
+    const red = run({ live: true, uto: { code: 1, out: 'OK az eles Mediatar albumai listazva vannak\nRED az alapertelmezett album keresese kepeket ad (ezzel nyilik a Mediatar): talalat: 0 (HTTP 200)\nELES-UTOELLENORZES ok=2 red=1' } })
     const cannot = run({ live: true, uto: { code: 2, out: 'NEM FUTOTT: az eles flotta jelszo-fajlja nem olvashato (.os-flotta-jelszo: Permission denied)' } })
     const daily = (r: ReturnType<typeof run>) => r.calls.filter((l) => l.startsWith('daily-log.sh')).join('|')
     const told = (r: ReturnType<typeof run>) => r.calls.some((l) => l.startsWith('agent-msg.sh'))
@@ -542,7 +542,7 @@ exit 0
         red: {
           code: red.code,
           told: told(red),
-          msg: red.msgs.includes('[ELES-UTOELLENORZES] A kiadas kiment (' + s12 + ')') && red.msgs.includes('RED az elso album keresese kepeket ad') && red.msgs.includes('A felhozas nem allt meg'),
+          msg: red.msgs.includes('[ELES-UTOELLENORZES] A kiadas kiment (' + s12 + ')') && red.msgs.includes('RED az alapertelmezett album keresese kepeket ad') && red.msgs.includes('A felhozas nem allt meg'),
           logged: red.log.includes('Mediatar ELES UTOELLENORZES PIROS (kilepes 1)'),
           note: daily(red).includes('PIROS'),
         },

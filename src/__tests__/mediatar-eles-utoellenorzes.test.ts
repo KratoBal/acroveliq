@@ -21,8 +21,17 @@ afterAll(() => rmSync(root, { recursive: true, force: true }))
 writeFileSync(join(root, 'jelszo'), `${PASSWORD}\n`)
 
 const ALBUM_ID = '22222222-2222-4222-8222-222222222222'
+// the OS upload album, listed first on live with 0 pictures (2026-12-09)
+const UPLOAD_ID = '33333333-3333-4333-8333-333333333333'
 const PICTURES = Array.from({ length: 3 }, (_, i) => ({ id: `00000000-0000-4000-8000-00000000000${i}` }))
-type World = { loginStatus?: number; albums?: { id: string; name: string }[]; albumItems?: object[]; thumbStatus?: number; logoutStatus?: number; dropLogout?: boolean }
+type World = {
+  loginStatus?: number
+  albums?: { id: string; name: string; assetCount?: number }[]
+  albumItems?: object[]
+  thumbStatus?: number
+  logoutStatus?: number
+  dropLogout?: boolean
+}
 
 const serve = async (w: World): Promise<{ server: Server; base: string; seen: string[]; logouts: { csrf: string | undefined; cookie: boolean }[] }> => {
   const seen: string[] = []
@@ -47,8 +56,10 @@ const serve = async (w: World): Promise<{ server: Server; base: string; seen: st
     }
     if (url.pathname === '/api/mediatar/albums') return json(200, w.albums ?? [{ id: ALBUM_ID, name: 'Egy album', assetCount: 3 }])
     if (url.pathname === '/api/mediatar/search') {
-      // the library knows one album: another id is a 400 (the library's answer for an album it does not have)
-      if (url.searchParams.get('albumId') !== ALBUM_ID) return json(400, { message: 'no such album', code: 'invalid_query' })
+      // the library knows ALBUM_ID and the empty upload album: another id is a 400 (the library's answer for an album it does not have)
+      const albumId = url.searchParams.get('albumId')
+      if (albumId === UPLOAD_ID) return json(200, { items: [], total: 0, totalIsExact: true, page: 1, nextPage: null })
+      if (albumId !== ALBUM_ID) return json(400, { message: 'no such album', code: 'invalid_query' })
       const items = w.albumItems ?? PICTURES
       return json(200, { items, total: items.length, totalIsExact: true, page: 1, nextPage: null })
     }
@@ -78,7 +89,7 @@ const run = async (w: World, env: Record<string, string> = {}) => {
 }
 const red = (out: string) => out.split('\n').filter((l) => l.startsWith('RED ')).map((l) => l.slice(4).split(': ')[0])
 const A1 = 'az eles Mediatar albumai listazva vannak'
-const A2 = 'az elso album keresese kepeket ad (ezzel nyilik a Mediatar)'
+const A2 = 'az alapertelmezett album keresese kepeket ad (ezzel nyilik a Mediatar)'
 const A3 = 'az egyik kep belyegkepe 200 az albumon at'
 
 describe('mediatar_eles_utoellenorzes.py', () => {
@@ -122,6 +133,24 @@ describe('mediatar_eles_utoellenorzes.py', () => {
       got[name] = { code: r.code, red: red(r.out) }
     }
     expect(got, 'ELES-UTO-PIROS').toEqual(Object.fromEntries(Object.entries(cases).map(([name, c]) => [name, { code: 1, red: c.red }])))
+  })
+
+  it('ELES-UTO-ALAPALBUM: the album searched is the one the screen opens with: an empty first album (the live order of 2026-12-09) is skipped, and when every album is empty the first one is searched and the check is red', async () => {
+    const upload = { id: UPLOAD_ID, name: 'OS feltoltes', assetCount: 0 }
+    const library = { id: ALBUM_ID, name: 'Egy album', assetCount: 3 }
+    const live = await run({ albums: [upload, library] })
+    const allEmpty = await run({ albums: [upload] })
+    const searched = (seen: string[]) => seen.filter((l) => l.startsWith('GET /api/mediatar/search')).map((l) => new URL(l.slice(4), 'http://x').searchParams.get('albumId'))
+    expect(
+      {
+        live: { code: live.code, searched: searched(live.seen), last: live.out.trim().split('\n').pop() },
+        allEmpty: { code: allEmpty.code, searched: searched(allEmpty.seen), red: red(allEmpty.out) },
+      },
+      'ELES-UTO-ALAPALBUM',
+    ).toEqual({
+      live: { code: 0, searched: [ALBUM_ID], last: 'ELES-UTOELLENORZES ok=3 red=0' },
+      allEmpty: { code: 1, searched: [UPLOAD_ID], red: [A2, A3] },
+    })
   })
 
   it('ELES-UTO-KIJELENTKEZES: every run that logged in logs out, a red too; a logout that fails is noted and changes neither the result nor the exit code', async () => {
