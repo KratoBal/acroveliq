@@ -16,48 +16,36 @@
 # (IMMICH_NAS_STORAGE_API_KEY). Not the OS key (it would need that right added, and it reads the library), and not a
 # session: the business account's password opens the whole library twice a day, and the uploader's session owns
 # every OS upload and could delete them all (barracuda 69828, nautilus 69831, acrobot 69832). The key is a separate
-# secret made once by an Immich admin (Balazs's list); until it is in the vault the line says so and nothing breaks.
-# The key: from the environment, else from the vault's HTTP API with the caller's OWN token, the way
-# scripts/pre-pr-review.sh does it (the vault decides per agent and secret id, P0-1). It goes in a header from a
-# process substitution: never an argument (`ps`), the disk or the output.
+# secret made once by an Immich admin (Balazs's list); until it exists the line says so and nothing breaks.
+# The key: from the environment, else from a FILE (IMMICH_NAS_STORAGE_API_KEY_FILE, by default
+# store/.immich-nas-storage-key, mode 600). NOT from the vault's HTTP API: the access matrix's closed vault list holds
+# stage ids only and grows with no live secret (P0-1 preflight 2026-12-10, acrobot 69889), so a vault read here would
+# be refused once the matrix enforces. It goes in a header from a process substitution: never an argument (`ps`), the
+# output or another file.
 #
 # EXIT CODES: 0 the line was written (marked when used >= NAS_WARN); 1 the NAS did not answer or refused the
-# key (said as such, never as a number); 3 the vault did not give the key (refused, not stored, no answer: each named).
+# key (said as such, never as a number); 3 no key (the file is missing, unreadable or empty: each named).
 set -uo pipefail
 
 NAS_WARN=80   # percent; the hosts' threshold in lemez-allapot.sh is 70, the NAS is far bigger and fills slower
 IMMICH_BASE="${IMMICH_BASE:-http://100.98.191.44:2283/api}"
-SECRET_ID=IMMICH_NAS_STORAGE_API_KEY
 INSTALL_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 
-# --- the key: the environment, else the vault (the same rules as pre-pr-review.sh get_secret) ---------------------
+# --- the key: the environment, else its file ------------------------------------------------------------------
 key="${IMMICH_NAS_STORAGE_API_KEY:-}"
 if [ -z "$key" ]; then
-  if [ -r "$INSTALL_DIR/scripts/lib/dashboard-token.sh" ]; then
-    . "$INSTALL_DIR/scripts/lib/dashboard-token.sh"
-    TOKEN_FILE="$(dashboard_token_file "$INSTALL_DIR")" || TOKEN_FILE=""
-  else
-    echo "dashboard-token: scripts/lib/dashboard-token.sh missing, using the shared token" >&2
-    TOKEN_FILE="$INSTALL_DIR/store/.dashboard-token"
-  fi
-  if [ -z "$TOKEN_FILE" ] || [ ! -r "$TOKEN_FILE" ]; then
-    echo "NAS: a vault nem kerdezheto: nincs olvashato dashboard-token ehhez a hivohoz"
+  KEY_FILE="${IMMICH_NAS_STORAGE_API_KEY_FILE:-$INSTALL_DIR/store/.immich-nas-storage-key}"
+  if [ ! -e "$KEY_FILE" ]; then
+    echo "NAS: a kulcs nincs: $KEY_FILE (egy Immich-admin hozza letre, csak server.storage joggal, 600-as fajlba)"
     exit 3
   fi
-  WEB_PORT="${WEB_PORT:-$(grep -E '^WEB_PORT=' "$INSTALL_DIR/.env" 2>/dev/null | head -1 | cut -d= -f2- | tr -d ' "')}"
-  WEB_PORT="${WEB_PORT:-3420}"
-  # the answer and its status in ONE string, in memory: the body is a secret and must not touch the disk
-  out="$(curl -s -w $'\n%{http_code}' -H @<(printf 'Authorization: Bearer %s\n' "$(cat "$TOKEN_FILE")") "http://localhost:${WEB_PORT}/api/vault/$SECRET_ID" 2>/dev/null)" || out=$'\n000'
-  code="${out##*$'\n'}"
-  body="${out%$'\n'*}"
-  case "$code" in
-    200) key="$(printf '%s' "$body" | python3 -c "import json,sys; print(json.load(sys.stdin).get('value',''))" 2>/dev/null)" ;;
-    404) echo "NAS: a kulcs nincs a vaultban: $SECRET_ID (HTTP 404; egy Immich-admin hozza letre, csak server.storage joggal)"; exit 3 ;;
-    000) echo "NAS: a vault nem valaszolt: $SECRET_ID (HTTP 000)"; exit 3 ;;
-    *) echo "NAS: a vault megtagadta: $SECRET_ID, HTTP $code (ennek a hivonak nincs ra joga)"; exit 3 ;;
-  esac
+  if [ ! -r "$KEY_FILE" ]; then
+    echo "NAS: a kulcsfajl nem olvashato ennek a hivonak: $KEY_FILE"
+    exit 3
+  fi
+  key="$(tr -d '[:space:]' < "$KEY_FILE")"
   if [ -z "$key" ]; then
-    echo "NAS: a vault ures erteket adott: $SECRET_ID"
+    echo "NAS: a kulcsfajl ures: $KEY_FILE"
     exit 3
   fi
 fi

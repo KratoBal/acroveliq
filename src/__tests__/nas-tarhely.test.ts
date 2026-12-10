@@ -1,10 +1,11 @@
 // scripts/nas-tarhely.sh: the NAS Immich library disk in the twice-daily disk look (task os-flotta-nas-lemez-figyelo, acrobot 69819/69821).
 // WHAT TURNS THIS RED:
 //   - the line loses a number, or the 80 percent mark is not there at 80 (or is there under it);
-//   - the vault's answers run together: a refusal, a missing secret and no answer must each say so and exit 3, and never ask the NAS;
+//   - the key file's cases run together: missing, unreadable and empty must each say so and exit 3, and never ask the NAS;
+//   - the vault's HTTP API is called at all (its closed list grows with no live secret: P0-1 preflight 2026-12-10, acrobot 69889);
 //   - a NAS that does not answer, or refuses the login, is printed as a number or exits 0;
-//   - the key reaches a process argument (`ps`) or the output, or is not the one the vault gave;
-//   - a key already in the environment still makes a vault call;
+//   - the key reaches a process argument (`ps`) or the output, or is not the one the environment or the key file gave;
+//   - a key already in the environment is not the one used;
 //   - a session is opened at all (the business account's or the uploader's: barracuda 69828, acrobot 69832): only the storage-only key reads.
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import { spawnSync } from 'node:child_process'
@@ -103,31 +104,47 @@ describe('nas-tarhely.sh: the NAS line', () => {
     expect(r.args).not.toContain('/api/vault/')
   })
 
-  it('from the vault (200): the value is used, on the install port, and is still nowhere but the header', () => {
-    const r = run({ VAULT_CODE: '200', VAULT_VALUE: SECRET })
+  it('from the key file (the default path under store/, or IMMICH_NAS_STORAGE_API_KEY_FILE): used as it is, never the vault', () => {
+    writeFileSync(join(sandbox, 'store', '.immich-nas-storage-key'), `${SECRET}\n`, { mode: 0o600 })
+    const r = run()
     expect(r.code).toBe(0)
-    expect(r.args).toContain('http://localhost:3421/api/vault/IMMICH_NAS_STORAGE_API_KEY')
     expect(r.headers).toContain(`x-api-key: ${SECRET}`)
-    expect(r.args.replace(/\n/g, ' ')).not.toContain(SECRET)
+    expect(r.args).not.toContain('/api/vault/')
     expect(r.out).not.toContain(SECRET)
+    rmSync(join(sandbox, 'store', '.immich-nas-storage-key'))
+    const other = join(root, 'masik-kulcs')
+    writeFileSync(other, SECRET, { mode: 0o600 })
+    const o = run({ IMMICH_NAS_STORAGE_API_KEY_FILE: other })
+    expect(o.code).toBe(0)
+    expect(o.headers).toContain(`x-api-key: ${SECRET}`)
   })
 })
 
 describe('nas-tarhely.sh: a missing number says why, and is never a number', () => {
-  it.each([
-    ['403', 'a vault megtagadta: IMMICH_NAS_STORAGE_API_KEY, HTTP 403'],
-    ['404', 'a kulcs nincs a vaultban: IMMICH_NAS_STORAGE_API_KEY (HTTP 404'],
-  ])('the vault answers %s: its own sentence, exit 3, and the NAS is not asked', (code, sentence) => {
-    const r = run({ VAULT_CODE: code })
+  it('no key file: its own sentence (who makes it), exit 3, and the NAS is not asked', () => {
+    const r = run()
     expect(r.code).toBe(3)
-    expect(r.out).toContain(sentence)
+    expect(r.out).toContain('NAS: a kulcs nincs:')
+    expect(r.out).toContain('.immich-nas-storage-key')
     expect(r.args).not.toContain('nas.test')
+    expect(r.args).not.toContain('/api/vault/')
   })
 
-  it('the vault does not answer: its own sentence, exit 3', () => {
-    const r = run({ VAULT_DOWN: '1' })
+  it('an unreadable key file: its own sentence, exit 3', () => {
+    const f = join(root, 'olvashatatlan-kulcs')
+    writeFileSync(f, SECRET, { mode: 0o000 })
+    const r = run({ IMMICH_NAS_STORAGE_API_KEY_FILE: f })
     expect(r.code).toBe(3)
-    expect(r.out).toContain('a vault nem valaszolt: IMMICH_NAS_STORAGE_API_KEY (HTTP 000)')
+    expect(r.out).toContain('NAS: a kulcsfajl nem olvashato')
+    expect(r.out).not.toContain(SECRET)
+  })
+
+  it('an empty key file: its own sentence, exit 3', () => {
+    const f = join(root, 'ures-kulcs')
+    writeFileSync(f, '  \n', { mode: 0o600 })
+    const r = run({ IMMICH_NAS_STORAGE_API_KEY_FILE: f })
+    expect(r.code).toBe(3)
+    expect(r.out).toContain('NAS: a kulcsfajl ures')
   })
 
   it('the NAS does not answer: NEM ERHETO EL, exit 1, no number', () => {
