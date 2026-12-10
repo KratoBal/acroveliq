@@ -139,6 +139,20 @@ describe('nas-tarhely.sh: a missing number says why, and is never a number', () 
     expect(r.out).not.toContain(SECRET)
   })
 
+  // barracuda on #514: a hand-made key file others can read is said in one line; the exit and the reading do not change
+  it('a key file others can read: one warning line with its mode, the line and the exit unchanged; 600 and 400 say nothing', () => {
+    const f = join(root, 'tag-kulcs')
+    for (const [mode, warned] of [[0o644, true], [0o640, true], [0o600, false], [0o400, false]] as const) {
+      writeFileSync(f, SECRET)
+      chmodSync(f, mode)
+      const r = run({ IMMICH_NAS_STORAGE_API_KEY_FILE: f })
+      expect([r.code, r.out.includes('NAS: FIGYELEM: a kulcsfajl jogai'), r.out.includes('NAS (Immich konyvtar):')], mode.toString(8)).toEqual([0, warned, true])
+      if (warned) expect(r.out).toContain(`jogai ${mode.toString(8)}, nem 600`)
+      expect(r.out).not.toContain(SECRET)
+      chmodSync(f, 0o600)
+    }
+  })
+
   it('an empty key file: its own sentence, exit 3', () => {
     const f = join(root, 'ures-kulcs')
     writeFileSync(f, '  \n', { mode: 0o600 })

@@ -43,6 +43,11 @@ if [ -z "$key" ]; then
     echo "NAS: a kulcsfajl nem olvashato ennek a hivonak: $KEY_FILE"
     exit 3
   fi
+  # a key file anybody but its owner can read is a mistake of the hand that made it (barracuda on #514): said, not refused
+  mode="$(stat -c %a "$KEY_FILE" 2>/dev/null)"
+  if [ -n "$mode" ] && (( 8#$mode & 8#077 )); then
+    echo "NAS: FIGYELEM: a kulcsfajl jogai $mode, nem 600 (csak a tulajdonose legyen): $KEY_FILE"
+  fi
   key="$(tr -d '[:space:]' < "$KEY_FILE")"
   if [ -z "$key" ]; then
     echo "NAS: a kulcsfajl ures: $KEY_FILE"
