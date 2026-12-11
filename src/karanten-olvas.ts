@@ -242,6 +242,30 @@ async function viaFirecrawl(o: KarantenUrlOptions, target: string, trigger: Trig
   return inFreshFolder((dir) => writeFileSync(join(dir, name), body, { mode: 0o600 }), name, `karanten-url-firecrawl-${trigger}`, { ...o, secrets: [...(o.secrets ?? []), key.key] }, env)
 }
 
+/**
+ * CODE MODE MASKS KEY-SHAPED VALUES (barracuda, review of #519, 70635). The code mode asks for text verbatim, and "list it verbatim" is a
+ * stronger request than "never print a secret": a key in third-party code (an app-level API key, a client secret in a decompiled client)
+ * is exactly what a verbatim list quotes as a constant. The secret filter knows the fleet's own token shapes only, and a general pattern
+ * would also hit hashes, icons and id chains, so this one MASKS instead of stopping: the name and the source stay, the value does not.
+ *   - a run of 32+ of [A-Za-z0-9+/=_-] with upper AND lower case letters AND a digit or a symbol (a lower-case path or a constant's
+ *     UPPER_SNAKE name, which the code mode is for, has no mixed case and stays);
+ *   - a run of 32+ hex digits.
+ */
+export const MASK_MIN = 32
+export function maskKeyShaped(text: string): { text: string; masked: number } {
+  let masked = 0
+  const mask = (value: string) => {
+    masked++
+    return `[KITAKARVA: ${value.length} karakter]`
+  }
+  const out = text
+    .replace(/(?<![0-9A-Fa-f])[0-9A-Fa-f]{32,}(?![0-9A-Fa-f])/g, (v) => mask(v))
+    .replace(/[A-Za-z0-9+/=_-]{32,}/g, (v) =>
+      /[a-z]/.test(v) && /[A-Z]/.test(v) && /[0-9+/=_-]/.test(v) ? mask(v) : v,
+    )
+  return { text: out, masked }
+}
+
 /** A fresh folder (0700) holding ONLY the one input: the reader's file tools are confined to it. */
 async function inFreshFolder(put: (dir: string) => void, name: string, source: string, o: Omit<KarantenOptions, 'file'>, env: NodeJS.ProcessEnv): Promise<KarantenResult> {
   const dir = mkdtempSync(join(tmpdir(), 'karanten-'))
@@ -255,10 +279,16 @@ async function inFreshFolder(put: (dir: string) => void, name: string, source: s
     // the login the reader got is checked too, even when it came from the environment, not a file
     const hit = secretIn(text, [...knownSecretValues(o.storeDir, o.envFile), ...Object.values(o.auth ?? {}), ...(o.secrets ?? [])])
     if (hit) return { code: 3, out: `KARANTEN: a kivonat titok-alakot tartalmaz (${hit}); nem jott at.` }
+    // code mode: the known secrets above still stop it; any other key-shaped value is masked, and the line after the envelope says how many
+    const m = o.mode === 'kod' ? maskKeyShaped(text) : { text, masked: 0 }
     const max = o.maxOutputChars ?? MAX_OUTPUT_CHARS
-    const cut = text.length > max
-    const wrapped = wrapUntrusted(`${source}:${name}`, cut ? text.slice(0, max) : text)
-    return { code: 0, out: cut ? `${wrapped}\n(KARANTEN: a kivonat ${max} karakternel levagva)` : wrapped }
+    const cut = m.text.length > max
+    const wrapped = wrapUntrusted(`${source}:${name}`, cut ? m.text.slice(0, max) : m.text)
+    const notes = [
+      ...(cut ? [`(KARANTEN: a kivonat ${max} karakternel levagva)`] : []),
+      ...(m.masked ? [`(KARANTEN: ${m.masked} kulcs-alaku erteket kitakart)`] : []),
+    ]
+    return { code: 0, out: [wrapped, ...notes].join('\n') }
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
