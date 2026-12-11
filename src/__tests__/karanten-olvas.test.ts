@@ -12,7 +12,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync, mkdirSync, truncateSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { MAX_INPUT_BYTES, READER_ARGS, READER_AUTH_KEYS, READER_CANDIDATES, READER_ENV_KEYS, karantenOlvas, loadReaderAuth, readerBinary, readerFailure, safeName } from '../karanten-olvas.js'
+import { MAX_INPUT_BYTES, READER_ARGS, READER_AUTH_KEYS, READER_CANDIDATES, READER_ENV_KEYS, karantenOlvas, loadReaderAuth, maskKeyShaped, readerBinary, readerFailure, safeName } from '../karanten-olvas.js'
 
 const ROOT = join(__dirname, '..', '..')
 const GH = ['gh', 'p_', 'B'.repeat(36)].join('')
@@ -67,6 +67,21 @@ describe('what the reader is', () => {
     await karantenOlvas(opts(fakeClaude('kivonat'), input()))
     const plain = readFileSync(join(dir, 'args'), 'utf8')
     expect([/BETŰHŰEN/.test(plain), /kivonatot/.test(plain)]).toEqual([false, true])
+  })
+
+  it('KAR-MASK: code mode masks key-shaped values and still answers; a path and an UPPER_SNAKE name stay; the summary mode is unchanged', async () => {
+    const key = 'Ab3dEfGh1JkLmN0pQrStUvWxYz12345678AbCd' // 38 characters, mixed case and digits: a fake client secret
+    const sha = 'a3f5c2e1b4d6978a0c1e2f3a4b5c6d7e8f901234' // 40 hex digits
+    const path = '/api/v1/aquarium-measurements/recommendations-summary'
+    const name = 'AQUAWIZ_CLIENT_SECRET_FROM_THE_ENVIRONMENT'
+    const m = maskKeyShaped(`client_secret = "${key}"; commit ${sha}; GET ${path}; env ${name}`)
+    expect([m.masked, m.text.includes(key), m.text.includes(sha), m.text.includes(path), m.text.includes(name)]).toEqual([2, false, false, true, true])
+    expect(m.text).toContain('[KITAKARVA: 38 karakter]')
+    const answer = `- POST /oauth/token, torzs: client_id, client_secret (konstans: ${key})`
+    const r = await karantenOlvas(opts(fakeClaude(answer), input('api.py', 'x'), { mode: 'kod' }))
+    expect([r.code, r.out.includes(key), r.out.includes('[KITAKARVA: 38 karakter]'), r.out.includes('(KARANTEN: 1 kulcs-alaku erteket kitakart)')]).toEqual([0, false, true, true])
+    const plain = await karantenOlvas(opts(fakeClaude(answer), input()))
+    expect([plain.code, plain.out.includes(key), plain.out.includes('KITAKARVA')]).toEqual([0, true, false])
   })
 
   it('KAR-FOLDER: the reader runs in a fresh folder that holds ONLY the copy, not the original folder; the folder is gone afterwards', async () => {
