@@ -19,7 +19,8 @@ WHAT IT DOES:
 Only channel types 11 and 12 (public and private thread) are touched; a channel, a forum or anything else is skipped
 and said so. A 403 on the PATCH (Discord code 50001 Missing Access or 50013 Missing Permissions) is the missing
 Manage Threads permission, not a fault of this code: it is said on its own line, and no further thread is tried (each
-would answer the same). A 429 is waited out (its retry_after, at most RETRY_WAIT_MAX seconds, RETRY_MAX times).
+would answer the same). ONE EXCEPTION (barracuda on #516): a 50001 on a PRIVATE thread (type 12) can be that thread's
+own (the bot reads it but is not a member), so it is an error for that thread and the run goes on. A 429 is waited out (its retry_after, at most RETRY_WAIT_MAX seconds, RETRY_MAX times).
 
 THE TOKEN never appears: it is read from $HOME/.claude/channels/discord/.env (DISCORD_BOT_TOKEN) of whoever runs
 this, sent only in the Authorization header, and no response body is printed (only the HTTP code and Discord's
@@ -155,6 +156,11 @@ def main(argv):
         if status == 200:
             counts["beallitva"] += 1
             print(f"BEALLITVA {line} -> elo, {WEEK} perc")
+        elif status == 403 and code == 50001 and kind == 12:
+            # a PRIVATE thread's Missing Access can be the thread's own (the bot reads it but is not a member), so it does not stop the
+            # public ones (barracuda on #516); a missing server permission shows on the next public thread or as 50013
+            counts["hiba"] += 1
+            print(f"HIBA {channel_id}: a PATCH 403, Discord-kod 50001 egy PRIVAT szalon: a bot nem tagja, vagy nincs joga; a tobbit probalom")
         elif status == 403 and code in PERMISSION_CODES:
             permission_missing = (channel_id, code)
             print(f"JOG HIANYZIK {channel_id}: 403, Discord-kod {code} ({'Missing Access' if code == 50001 else 'Missing Permissions'}). "

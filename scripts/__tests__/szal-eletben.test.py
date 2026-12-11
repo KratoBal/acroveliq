@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 # Guard for scripts/szal-eletben.py (acrobot 70328, card 9461088d). WHAT TURNS THIS RED: --nez sending a PATCH; an
 # archived or shorter-than-a-week thread not set to live and 10080; a live one-week thread patched anyway; a channel that
-# is not a thread (type 0, 15) touched; the 403 with 50001 or 50013 not named as the missing permission on its own line,
+# is not a thread (type 0, 15) touched; the 403 with 50001 (public thread) or 50013 not named as the missing permission on its own line,
+# a 50001 on a private thread stopping the public ones,
 # or a second thread tried after it, or exit not 3; another 403 called a permission problem; a 429 not waited out for its
 # retry_after (or waited past the cap); the token in the output; the ids not taken from store/discord-szalak.md.
 # The real script runs in a copy of the tree with a fake token under a fake HOME; Discord is a stub of
@@ -104,7 +105,7 @@ check("200 kilepes", r.returncode == 0, (r.returncode, r.stdout))
 check("200 beallitva", r.stdout.count("BEALLITVA") == 2, r.stdout)
 no_token("200", r, log)
 
-# 3. the 403 with 50001: named as the missing permission, nothing tried after it, exit 3; 50013 the same
+# 3. the 403 with 50001 on a public thread: named as the missing permission, nothing tried after it, exit 3; 50013 the same
 for code in (50001, 50013):
     fx3 = dict(fx, **{"PATCH " + IDS[0]: [[403, {"code": code, "message": f"tok {TOKEN}"}]], "PATCH " + IDS[2]: OK})
     r, log = run(fx3, [IDS[0], IDS[2]])
@@ -113,6 +114,14 @@ for code in (50001, 50013):
     check(f"403/{code} sor", f"JOG HIANYZIK {IDS[0]}: 403, Discord-kod {code}" in r.stdout and "Manage Threads" in r.stdout, r.stdout)
     check(f"403/{code} nem probal tovabb", calls == ["GET " + IDS[0], "PATCH " + IDS[0]], calls)
     no_token(f"403/{code}", r, log)
+
+# 3b. a 50001 on a PRIVATE thread (type 12) does not stop the public ones; a 50013 on a private one still stops
+fx3b = dict(fx, **{"PATCH " + IDS[2]: [[403, {"code": 50001}]], "PATCH " + IDS[0]: OK})
+r, log = run(fx3b, [IDS[2], IDS[0]])
+check("privat 50001 tovabb", r.returncode == 1 and "JOG HIANYZIK" not in r.stdout and "PRIVAT" in r.stdout and "BEALLITVA " + IDS[0] in r.stdout, (r.returncode, r.stdout))
+fx3c = dict(fx, **{"PATCH " + IDS[2]: [[403, {"code": 50013}]], "PATCH " + IDS[0]: OK})
+r, log = run(fx3c, [IDS[2], IDS[0]])
+check("privat 50013 megall", r.returncode == 3 and "JOG HIANYZIK " + IDS[2] in r.stdout and not any(e.get("call") == "GET " + IDS[0] for e in log), (r.returncode, r.stdout))
 
 # 4. another 403 (not a permission code) is a plain error, the next thread is still tried, exit 1
 fx4 = dict(fx, **{"PATCH " + IDS[0]: [[403, {"code": 50024}]], "PATCH " + IDS[2]: OK})
