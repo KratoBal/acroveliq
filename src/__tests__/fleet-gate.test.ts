@@ -81,6 +81,8 @@ function world(host: string) {
   "exec ${API}-120000 env") printf '%s\\n' MEDUSA_ADMIN_URL=https://admin.example SECRET_KEY=titkos-ertek MEDUSA_PROJECTION_SCHEDULE_ENABLED=true ;;
   *" psql -X -q "*) cat > "${sql}"; echo sor ;;
   "logs --timestamps --tail "*) echo "2026-10-14T06:00:00Z naplo-sor"; echo "2026-10-14T06:00:01Z hiba-sor" >&2; if [ -f "${dir}/extra-out" ]; then cat "${dir}/extra-out"; fi; if [ -f "${dir}/extra-err" ]; then cat "${dir}/extra-err" >&2; fi ;;
+  "ps -a -q") if [ -f "${dir}/no-containers" ]; then :; else printf '%s\\n' aaa111 bbb222 ccc333 ddd444; fi ;;
+  "inspect --format {{slice .Name 1}}|{{.HostConfig.RestartPolicy.Name}}|{{.HostConfig.RestartPolicy.MaximumRetryCount}}|{{.State.Running}} "*) printf '%s\\n' 'api-1|always|0|true' 'web-1|unless-stopped|0|true' 'coolify-db|no|0|true' 'helper||0|false' ;;
   "inspect --format "*) echo "/api-1|api:abcdef0|sha256:0123456789abcdef|2026-10-14T05:00:00Z|2026-10-14T05:01:00Z|running|0|-" ;;
   "exec -i -w /app -e APPLY="?" ${API}-120000 node --input-type=module -e "*) cat > "${data}"; echo szinkron ;;
   # the initdb's temporary server answers on the socket only: there the probe
@@ -1402,5 +1404,40 @@ describe('fleet-gate: frissites-* (the supervised night update)', () => {
     writeFileSync(join(w.dir, 'fleet-frissites-apt-2026-12-12.log'), 'APT-DIAGNOZIS-TITOK\n')
     const out = u8(w.run('frissites-allapot').out)
     expect([out.includes('fo-naplo-sor'), out.includes('APT-DIAGNOZIS-TITOK')]).toEqual([true, false])
+  })
+})
+
+// restart-policy: the read-only question before a reboot (acrobot 70437). WHAT TURNS THIS RED: the operation taking an argument; a
+// template other than the fixed one (an Env, a Mount or a Label reaching the output); the container list not coming from docker
+// itself; the summary of frissites-allapot counting wrong or sharing the log's line.
+describe('fleet-gate: restart-policy', () => {
+  const TEMPLATE = '{{slice .Name 1}}|{{.HostConfig.RestartPolicy.Name}}|{{.HostConfig.RestartPolicy.MaximumRetryCount}}|{{.State.Running}}'
+  it('GATE-RESTART-POLICY: one line per container from a fixed template, on both hosts, with the ids docker itself listed', () => {
+    for (const host of [PROD, STAGE]) {
+      const w = world(host)
+      const r = w.run('restart-policy')
+      expect([r.code, r.out.trim().split('\n')], host).toEqual([0, ['api-1|always|0|true', 'web-1|unless-stopped|0|true', 'coolify-db|no|0|true', 'helper||0|false']])
+      const docker = r.calls.filter((c) => c.startsWith('docker'))
+      expect(docker).toEqual(['docker [ps] [-a] [-q]', `docker [inspect] [--format] [${TEMPLATE}] [aaa111] [bbb222] [ccc333] [ddd444]`])
+      expect(r.calls.some((c) => c.includes('allow') || c.includes('restart-policy'))).toBe(true)
+    }
+  })
+
+  it('GATE-RESTART-POLICY-ARG: an argument is refused and docker is never reached; no container is an empty answer, not an error', () => {
+    const w = world(PROD)
+    const withArg = w.run('restart-policy api')
+    expect([withArg.code, withArg.calls.filter((c) => c.startsWith('docker'))]).toEqual([2, []])
+    writeFileSync(join(w.dir, 'no-containers'), '')
+    const none = w.run('restart-policy')
+    expect([none.code, none.out, none.calls.filter((c) => c.startsWith('docker'))]).toEqual([0, '', ['docker [ps] [-a] [-q]']])
+  })
+
+  it('GATE-RESTART-POLICY-OSSZESITES: frissites-allapot ends with its own line: how many containers, how many without a restart policy', () => {
+    const w = world(PROD)
+    const out = Buffer.from(w.run('frissites-allapot').out, 'latin1').toString('utf-8')
+    const last = out.trim().split('\n').at(-1)
+    expect(last).toBe("--- konténerek: 4 összesen, 2 újraindítási szabály nélkül ('no' vagy üres; a sorok: restart-policy)")
+    // a separate line: the log tail is above it
+    expect(out.split('\n').filter((l) => l.startsWith('--- konténerek')).length).toBe(1)
   })
 })

@@ -43,6 +43,7 @@ akkor az éles, ha a próba-sor (lent) minden sora zöld rajta.
 | `backup-put dump <adatbázis> <dátum> [del] <sha256>`, `backup-put docstore <dátum> full\|diff\|lista <sha256>` | a stdin előbb ideiglenes fájlba, és csak akkor lesz a `~/backups/tavoli/` alatti végleges másolat, ha a sha256-ja a forrásé; eltérésnél törli és hibával lép ki. Csak a mai vagy a tegnapi dátum, legfeljebb 2 GB, és csak ha a lemezen a korlát kétszerese szabad; meglévőt soha nem ír felül | a másik gép |
 | `backup-prune` | (a `.part` fájlokat egy nap után is törli) a dumpok 14, a dokumentumtár napi különbségei (és a váltás előtti napi csomagok) 7, a heti teljes csomagjai és a listák 14 nap után törlődnek: amíg egy különbség megvan, a teljese is | mindkettő |
 | `frissites-jovahagy <ÉÉÉÉ-HH-NN>`, `frissites-visszavon`, `frissites-allapot` | a felügyelt éjszakai frissítés jóváhagyás-jelölője (lent, „Éjszakai frissítés”): `frissites-jovahagy` egy fájlt ír atomikusan (ideiglenes fájl, majd átnevezés) a `/var/lib/fleet-frissites/jovahagyas` útra, de CSAK a mai vagy a holnapi budapesti dátummal; `frissites-visszavon` törli a jelölőt; `frissites-allapot` kiírja a jelölőt és a napló (`/var/log/fleet-frissites.log`) utolsó 40 sorát. A kapu semmit nem frissít és nem indít újra: azt a root időzítő szkript teszi, a jelölő alapján | mindkettő |
+| `restart-policy` | CSAK olvasás, argumentum nélkül: minden konténerről (futóról és álló konténerről is) egy sor `név\|RestartPolicy.Name\|MaximumRetryCount\|fut-e`, rögzített `docker inspect --format` sablonnal, a konténer-azonosítókat a `docker ps -a -q` adja (a hívó semmije nem jut a dockerig; Env, Mount és Label nincs benne). Egy újraindítás (pl. az éjszakai frissítés) előtt ebből látszik, melyik konténer NEM jön vissza magától (`no` vagy üres szabály). A `frissites-allapot` végén külön sorban az összesítés | mindkettő |
 
 A konténert a kapu a neve **elejéből** oldja fel (a Coolify az alkalmazás uuid-jával kezdi), a
 futók közül, így egy újratelepítés után is megtalálja.
@@ -553,7 +554,7 @@ install -o root -g root -m 0644 /tmp/quote-templates-sync.mjs /usr/local/lib/fle
 install -o root -g root -m 0755 /tmp/naplo-szuro.py /usr/local/lib/fleet-gate/naplo-szuro
 install -o root -g root -m 0755 /tmp/docstore-csomag.py /usr/local/lib/fleet-gate/docstore-csomag
 install -o root -g root -m 0755 /tmp/docstore-visszaallit.py /usr/local/lib/fleet-gate/docstore-visszaallit
-echo '8ac74adf291b0a9a680665c1d9c0c861ba09e970a46031c6446cda25359182fe  /usr/local/sbin/fleet-gate' | sha256sum -c
+echo '9b46501b71fecc2ac6960cec0cc58230c1f6170057afbe72e8d1b11d603b1360  /usr/local/sbin/fleet-gate' | sha256sum -c
 echo 'd958d5a4050ebbf52610ca70f3574a3e572bf349751fbd7b011411a68a322834  /usr/local/lib/fleet-gate/quote-templates-sync.mjs' | sha256sum -c
 echo '0508545f523d15461b0e9224fcc626f4ad51c09d3a127f2bdd042f6ad0752caa  /usr/local/lib/fleet-gate/naplo-szuro' | sha256sum -c
 echo 'd91fb3d777553d9b8a928e8dadc215a0b479a5c8b93d8c61f9d78b86ac2effdb  /usr/local/lib/fleet-gate/docstore-csomag' | sha256sum -c
