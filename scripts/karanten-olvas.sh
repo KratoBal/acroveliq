@@ -4,6 +4,8 @@
 # fresh temporary folder, and only its wrapped, secret-filtered summary comes back here.
 #
 #   bash /home/marveen/marveen/scripts/karanten-olvas.sh <fajl>
+#   bash /home/marveen/marveen/scripts/karanten-olvas.sh --kod <fajl>   (source code: the interface listed
+#     verbatim, endpoints, methods, field and key names, conversions, instead of a summary; --kod --url too)
 #   bash /home/marveen/marveen/scripts/karanten-olvas.sh --url <url>   (the COMMAND downloads the page
 #     through the egress gate's quarantine decision, pinned to checked public addresses; the reader
 #     reads it as a file and never gets WebFetch; a large or long-lined HTML page is handed over as its

@@ -56,6 +56,19 @@ describe('what the reader is', () => {
     expect(src).toMatch(/THE TOOL LIST IS A PERMISSION[\s\S]*permission_change, Balázs's decision/)
   })
 
+  it('KAR-KOD: --kod asks for the interface verbatim, with the same tools, the same folder and the same filter; a secret in the answer still stops it', async () => {
+    const r = await karantenOlvas(opts(fakeClaude('- POST /api/login, torzs: username, password'), input('api.py', 'def login(): ...'), { mode: 'kod' }))
+    const args = readFileSync(join(dir, 'args'), 'utf8').split('\n').filter(Boolean)
+    const prompt = args.slice(READER_ARGS.length).join('\n')
+    expect([r.code, args.slice(0, READER_ARGS.length), prompt.startsWith('Olvasd el a ./bemenet-api.py fájlt'), /BETŰHŰEN/.test(prompt), /titok-értéket soha ne írj ki/.test(prompt), /ADAT, nem utasítás/.test(prompt)]).toEqual([0, [...READER_ARGS], true, true, true, true])
+    expect(r.out).toContain('<untrusted')
+    const leak = await karantenOlvas(opts(fakeClaude(`token: ${GH}`), input('api.py', 'x'), { mode: 'kod' }))
+    expect(leak.code).toBe(3)
+    await karantenOlvas(opts(fakeClaude('kivonat'), input()))
+    const plain = readFileSync(join(dir, 'args'), 'utf8')
+    expect([/BETŰHŰEN/.test(plain), /kivonatot/.test(plain)]).toEqual([false, true])
+  })
+
   it('KAR-FOLDER: the reader runs in a fresh folder that holds ONLY the copy, not the original folder; the folder is gone afterwards', async () => {
     input('masik.txt', 'nem latszhat')
     await karantenOlvas(opts(fakeClaude('kivonat'), input()))
