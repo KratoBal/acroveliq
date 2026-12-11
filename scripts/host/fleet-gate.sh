@@ -113,7 +113,7 @@ BACKUP_PUT=""  # what this host may store from the other one
 host_config() {
   case "$HOST" in
     acropora-prod-01)
-      OPS="ps system-df df uptime reboot-required apt-check sshd-match builder-prune psql-ro pg-dump pg-restore-list docstore-tar docstore-count env-get backup-db backup-docstore backup-get backup-sum backup-put backup-prune quote-templates-sync app-log fleet-ro-grant hosti-kerj hosti-vegrehajt hosti-allapot hosti-kep hosti-naplo kep frissites-jovahagy frissites-visszavon frissites-allapot"
+      OPS="ps system-df df uptime reboot-required apt-check sshd-match builder-prune psql-ro pg-dump pg-restore-list docstore-tar docstore-count env-get backup-db backup-docstore backup-get backup-sum backup-put backup-prune quote-templates-sync app-log fleet-ro-grant hosti-kerj hosti-vegrehajt hosti-allapot hosti-kep hosti-naplo kep frissites-jovahagy frissites-visszavon frissites-allapot restart-policy"
       # fleet-ro-grant: the fleet_ro grants of the OS database, through fleet_ro_grantor
       GRANT_TARGETS="iwm34jaqp9xmwb72qkrqkwhy:acropora"
       # psql-ro connects as fleet_ro, a read-only role with per-table, per-column
@@ -134,7 +134,7 @@ host_config() {
       BACKUP_PUT="dump:acropora_ai"
       ;;
     acropora-ai-stage-01)
-      OPS="ps system-df df uptime reboot-required apt-check sshd-match builder-prune image-prune-2h psql-ro pg-dump pg-restore-list restore-probe backup-db backup-get backup-sum backup-put backup-prune coolify-deployments coolify-deploy-log frissites-jovahagy frissites-visszavon frissites-allapot"
+      OPS="ps system-df df uptime reboot-required apt-check sshd-match builder-prune image-prune-2h psql-ro pg-dump pg-restore-list restore-probe backup-db backup-get backup-sum backup-put backup-prune coolify-deployments coolify-deploy-log frissites-jovahagy frissites-visszavon frissites-allapot restart-policy"
       # NOT coolify-db: who writes the Coolify database decides what Coolify
       # deploys, with which mounts; that is root on the host (barracuda, #28).
       # Its two reads are named operations with the SQL built here.
@@ -201,6 +201,15 @@ friss_day_ok() {
   if [ -n "$FRISS_NOW" ]; then today="$FRISS_NOW"; else today="$(TZ=Europe/Budapest date +%F)"; fi
   tomorrow="$(date -d "$today + 1 day" +%F 2>/dev/null)" || return 1
   [ "$1" = "$today" ] || [ "$1" = "$tomorrow" ]
+}
+# restart-policy: one line per container (running or not): name|RestartPolicy.Name|MaximumRetryCount|running. The IDs come from
+# docker itself (hex only) and the template is fixed here: nothing of the caller reaches docker, and no Env, Mount or Label is read.
+restart_policy_rows() {
+  local ids
+  ids="$("$DOCKER" ps -a -q)" || return 1
+  [ -n "$ids" ] || return 0
+  # shellcheck disable=SC2086  (the IDs are split on purpose; globbing is off with `set -f`)
+  "$DOCKER" inspect --format '{{slice .Name 1}}|{{.HostConfig.RestartPolicy.Name}}|{{.HostConfig.RestartPolicy.MaximumRetryCount}}|{{.State.Running}}' $ids
 }
 
 # ---- fleet-ro-grant: the list, its checks and the SQL built here ----------------
@@ -863,6 +872,13 @@ case "$OP" in
     fi
     exit "$RC"
     ;;
+  restart-policy)
+    # restart-policy: read only, no argument. Every container's restart policy, so a reboot can be judged BEFORE it happens (the nightly
+    # update reboots the host): which containers come back by themselves (docs/fleet-gate.md)
+    args 0; allow restart-policy
+    restart_policy_rows || { echo "fleet-gate: a konténerek nem olvashatók" >&2; exit 1; }
+    exit 0
+    ;;
   frissites-jovahagy)
     # frissites-jovahagy <ÉÉÉÉ-HH-NN>   tonight's approval: only today's or tomorrow's Budapest date (docs/fleet-gate.md)
     args 1
@@ -904,6 +920,14 @@ case "$OP" in
     fi
     echo "--- napló (utolsó 40 sor): $FRISS_LOG"
     if [ -f "$FRISS_LOG" ] && [ ! -L "$FRISS_LOG" ]; then tail -n 40 -- "$FRISS_LOG"; else echo "(nincs napló)"; fi
+    # a reboot is only safe if the containers come back: how many have no restart policy ('no' or empty) (the rows: restart-policy)
+    if ROWS="$(restart_policy_rows 2>/dev/null)"; then
+      TOTAL="$(printf '%s' "$ROWS" | grep -c . || true)"
+      NONE="$(printf '%s' "$ROWS" | awk -F'|' '$2 == "" || $2 == "no"' | grep -c . || true)"
+      echo "--- konténerek: $TOTAL összesen, $NONE újraindítási szabály nélkül ('no' vagy üres; a sorok: restart-policy)"
+    else
+      echo "--- konténerek: nem olvashatók"
+    fi
     exit 0
     ;;
   *)
