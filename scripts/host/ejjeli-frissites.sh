@@ -21,6 +21,12 @@
 # exists. The log is /var/log/fleet-frissites.log (0644): a timestamp, the result, the number of
 # packages upgraded, the exit codes and whether the host rebooted.
 #
+# BEFORE THE UPDATE (acrobot 70421, barracuda's review of #517): `dpkg --audit` must be clean. A half-installed or
+# half-configured package means a run on a broken package database: it logs, does nothing, the marker stays consumed.
+# THE APT OUTPUT stays on the host: the last 200 lines of `apt-get update` and of `apt-get upgrade` go to
+# /var/log/fleet-frissites-apt-<day>.log (0600, root): the diagnosis file. The gate's `frissites-allapot` reads only the main
+# log, never this one.
+#
 # WHAT IT NEVER DOES: take a path, a command or a date from anything but the marker's date check;
 # reboot without reboot-required; remove a package; run twice for one marker.
 #
@@ -40,6 +46,10 @@ MARKER_MAX_BYTES=64
 LOG=/var/log/fleet-frissites.log
 APT_GET=/usr/bin/apt-get
 FUSER=/usr/bin/fuser
+DPKG=/usr/bin/dpkg
+# the diagnosis file of the day: the tail of apt's own output, root only (the fleet's `frissites-allapot` never reads it)
+APT_LOG_PREFIX=/var/log/fleet-frissites-apt-
+APT_LOG_TAIL_LINES=200
 SYSTEMCTL=/usr/bin/systemctl
 REBOOT_FILE=/var/run/reboot-required
 # the locks apt and dpkg take; a held one means another package run is on
@@ -97,15 +107,37 @@ for lockfile in $LOCK_FILES; do
   fi
 done
 
+# a half-installed package is a broken database: nothing runs on it (`dpkg --audit` prints the broken ones, and nothing when clean)
+AUDIT_OUT="$("$DPKG" --audit 2>&1)"
+AUDIT_RC=$?
+if [ -n "$AUDIT_OUT" ] || [ "$AUDIT_RC" -ne 0 ]; then
+  note "a dpkg --audit nem tiszta (kilepesi kod $AUDIT_RC, $(printf '%s\n' "$AUDIT_OUT" | grep -c .) sor): nem frissitek, a jovahagyas elfogyott, ujrainditas: nem"
+  exit 0
+fi
+
+# the diagnosis file: created 0600 root before anything is written to it
+APT_LOG="$APT_LOG_PREFIX$TODAY.log"
+( umask 077; : >> "$APT_LOG" ) 2>/dev/null
+chmod 0600 -- "$APT_LOG" 2>/dev/null || true
+apt_note() {
+  # $1 title, $2 exit code, $3 the output: only its tail is kept
+  {
+    printf '== %s (%s, kilepesi kod %s) ==\n' "$1" "$(date '+%F %T %z')" "$2"
+    printf '%s\n' "$3" | tail -n "$APT_LOG_TAIL_LINES"
+  } >> "$APT_LOG" 2>/dev/null || true
+}
+
 export DEBIAN_FRONTEND=noninteractive
-"$APT_GET" update >/dev/null 2>&1
+UPDATE_OUT="$("$APT_GET" update 2>&1)"
 UPDATE_RC=$?
+apt_note "apt-get update" "$UPDATE_RC" "$UPDATE_OUT"
 if [ "$UPDATE_RC" -ne 0 ]; then
   note "apt-get update hiba: kilepesi kod $UPDATE_RC, nem frissitek, ujrainditas: nem"
   exit 0
 fi
 UPGRADE_OUT="$("$APT_GET" -y -o Dpkg::Options::=--force-confold --with-new-pkgs upgrade 2>&1)"
 UPGRADE_RC=$?
+apt_note "apt-get upgrade" "$UPGRADE_RC" "$UPGRADE_OUT"
 UPGRADED="$(printf '%s\n' "$UPGRADE_OUT" | sed -n 's/^\([0-9][0-9]*\) upgraded.*/\1/p' | tail -n 1)"
 [ -n "$UPGRADED" ] || UPGRADED="ismeretlen"
 if [ "$UPGRADE_RC" -ne 0 ]; then

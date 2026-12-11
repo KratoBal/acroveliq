@@ -32,6 +32,11 @@ type Options = {
   rebootRequired?: boolean
   /** the user the marker must belong to */
   owner?: string
+  /** what `dpkg --audit` prints (empty: a clean database) and its exit code */
+  auditOut?: string
+  auditRc?: number
+  /** how many lines apt-get prints before its summary (the diagnosis file keeps the last 200 of each command) */
+  aptLines?: number
 }
 
 function world(options: Options = {}) {
@@ -56,6 +61,8 @@ function world(options: Options = {}) {
     `printf 'apt-get' >> "${calls}"; for a in "$@"; do printf ' [%s]' "$a" >> "${calls}"; done
 if [ -e "${marker}" ]; then printf ' marker=elo' >> "${calls}"; else printf ' marker=nincs' >> "${calls}"; fi
 echo >> "${calls}"
+verb=update; case " $* " in *" upgrade "*) verb=upgrade ;; esac
+for i in $(seq 1 ${options.aptLines ?? 1}); do echo "apt-sor-$verb-$i"; done
 case "$1" in
   update) exit ${options.updateRc ?? 0} ;;
   *) echo "Reading package lists..."; echo "3 upgraded, 1 newly installed, 0 to remove and 0 not upgraded."; exit ${options.upgradeRc ?? 0} ;;
@@ -64,6 +71,8 @@ esac`,
   const held = (options.held ?? []).map((i) => `"${locks[i]}"`).join(' ')
   const fuser = stub('fuser', `for h in ${held}; do [ "$h" = "$2" ] && exit 0; done; exit 1`)
   const systemctl = stub('systemctl', `echo "systemctl $*" >> "${calls}"`)
+  const dpkg = stub('dpkg', `echo "dpkg $*" >> "${calls}"\n${options.auditOut ? `printf '%s\\n' "${options.auditOut}"` : ':'}\nexit ${options.auditRc ?? 0}`)
+  const aptLogPrefix = join(dir, 'fleet-frissites-apt-')
   if (options.rebootRequired) writeFileSync(reboot, '')
   const env = join(dir, 'test.env')
   writeFileSync(
@@ -76,6 +85,8 @@ esac`,
       `APT_GET=${apt}`,
       `FUSER=${fuser}`,
       `SYSTEMCTL=${systemctl}`,
+      `DPKG=${dpkg}`,
+      `APT_LOG_PREFIX=${aptLogPrefix}`,
       `REBOOT_FILE=${reboot}`,
       `LOCK_FILES="${locks.join(' ')}"`,
       `TODAY=${TODAY}`,
@@ -90,7 +101,7 @@ esac`,
       log: existsSync(log) ? readFileSync(log, 'utf-8') : '',
     }
   }
-  return { dir, marker, run, log, locks }
+  return { dir, marker, run, log, locks, aptLog: `${aptLogPrefix}${TODAY}.log` }
 }
 
 describe('ejjeli-frissites: no approval, no work', () => {
@@ -155,6 +166,7 @@ describe('ejjeli-frissites: with today\'s approval', () => {
     const first = w.run()
     expect(first.code).toBe(0)
     expect(first.calls).toEqual([
+      'dpkg --audit',
       'apt-get [update] marker=nincs',
       'apt-get [-y] [-o] [Dpkg::Options::=--force-confold] [--with-new-pkgs] [upgrade] marker=nincs',
     ])
@@ -168,7 +180,7 @@ describe('ejjeli-frissites: with today\'s approval', () => {
   it('MARKER-ALAK: the date without a line end is accepted too', () => {
     const w = world()
     writeFileSync(w.marker, TODAY)
-    expect(w.run().calls.length).toBe(2)
+    expect(w.run().calls.filter((c) => c.startsWith('apt-get')).length).toBe(2)
   })
 
   it('NINCS-REBOOT: without reboot-required the host does not reboot', () => {
@@ -202,7 +214,7 @@ describe('ejjeli-frissites: with today\'s approval', () => {
     const w = world({ updateRc: 100, rebootRequired: true })
     writeFileSync(w.marker, `${TODAY}\n`)
     const r = w.run()
-    expect(r.calls).toEqual(['apt-get [update] marker=nincs'])
+    expect(r.calls).toEqual(['dpkg --audit', 'apt-get [update] marker=nincs'])
     expect(r.log).toContain('apt-get update hiba: kilepesi kod 100')
   })
 
@@ -221,5 +233,54 @@ describe('ejjeli-frissites: with today\'s approval', () => {
     expect(statSync(w.log).mode & 0o777).toBe(0o644)
     for (const line of readFileSync(w.log, 'utf-8').trim().split('\n'))
       expect(line).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} [+-]\d{4} \S/)
+  })
+})
+
+describe('ejjeli-frissites: the package database and the diagnosis file', () => {
+  it('AUDIT: a half-installed package (dpkg --audit prints something, or fails) stops before apt, with no reboot; the marker stays consumed', () => {
+    for (const options of [
+      { auditOut: 'The following packages are only half-installed: foo' },
+      { auditRc: 1 },
+    ] as Options[]) {
+      const w = world({ ...options, rebootRequired: true })
+      writeFileSync(w.marker, `${TODAY}\n`)
+      const r = w.run()
+      expect([r.code, r.calls, existsSync(w.marker)], JSON.stringify(options)).toEqual([0, ['dpkg --audit'], false])
+      expect(r.log).toContain('a dpkg --audit nem tiszta')
+      expect(r.log).toContain('ujrainditas: nem')
+    }
+  })
+
+  it('AUDIT-TISZTA: a clean audit lets the update run', () => {
+    const w = world()
+    writeFileSync(w.marker, `${TODAY}\n`)
+    expect(w.run().calls.filter((c) => c.startsWith('apt-get')).length).toBe(2)
+  })
+
+  it('APT-NAPLO: the last 200 lines of each apt command go to a 0600 file of the day, and not to the main log', () => {
+    const w = world({ aptLines: 300 })
+    writeFileSync(w.marker, `${TODAY}\n`)
+    const r = w.run()
+    const text = readFileSync(w.aptLog, 'utf-8')
+    expect(statSync(w.aptLog).mode & 0o777).toBe(0o600)
+    expect(text).toContain('== apt-get update')
+    expect(text).toContain('== apt-get upgrade')
+    const update = text.split('== apt-get upgrade')[0]!
+    expect([update.includes('apt-sor-update-300'), update.includes('apt-sor-update-101'), update.includes('apt-sor-update-100')]).toEqual([true, true, false])
+    // apt printed 300 lines and then 2 summary lines: the last 200 are 198 of the 300 plus the 2
+    const upgrade = text.split('== apt-get upgrade')[1]!
+    expect([upgrade.split('\n').filter((l) => l.startsWith('apt-sor-upgrade-')).length, upgrade.includes('apt-sor-upgrade-103'), upgrade.includes('apt-sor-upgrade-102')]).toEqual([198, true, false])
+    expect(text).toContain('3 upgraded, 1 newly installed')
+    expect(r.log, 'the main log is the fleet\'s: no apt output in it').not.toContain('apt-sor-')
+  })
+
+  it('APT-NAPLO-HIBA: a failed update still leaves its output in the diagnosis file', () => {
+    const w = world({ updateRc: 100, aptLines: 3 })
+    writeFileSync(w.marker, `${TODAY}\n`)
+    w.run()
+    const text = readFileSync(w.aptLog, 'utf-8')
+    expect(text).toContain('apt-sor-update-3')
+    expect(text).toContain('kilepesi kod 100')
+    expect(text).not.toContain('== apt-get upgrade')
   })
 })

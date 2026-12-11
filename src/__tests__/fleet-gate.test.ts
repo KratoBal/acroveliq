@@ -1395,4 +1395,12 @@ describe('fleet-gate: frissites-* (the supervised night update)', () => {
     expect(u8(w.run('frissites-allapot').out)).toContain('szimbolikus link')
     expect(w.run('frissites-allapot extra').code).toBe(2)
   })
+
+  it('GATE-FRISS-APT: frissites-allapot never prints the root-only apt diagnosis file next to the log', () => {
+    const w = world(PROD)
+    writeFileSync(w.frissLog, 'fo-naplo-sor\n')
+    writeFileSync(join(w.dir, 'fleet-frissites-apt-2026-12-12.log'), 'APT-DIAGNOZIS-TITOK\n')
+    const out = u8(w.run('frissites-allapot').out)
+    expect([out.includes('fo-naplo-sor'), out.includes('APT-DIAGNOZIS-TITOK')]).toEqual([true, false])
+  })
 })
