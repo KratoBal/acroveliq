@@ -1,0 +1,17 @@
+[Unit]
+Description=Fleet night update: apt upgrade and, only if required, a reboot, on the fleet's per-day approval
+# nothing in this unit starts the update by itself: the script does nothing without today's marker
+# (/var/lib/fleet-frissites/jovahagyas, written through the fleet-gate)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+ExecStart=/usr/local/sbin/fleet-ejjeli-frissites
+Nice=10
+# a stuck apt must not hold the night for ever
+TimeoutStartSec=2h
+# no sandboxing options on purpose: apt and the packages' maintainer scripts need the host's whole view (a ProtectSystem or
+# NoNewPrivileges here would break a postinst that restarts a service or drops privileges)

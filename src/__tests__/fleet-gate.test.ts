@@ -24,7 +24,7 @@
 //     of the last applied list, or more than its cap in one run; the expiry day not alive through itself.
 import { describe, it, expect, afterAll } from 'vitest'
 import { spawnSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { createHash } from 'node:crypto'
@@ -92,6 +92,10 @@ function world(host: string) {
   *) echo "UNEXPECTED" >&2; exit 99 ;;
 esac`,
   )
+  // frissites-*: the marker directory (the fleet user's own, as in production), the log and a fixed Budapest "today"
+  const friss = join(dir, 'friss')
+  mkdirSync(friss)
+  const frissLog = join(dir, 'fleet-frissites.log')
   const env = join(dir, 'test.env')
   writeFileSync(
     env,
@@ -115,6 +119,10 @@ esac`,
       `LOG_FILTER=${join(process.cwd(), 'scripts', 'host', 'naplo-szuro.py')}`,
       // the document store's packer (card 976dd43f): the real one, from this tree
       `DOCSTORE_PACK=${join(process.cwd(), 'scripts', 'host', 'docstore-csomag.py')}`,
+      `FRISS_DIR=${friss}`,
+      `FRISS_MARKER=${join(friss, 'jovahagyas')}`,
+      `FRISS_LOG=${frissLog}`,
+      `FRISS_NOW=2026-12-11`,
       `export TMPDIR=${tmp}`,
     ].join('\n') + '\n',
   )
@@ -128,7 +136,7 @@ esac`,
     writeFileSync(log, '')
     return { code: r.status, out: r.stdout.toString('latin1'), err: r.stderr.toString(), calls }
   }
-  return { dir, run, sql, data, prog, lib, tmp, backups: join(dir, 'backups'), store: join(store, 'document-store') }
+  return { dir, run, sql, data, prog, lib, tmp, friss, frissLog, backups: join(dir, 'backups'), store: join(store, 'document-store') }
 }
 
 const sha = (text: string) => createHash('sha256').update(Buffer.from(text, 'latin1')).digest('hex')
@@ -1111,6 +1119,33 @@ describe('fleet-gate: the install step', () => {
   })
 })
 
+describe('fleet-gate: the night update install step', () => {
+  it('GATE-FRISS-SHA: the three sha256 -c lines of the night update are the sha256 of the files in this tree', () => {
+    const docs = readFileSync(join(process.cwd(), 'docs', 'fleet-ejjeli-frissites.md'), 'utf-8')
+    const fileSha = (rel: string) => createHash('sha256').update(readFileSync(join(process.cwd(), rel))).digest('hex')
+    expect(
+      [
+        docs.includes(`echo '${fileSha('scripts/host/ejjeli-frissites.sh')}  /usr/local/sbin/fleet-ejjeli-frissites' | sha256sum -c`),
+        docs.includes(`echo '${fileSha('scripts/host/ejjeli-frissites.service')}  /etc/systemd/system/fleet-ejjeli-frissites.service' | sha256sum -c`),
+        docs.includes(`echo '${fileSha('scripts/host/ejjeli-frissites.timer')}  /etc/systemd/system/fleet-ejjeli-frissites.timer' | sha256sum -c`),
+      ],
+      'GATE-FRISS-SHA',
+    ).toEqual([true, true, true])
+  })
+
+  it('GATE-FRISS-IDOZITO: the timer is 01:30 Budapest, not persistent, no random delay; the service is root and runs the installed script', () => {
+    const timer = readFileSync(join(process.cwd(), 'scripts', 'host', 'ejjeli-frissites.timer'), 'utf-8')
+    const service = readFileSync(join(process.cwd(), 'scripts', 'host', 'ejjeli-frissites.service'), 'utf-8')
+    const lines = (text: string) => text.split('\n').filter((l) => !l.startsWith('#'))
+    expect(lines(timer)).toEqual(
+      expect.arrayContaining(['OnCalendar=*-*-* 01:30:00 Europe/Budapest', 'Persistent=false', 'RandomizedDelaySec=0', 'Unit=fleet-ejjeli-frissites.service']),
+    )
+    expect(lines(service)).toEqual(
+      expect.arrayContaining(['User=root', 'Type=oneshot', 'ExecStart=/usr/local/sbin/fleet-ejjeli-frissites']),
+    )
+  })
+})
+
 describe('fleet-gate: hosti-* (the no-command-line plan, point C)', () => {
   const COMMIT = 'c0ffee0123456789abcdef0123456789abcdef01'
   /** A prod world with the executor's client stubbed: it logs its arguments, as the gate hands them over. */
@@ -1266,5 +1301,106 @@ describe('fleet-gate: the read verbs (the no-command-line plan, point G)', () =>
   it('G-KEP-STAGE: the stage host has no kep list (the stage app names are the owner\'s data): refused, nothing runs', () => {
     const r = world(STAGE).run(`kep ${API}`)
     expect([r.code, r.calls.filter((c) => c.startsWith('docker'))]).toEqual([2, []])
+  })
+})
+
+// frissites-* : the supervised night update's three verbs. The root timer script is tested in ejjeli-frissites.test.ts.
+// WHAT TURNS THIS RED: an approval for another day than today or tomorrow (Budapest) getting through; a garbage date, an extra
+// argument or a missing directory getting through; a half-written marker (the write is a rename); the verb working through a
+// symlinked directory; visszavon removing anything but the marker; allapot printing a file that is not a small regular file.
+describe('fleet-gate: frissites-* (the supervised night update)', () => {
+  const MARKER = (w: ReturnType<typeof world>) => join(w.friss, 'jovahagyas')
+  // the harness reads stdout as latin1 (binary-safe); these verbs print UTF-8 Hungarian
+  const u8 = (out: string) => Buffer.from(out, 'latin1').toString('utf-8')
+
+  it('GATE-FRISS-JOVAHAGY: today and tomorrow are written as one line, on both hosts, with no temporary file left', () => {
+    for (const host of [PROD, STAGE]) {
+      const w = world(host)
+      const today = w.run('frissites-jovahagy 2026-12-11')
+      const tomorrow = w.run('frissites-jovahagy 2026-12-12')
+      expect([today.code, tomorrow.code], host).toEqual([0, 0])
+      expect(readFileSync(MARKER(w), 'utf-8'), 'the second one replaced the first').toBe('2026-12-12\n')
+      expect(readdirSync(w.friss), 'no temporary file').toEqual(['jovahagyas'])
+      expect(today.calls.length, 'the allow line goes to logger').toBeGreaterThan(0)
+    }
+  })
+
+  it('GATE-FRISS-DATUM: yesterday, three days on, a nonexistent day, garbage and the wrong argument count are refused and write nothing', () => {
+    const w = world(PROD)
+    const refused = [
+      'frissites-jovahagy 2026-12-10',
+      'frissites-jovahagy 2026-12-14',
+      'frissites-jovahagy 2026-12-13',
+      'frissites-jovahagy 2026-02-30',
+      'frissites-jovahagy 2026-13-01',
+      'frissites-jovahagy holnap',
+      'frissites-jovahagy 20261211',
+      'frissites-jovahagy 2026-12-11 2026-12-12',
+      'frissites-jovahagy',
+      'frissites-jovahagy 2026-12-11;reboot',
+    ]
+    const results = refused.map((c) => [c, w.run(c).code])
+    expect(results.filter(([, code]) => code !== 2), 'GATE-FRISS-DATUM').toEqual([])
+    expect(readdirSync(w.friss), 'nothing was written').toEqual([])
+  })
+
+  it('GATE-FRISS-KONYVTAR: a missing directory or a symlinked one is refused', () => {
+    const missing = world(PROD)
+    rmSync(missing.friss, { recursive: true })
+    expect(missing.run('frissites-jovahagy 2026-12-11').code).toBe(2)
+    const linked = world(PROD)
+    const real = join(linked.dir, 'real')
+    mkdirSync(real)
+    rmSync(linked.friss, { recursive: true })
+    symlinkSync(real, linked.friss)
+    expect(linked.run('frissites-jovahagy 2026-12-11').code).toBe(2)
+    expect(readdirSync(real), 'nothing reached the link target').toEqual([])
+  })
+
+  it('GATE-FRISS-VISSZAVON: removes only the marker (a symlink marker itself, never its target), and says when there is none', () => {
+    const w = world(PROD)
+    expect(u8(w.run('frissites-visszavon').out)).toContain('nincs jóváhagyás')
+    w.run('frissites-jovahagy 2026-12-11')
+    expect(existsSync(MARKER(w))).toBe(true)
+    expect(u8(w.run('frissites-visszavon').out)).toContain('törölve')
+    expect(existsSync(MARKER(w))).toBe(false)
+    const target = join(w.dir, 'important.txt')
+    writeFileSync(target, 'keep')
+    symlinkSync(target, MARKER(w))
+    expect(w.run('frissites-visszavon').code).toBe(0)
+    expect([existsSync(MARKER(w)), readFileSync(target, 'utf-8')]).toEqual([false, 'keep'])
+    expect(w.run('frissites-visszavon extra').code, 'an argument is refused').toBe(2)
+  })
+
+  it('GATE-FRISS-ALLAPOT: the marker and the last 40 log lines; a symlink, an oversized file or a missing log is named, not read', () => {
+    const w = world(STAGE)
+    const empty = w.run('frissites-allapot')
+    expect([empty.code, u8(empty.out)]).toEqual([0, expect.stringContaining('jóváhagyás: nincs')])
+    expect(u8(empty.out)).toContain('(nincs napló)')
+    w.run('frissites-jovahagy 2026-12-12')
+    writeFileSync(w.frissLog, Array.from({ length: 100 }, (_, i) => `sor ${i + 1}`).join('\n') + '\n')
+    const shown = u8(w.run('frissites-allapot').out)
+    const lines = shown.split('\n')
+    expect(shown).toContain('jóváhagyás: 2026-12-12')
+    expect(lines).toContain('sor 100')
+    expect(lines).toContain('sor 61')
+    expect(lines, 'the 41st from the end is not shown').not.toContain('sor 60')
+    // a marker that is not a small regular file is described, never printed
+    rmSync(MARKER(w))
+    writeFileSync(MARKER(w), 'x'.repeat(200))
+    expect(u8(w.run('frissites-allapot').out)).toContain('érvénytelen')
+    expect(u8(w.run('frissites-allapot').out)).not.toContain('xxxxxxxx')
+    rmSync(MARKER(w))
+    symlinkSync(join(w.dir, 'tmp'), MARKER(w))
+    expect(u8(w.run('frissites-allapot').out)).toContain('szimbolikus link')
+    expect(w.run('frissites-allapot extra').code).toBe(2)
+  })
+
+  it('GATE-FRISS-APT: frissites-allapot never prints the root-only apt diagnosis file next to the log', () => {
+    const w = world(PROD)
+    writeFileSync(w.frissLog, 'fo-naplo-sor\n')
+    writeFileSync(join(w.dir, 'fleet-frissites-apt-2026-12-12.log'), 'APT-DIAGNOZIS-TITOK\n')
+    const out = u8(w.run('frissites-allapot').out)
+    expect([out.includes('fo-naplo-sor'), out.includes('APT-DIAGNOZIS-TITOK')]).toEqual([true, false])
   })
 })

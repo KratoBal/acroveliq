@@ -1,0 +1,14 @@
+[Unit]
+Description=Fleet night update, 01:30 Budapest, only with the day's approval marker
+
+[Timer]
+# 01:30: the backups run 03:00-05:00 (the host's OS database 03:0x, the document store 03:30, Commerce 04:0x,
+# and the fleet's own jobs 03:00, 03:30, 04:10, 05:00); 01:00-02:00 is quiet.
+OnCalendar=*-*-* 01:30:00 Europe/Budapest
+# a missed night is NOT made up: the approval is for that night, and a boot later must not run it
+Persistent=false
+RandomizedDelaySec=0
+Unit=fleet-ejjeli-frissites.service
+
+[Install]
+WantedBy=timers.target

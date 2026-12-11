@@ -63,6 +63,13 @@ LOG_FILTER=/usr/local/lib/fleet-gate/naplo-szuro
 DOCSTORE_PACK=/usr/local/lib/fleet-gate/docstore-csomag
 DOCSTORE_FULL_DAYS=7   # a full is made when the newest one is older than this many days
 BACKUP_TODAY=""        # empty: today (a test sets it)
+# frissites-*: the supervised night update (docs/fleet-gate.md "Éjszakai frissítés"). The gate writes ONE marker file in a
+# directory the fleet user owns; the root timer script (ejjeli-frissites.sh) decides, from the marker alone, whether tonight's run happens.
+FRISS_DIR=/var/lib/fleet-frissites
+FRISS_MARKER="$FRISS_DIR/jovahagyas"
+FRISS_LOG=/var/log/fleet-frissites.log
+FRISS_MAX_BYTES=64
+FRISS_NOW=""           # empty: now (a test sets the Budapest "today"); see friss_day_ok
 
 # Tests only. The authorized_keys line runs the gate with no arguments and an
 # SSH client cannot add any, so this is reachable only from a shell on the host.
@@ -106,7 +113,7 @@ BACKUP_PUT=""  # what this host may store from the other one
 host_config() {
   case "$HOST" in
     acropora-prod-01)
-      OPS="ps system-df df uptime reboot-required apt-check sshd-match builder-prune psql-ro pg-dump pg-restore-list docstore-tar docstore-count env-get backup-db backup-docstore backup-get backup-sum backup-put backup-prune quote-templates-sync app-log fleet-ro-grant hosti-kerj hosti-vegrehajt hosti-allapot hosti-kep hosti-naplo kep"
+      OPS="ps system-df df uptime reboot-required apt-check sshd-match builder-prune psql-ro pg-dump pg-restore-list docstore-tar docstore-count env-get backup-db backup-docstore backup-get backup-sum backup-put backup-prune quote-templates-sync app-log fleet-ro-grant hosti-kerj hosti-vegrehajt hosti-allapot hosti-kep hosti-naplo kep frissites-jovahagy frissites-visszavon frissites-allapot"
       # fleet-ro-grant: the fleet_ro grants of the OS database, through fleet_ro_grantor
       GRANT_TARGETS="iwm34jaqp9xmwb72qkrqkwhy:acropora"
       # psql-ro connects as fleet_ro, a read-only role with per-table, per-column
@@ -127,7 +134,7 @@ host_config() {
       BACKUP_PUT="dump:acropora_ai"
       ;;
     acropora-ai-stage-01)
-      OPS="ps system-df df uptime reboot-required apt-check sshd-match builder-prune image-prune-2h psql-ro pg-dump pg-restore-list restore-probe backup-db backup-get backup-sum backup-put backup-prune coolify-deployments coolify-deploy-log"
+      OPS="ps system-df df uptime reboot-required apt-check sshd-match builder-prune image-prune-2h psql-ro pg-dump pg-restore-list restore-probe backup-db backup-get backup-sum backup-put backup-prune coolify-deployments coolify-deploy-log frissites-jovahagy frissites-visszavon frissites-allapot"
       # NOT coolify-db: who writes the Coolify database decides what Coolify
       # deploys, with which mounts; that is root on the host (barracuda, #28).
       # Its two reads are named operations with the SQL built here.
@@ -188,6 +195,13 @@ resolve() {
   deny "'$OP': nincs futó konténer ehhez: $key"
 }
 args() { [ "$NARGS" -eq "$1" ] || deny "'$OP': $1 argumentum kell, $NARGS jött"; }
+# frissites-jovahagy: is the date today or tomorrow in Europe/Budapest (the approval is given the evening before, or after midnight)
+friss_day_ok() {
+  local today tomorrow
+  if [ -n "$FRISS_NOW" ]; then today="$FRISS_NOW"; else today="$(TZ=Europe/Budapest date +%F)"; fi
+  tomorrow="$(date -d "$today + 1 day" +%F 2>/dev/null)" || return 1
+  [ "$1" = "$today" ] || [ "$1" = "$tomorrow" ]
+}
 
 # ---- fleet-ro-grant: the list, its checks and the SQL built here ----------------
 # THE BLOCKED COLUMNS (the plan's "A részletesen"): a credential column is never
@@ -848,6 +862,49 @@ case "$OP" in
         && mv -f "$STATE.tmp" "$STATE" || { echo "fleet-gate: az alkalmazott lista nem íródott ki (a szukit a régit látja)" >&2; exit 1; }
     fi
     exit "$RC"
+    ;;
+  frissites-jovahagy)
+    # frissites-jovahagy <ÉÉÉÉ-HH-NN>   tonight's approval: only today's or tomorrow's Budapest date (docs/fleet-gate.md)
+    args 1
+    D="${W[1]}"
+    [[ "$D" =~ ^20[0-9][0-9]-[01][0-9]-[0-3][0-9]$ ]] || deny "'frissites-jovahagy': a dátum ÉÉÉÉ-HH-NN alakú legyen"
+    friss_day_ok "$D" || deny "'frissites-jovahagy': csak a mai vagy a holnapi budapesti dátum fogadható el"
+    [ -d "$FRISS_DIR" ] && [ ! -L "$FRISS_DIR" ] || deny "'frissites-jovahagy': a jóváhagyás könyvtára nincs telepítve ($FRISS_DIR)"
+    # atomic: a temporary file in the same directory, then a rename over the marker (no half-written marker; -T: a file name, never a
+    # directory to move into)
+    TMPM="$FRISS_DIR/.jovahagyas.$$"
+    printf '%s\n' "$D" > "$TMPM" && mv -T -- "$TMPM" "$FRISS_MARKER" \
+      || { rm -f -- "$TMPM"; echo "fleet-gate: a jóváhagyás nem íródott ki" >&2; exit 1; }
+    allow frissites-jovahagy "$D"
+    echo "frissites-jovahagy: a jóváhagyás rögzítve ($D); a futás ezen a napon 01:30-kor (Europe/Budapest), egyszer"
+    exit 0
+    ;;
+  frissites-visszavon)
+    args 0
+    if [ -L "$FRISS_MARKER" ] || [ -f "$FRISS_MARKER" ]; then
+      rm -f -- "$FRISS_MARKER" || { echo "fleet-gate: a jóváhagyás nem törölhető" >&2; exit 1; }
+      allow frissites-visszavon torolve
+      echo "frissites-visszavon: a jóváhagyás törölve"
+    else
+      allow frissites-visszavon nincs
+      echo "frissites-visszavon: nincs jóváhagyás"
+    fi
+    exit 0
+    ;;
+  frissites-allapot)
+    args 0; allow frissites-allapot
+    if [ -L "$FRISS_MARKER" ]; then
+      echo "jóváhagyás: érvénytelen (szimbolikus link)"
+    elif [ -f "$FRISS_MARKER" ] && [ "$(stat -c %s -- "$FRISS_MARKER" 2>/dev/null || echo 99999)" -le "$FRISS_MAX_BYTES" ]; then
+      echo "jóváhagyás: $(head -c "$FRISS_MAX_BYTES" -- "$FRISS_MARKER" | tr -c 'A-Za-z0-9 ._:\n-' '?')"
+    elif [ -e "$FRISS_MARKER" ]; then
+      echo "jóváhagyás: érvénytelen (nem rendes fájl vagy túl nagy)"
+    else
+      echo "jóváhagyás: nincs"
+    fi
+    echo "--- napló (utolsó 40 sor): $FRISS_LOG"
+    if [ -f "$FRISS_LOG" ] && [ ! -L "$FRISS_LOG" ]; then tail -n 40 -- "$FRISS_LOG"; else echo "(nincs napló)"; fi
+    exit 0
     ;;
   *)
     deny "ismeretlen művelet"
