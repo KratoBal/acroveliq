@@ -53,7 +53,8 @@
 #    a lemez-figyeles kulon utemezes)
 # Utana: api -> varja a finished allapotot es az eles /health commit = S; csak akkor web es partner.
 #
-# Hasznalat:  eles-napi-felhozas.sh --kiadas   (eles futas, CSAK Balazs igenje utan, kezzel)
+# Hasznalat:  eles-napi-felhozas.sh --kiadas   (eles futas: a napi 05:30-as cron igy fut, Balazs 2026-12-13;
+#                                              kezi kiadas napkozben tovabbra is csak az o igenjere)
 #             eles-napi-felhozas.sh --nez      (csak a kapukat meri, nem telepit)
 #             eles-napi-felhozas.sh            (semmit nem mer es nem telepit: elutasit, kilepes 2)
 #
@@ -61,6 +62,8 @@
 # neki, es csak az igene utan indul. A napi 05:30-as cron sort kivettuk, de a crontab-ensure a marveen.cron-bol
 # visszairta, es 12-12-en es 12-13-an kerdes nelkul ment ki eles OS. A kapu ezert itt all, nem egy fajl hianyaban:
 # ha egy utemezo valaha argumentum nelkul inditja, a szkript nem nyul semmihez, csak naploz es szol acrobotnak.
+# Balazs 2026-12-13 08:06:41 UTC (OS szal, msg 1581583125484408953, A valasz): a NAPI HAJNALI futas ujra automatikus,
+# kerdes nelkul, acrobot utolag jelenti; a marveen.cron ezert --kiadas-sal utemezi. Napkozbeni eles kiadas elott kerdes.
 set -uo pipefail
 
 ROOT=/home/marveen/marveen
