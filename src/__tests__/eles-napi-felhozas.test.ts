@@ -164,7 +164,8 @@ describe('eles-napi-felhozas.sh', () => {
     reviewed?: string[] // the lines of migracio-atnezve.txt: <path> <sha256>
     medusa?: string
     savedMedusa?: string | null
-    live?: boolean // the real run: pins, deploys (into the stand-ins); default --nez
+    live?: boolean // the real run (--kiadas): pins, deploys (into the stand-ins); default --nez
+    args?: string[] // the script's arguments as given, instead of --kiadas or --nez
     pinRead?: { api?: string; web?: string; partner?: string } // what Coolify returns for git_commit_sha
     webAfter?: string | null // the production web's /health commit after its deploy
     smoke?: { code: number; out: string } // the Mediatar smoke's stand-in: its exit code and what it prints; default green
@@ -244,7 +245,7 @@ exit 0
     const log = join(dir, 'log.txt')
     const env: NodeJS.ProcessEnv = { ...process.env, PATH: `${bin}:${process.env.PATH}`, ELES_FELHOZAS_LOG: log, ELES_FELHOZAS_ALLAPOT: allapot, MEDIATAR_SMOKE_STANDIN: join(dir, 'smoke-standin.sh'), MEDIATAR_ELES_UTO_STANDIN: join(dir, 'uto-standin.sh') }
     delete env.FLEET_GITHUB_APP
-    const r = spawnSync('bash', [join(scripts, 'eles-napi-felhozas.sh'), ...(w.live ? [] : ['--nez'])], { env, encoding: 'utf-8' })
+    const r = spawnSync('bash', [join(scripts, 'eles-napi-felhozas.sh'), ...(w.args ?? (w.live ? ['--kiadas'] : ['--nez']))], { env, encoding: 'utf-8' })
     const lines = existsSync(log) ? readFileSync(log, 'utf-8').trim().split('\n') : ['']
     const callLines = existsSync(calls) ? readFileSync(calls, 'utf-8').trim().split('\n') : []
     return {
@@ -274,7 +275,23 @@ exit 0
     })
   })
 
-  it('ELES-FELHOZAS-WEB-KAPU: the test web on another commit, or silent about it, stops; nothing to bring up exits 0', () => {
+  // Balazs 2026-12-10: every production release needs his yes first. A cron line that comes back (crontab-ensure brought
+  // the 05:30 one back on 12-12 and 12-13) runs the script with no argument: that must touch nothing, only log and tell acrobot.
+  it('ELES-FELHOZAS-KIADAS-KELL: with no argument or an unknown one nothing is called and nothing deployed (exit 2); --kiadas deploys', () => {
+    const refused = (a: string) => `ELUTASITVA: az eles kiadashoz --kiadas kell (Balazs igenje utan, kezzel), a mereshez --nez; kapott argumentum: '${a}'`
+    const shape = (r: ReturnType<typeof run>) => ({ ...brief(r), calls: r.calls, smokeRan: r.smokeRan, toldAcrobot: r.msgs.includes('Elutasitva') })
+    const live = run({ live: true })
+    expect(
+      { none: shape(run({ args: [] })), typo: shape(run({ args: ['--kiadsa'] })), kiadas: { code: live.code, deployed: live.writes > 0, toldAcrobot: live.msgs.includes('Elutasitva') } },
+      'ELES-FELHOZAS-KIADAS-KELL',
+    ).toEqual({
+      none: { code: 2, last: refused(''), calls: ['agent-msg.sh acrobot acrobot -'], smokeRan: false, toldAcrobot: true },
+      typo: { code: 2, last: refused('--kiadsa'), calls: ['agent-msg.sh acrobot acrobot -'], smokeRan: false, toldAcrobot: true },
+      kiadas: { code: 0, deployed: true, toldAcrobot: false },
+    })
+  })
+
+  it('ELES-FELHOZAS-WEB-KAPU:the test web on another commit, or silent about it, stops; nothing to bring up exits 0', () => {
     expect({ webSilent: brief(run({ web: null })), webOther: brief(run({ web: 'c'.repeat(40) })), same: brief(run({ eles: S })) }, 'ELES-FELHOZAS-WEB-KAPU').toEqual({
       webSilent: {
         code: 1,
