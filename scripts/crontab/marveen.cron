@@ -35,10 +35,11 @@
 # /health, and the 16 model calls happen only when the AI's code or instruction text changed, or weekly. It tells
 # acrobot only on a regression or a setup failure; a clean run is one log line.
 */15 * * * * /home/marveen/marveen/scripts/ai-kerdeskeszlet-or.sh >>/home/marveen/marveen/store/ai-kerdeskeszlet-or.log 2>&1
-# The daily production rollout of Acropora OS (Balazs, 2026-11-20): api, web and partner go to the commit the test API
-# runs, only when the test web runs the same, the CI is green and every new migration is additive
-# (scripts/lib/migracio_kapu.py). Any gate that fails stops it and tells acrobot. Commerce is not part of it.
-30 5 * * * /home/marveen/marveen/scripts/eles-napi-felhozas.sh >>/home/marveen/marveen/store/eles-napi-felhozas-cron.log 2>&1
+# NO daily production rollout line here, on purpose. Balazs ruled on 2026-12-10 (Luca thread, msg 1580538114139496499)
+# that every production release needs his yes first, so scripts/eles-napi-felhozas.sh runs only by hand after it.
+# Taking the line out of the live crontab alone was not enough: crontab-ensure appends every line of THIS file that is
+# missing, so the 05:30 run came back and shipped prod unasked on 2026-12-12 and 2026-12-13. Do not put it back
+# without a new decision from him.
 # Alert paths that do not depend on the fleet (Security Baseline B59, task b59-orok-crontab, acrobot 67182): both
 # post straight to the Discord bot REST API (scripts/lib/send-discord.sh) into the fleet thread, no agent session,
 # no Claude. The disk guard: 90% reaps orphaned scratch, 95% alerts (it was a systemd timer, which never runs in
