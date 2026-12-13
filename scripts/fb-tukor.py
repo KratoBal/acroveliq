@@ -48,6 +48,11 @@ PAGE_LIMIT = 100
 MAX_PAGES = 100
 BATCH = 20
 CHANNEL = "FACEBOOK_POST"
+# A "Friss a boltbol" sor szabalya, ahogy az OS kepmasolasa (acropora-os #3477, content-mirror-image.ts): SENT, a cimke EGESZ SZOKENT
+# (utana nem betu, szam vagy alahuzas; a Python \w Unicode, tehat az ekezetes betu is szo-folytatas), legfeljebb 60 napos.
+# Itt CSAK a kiirashoz kell: az OS dont, ez a szam azt mondja meg, hany kepet varhatunk.
+FRESH_TAG = re.compile(r"#acroporafriss(?!\w)", re.IGNORECASE)
+FRESH_MAX_AGE = dt.timedelta(days=60)
 
 
 def pinned(env_name, default):
@@ -248,7 +253,11 @@ def main(argv):
         "" if not rejected else "; nem tükrözhető: " + ", ".join("%s %d" % (k, v) for k, v in sorted(rejected.items()))))
     print("TÜKRÖZENDŐ: %d tétel (kiküldött %d, ütemezett %d)" % (len(items), sent, sch))
     if with_image:
-        print("KÉP (FB_TUKOR_KEP=1): %d kiküldött posztnak van küldhető képcíme" % sum(1 for i in items if i.get("imageUrl")))
+        now = dt.datetime.now(dt.timezone.utc)
+        row = [i for i in items if i.get("imageUrl") and i["state"] == "SENT" and FRESH_TAG.search(i.get("body") or "")
+               and now - dt.datetime.strptime(i["at"], "%Y-%m-%dT%H:%M:%S.000Z").replace(tzinfo=dt.timezone.utc) <= FRESH_MAX_AGE]
+        print("KÉP (FB_TUKOR_KEP=1): %d kiküldött posztnak van küldhető képcíme; ebből a Friss a boltból sorba tartozik (#acroporafriss, legfeljebb 60 napos), ennek a képét másolja az OS: %d" % (
+            sum(1 for i in items if i.get("imageUrl")), len(row)))
     incomplete = (not pub_complete) or (not sched_complete) or bool(sched_error) or bool(rejected)
 
     if mode == "plan":
