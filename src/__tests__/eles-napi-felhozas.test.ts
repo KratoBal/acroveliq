@@ -562,7 +562,10 @@ exit 0
     })
   })
 
-  it('MARVEEN-CRON-ELES-FELHOZAS: the rollout runs daily at 05:30 from marveen.cron, and calls the gate in the repo', () => {
+  // Balazs 2026-12-10: every production release needs his yes first, so the rollout is manual and marveen.cron must NOT
+  // schedule it (crontab-ensure appends any line of that file missing from the live crontab, which brought the 05:30 run
+  // back on 12-12 and 12-13 after the live line had been taken out).
+  it('MARVEEN-CRON-ELES-FELHOZAS: marveen.cron does not schedule the rollout, and the script still calls the gate', () => {
     const live = readFileSync(join(process.cwd(), 'scripts', 'crontab', 'marveen.cron'), 'utf-8')
       .split('\n')
       .filter((l) => l.includes('eles-napi-felhozas.sh') && !l.startsWith('#'))
@@ -571,7 +574,7 @@ exit 0
       { live, script: existsSync(SCRIPT), callsGate: src.includes('"$HERE/lib/migracio_kapu.py"'), gate: existsSync(GATE) },
       'MARVEEN-CRON-ELES-FELHOZAS',
     ).toEqual({
-      live: ['30 5 * * * /home/marveen/marveen/scripts/eles-napi-felhozas.sh >>/home/marveen/marveen/store/eles-napi-felhozas-cron.log 2>&1'],
+      live: [],
       script: true,
       callsGate: true,
       gate: true,
