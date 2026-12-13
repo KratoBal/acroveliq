@@ -53,8 +53,14 @@
 #    a lemez-figyeles kulon utemezes)
 # Utana: api -> varja a finished allapotot es az eles /health commit = S; csak akkor web es partner.
 #
-# Hasznalat:  eles-napi-felhozas.sh          (eles futas)
-#             eles-napi-felhozas.sh --nez    (csak a kapukat meri, nem telepit)
+# Hasznalat:  eles-napi-felhozas.sh --kiadas   (eles futas, CSAK Balazs igenje utan, kezzel)
+#             eles-napi-felhozas.sh --nez      (csak a kapukat meri, nem telepit)
+#             eles-napi-felhozas.sh            (semmit nem mer es nem telepit: elutasit, kilepes 2)
+#
+# MIERT KELL A --kiadas: Balazs 2026-12-10 (Luca szal, msg 1580538114139496499): minden eles kiadas elott kerdes
+# neki, es csak az igene utan indul. A napi 05:30-as cron sort kivettuk, de a crontab-ensure a marveen.cron-bol
+# visszairta, es 12-12-en es 12-13-an kerdes nelkul ment ki eles OS. A kapu ezert itt all, nem egy fajl hianyaban:
+# ha egy utemezo valaha argumentum nelkul inditja, a szkript nem nyul semmihez, csak naploz es szol acrobotnak.
 set -uo pipefail
 
 ROOT=/home/marveen/marveen
@@ -97,6 +103,17 @@ health_commit() {
 try: print(json.load(sys.stdin)['application']['commit'] or '')
 except Exception: print('')"
 }
+
+# Before any network call: without --kiadas or --nez nothing is measured and nothing is deployed (see MIERT KELL A --kiadas).
+case "${1:-}" in
+  --kiadas|--nez) ;;
+  *)
+    say "ELUTASITVA: az eles kiadashoz --kiadas kell (Balazs igenje utan, kezzel), a mereshez --nez; kapott argumentum: '${1:-}'"
+    printf '%s\n' "[ELES-FELHOZAS] Elutasitva: valami --kiadas nelkul inditotta az eles felhozast (argumentum: '${1:-}'). Nem telepitett semmit. Ha ez utemezes, egy cron sor visszakerult. Naplo: store/eles-napi-felhozas.log" > "$WORK/msg.txt"
+    bash "$HERE/agent-msg.sh" acrobot acrobot - < "$WORK/msg.txt" >/dev/null 2>&1
+    exit 2
+    ;;
+esac
 
 S=$(health_commit "$TESZT_API")
 P=$(health_commit "$ELES_API")
