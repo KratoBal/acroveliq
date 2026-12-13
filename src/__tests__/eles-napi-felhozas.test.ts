@@ -579,19 +579,20 @@ exit 0
     })
   })
 
-  // Balazs 2026-12-10: every production release needs his yes first, so the rollout is manual and marveen.cron must NOT
-  // schedule it (crontab-ensure appends any line of that file missing from the live crontab, which brought the 05:30 run
-  // back on 12-12 and 12-13 after the live line had been taken out).
-  it('MARVEEN-CRON-ELES-FELHOZAS: marveen.cron does not schedule the rollout, and the script still calls the gate', () => {
+  // Balazs 2026-12-13 08:06:41 UTC (OS thread, msg 1581583125484408953): the daily 05:30 rollout runs automatically again,
+  // reported afterwards. It must carry --kiadas (without it the script refuses, #522), and it must equal the live line byte
+  // for byte (crontab-ensure matches whole lines; another spelling would be appended as a second, flagless-or-duplicate run).
+  it('MARVEEN-CRON-ELES-FELHOZAS: marveen.cron schedules the rollout daily at 05:30 with --kiadas, and the script still calls the gate', () => {
     const live = readFileSync(join(process.cwd(), 'scripts', 'crontab', 'marveen.cron'), 'utf-8')
       .split('\n')
       .filter((l) => l.includes('eles-napi-felhozas.sh') && !l.startsWith('#'))
     const src = readFileSync(SCRIPT, 'utf-8')
     expect(
-      { live, script: existsSync(SCRIPT), callsGate: src.includes('"$HERE/lib/migracio_kapu.py"'), gate: existsSync(GATE) },
+      { live, kiadas: live.every((l) => / --kiadas( |$)/.test(l)), script: existsSync(SCRIPT), callsGate: src.includes('"$HERE/lib/migracio_kapu.py"'), gate: existsSync(GATE) },
       'MARVEEN-CRON-ELES-FELHOZAS',
     ).toEqual({
-      live: [],
+      live: ['30 5 * * * /home/marveen/marveen/scripts/eles-napi-felhozas.sh --kiadas >>/home/marveen/marveen/store/eles-napi-felhozas-cron.log 2>&1'],
+      kiadas: true,
       script: true,
       callsGate: true,
       gate: true,
