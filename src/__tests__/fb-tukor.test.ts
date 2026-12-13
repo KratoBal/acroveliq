@@ -3,7 +3,8 @@
 // decide where the token goes); a PLAN that touches the OS; the OS address or the Facebook address not pinned (the live OS must not be reachable);
 // an incomplete scheduled read that still discards vanished posts, or an incomplete published read that goes on; post text in the output; a batch
 // above 20; a post that is in both lists not ending SENT; an http link sent; a second identical run that is not all `unchanged`; a refused token
-// that is not named as the mirror list's job; a missing token file that starts a run.
+// that is not named as the mirror list's job; a missing token file that starts a run; the post image (imageUrl) sent without FB_TUKOR_KEP=1,
+// sent as null instead of absent when off, sent on a scheduled item, or sent when it is not https or longer than 2000 characters.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { execFile } from 'node:child_process'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
@@ -190,6 +191,45 @@ describe('what is sent to the test OS', () => {
     expect(out).toContain('nem tükrözhető: azonosító 1')
     expect(code).toBe(1)
     expect(osLog.every((l) => l.auth === 'Bearer os-token-proba')).toBe(true)
+  })
+
+  // acrobot 71572: the post image. Today's OS refuses an unknown key (forbidNonWhitelisted), so off means the key is ABSENT, not null.
+  it('the image: published asks full_picture; FB_TUKOR_KEP=1 sends imageUrl on SENT only (https, at most 2000, else null); off, no key at all', async () => {
+    const pics = () => {
+      graph.scheduled = [sched(7)]
+      graph.published = {
+        pages: [[
+          post(20, { full_picture: 'https://scontent.example/p20.jpg' }),
+          post(21, { full_picture: 'http://scontent.example/p21.jpg' }),
+          post(22, { full_picture: `https://scontent.example/${'x'.repeat(2000)}` }),
+          post(23),
+        ]],
+        failAt: null,
+      }
+    }
+    const items = () => osLog.filter((l) => l.path === '/content/agent/mirror').flatMap((l) => l.body.items)
+    const image = (list: any[]) => Object.fromEntries(list.map((i) => [i.externalPostId, 'imageUrl' in i ? i.imageUrl : 'NINCS KULCS']))
+    reset()
+    pics()
+    const on = await run(['apply'], { FB_TUKOR_KEP: '1' })
+    const onImages = image(items())
+    const fields = Object.fromEntries(graph.requests.map((r) => [r.path.split('/').pop(), r.query.get('fields')]))
+    reset()
+    pics()
+    const off = await run(['apply'], { FB_TUKOR_KEP: '' })
+    const offImages = image(items())
+    reset()
+    pics()
+    await run(['apply'], { FB_TUKOR_KEP: 'true' })
+    const notOne = image(items())
+    expect({ fields, onImages, onLine: on.out.includes('KÉP (FB_TUKOR_KEP=1): 1 kiküldött posztnak'), offImages, offLine: off.out.includes('KÉP'), notOne }).toEqual({
+      fields: { scheduled_posts: 'id,message,scheduled_publish_time,permalink_url', published_posts: 'id,message,created_time,permalink_url,full_picture' },
+      onImages: { '111_7': 'NINCS KULCS', '111_20': 'https://scontent.example/p20.jpg', '111_21': null, '111_22': null, '111_23': null },
+      onLine: true,
+      offImages: { '111_7': 'NINCS KULCS', '111_20': 'NINCS KULCS', '111_21': 'NINCS KULCS', '111_22': 'NINCS KULCS', '111_23': 'NINCS KULCS' },
+      offLine: false,
+      notOne: { '111_7': 'NINCS KULCS', '111_20': 'NINCS KULCS', '111_21': 'NINCS KULCS', '111_22': 'NINCS KULCS', '111_23': 'NINCS KULCS' },
+    })
   })
 
   it('sends at most 20 items a request', async () => {

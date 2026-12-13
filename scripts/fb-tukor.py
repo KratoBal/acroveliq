@@ -21,6 +21,11 @@ limitje TÍZ). Ezért a szkript kimondja, hogy az olvasás TELJES volt-e. Az elt
 KILÉPÉS: 0 minden olvasás teljes és minden tétel rendben; 1 az olvasás hiányos VAGY van `failed` tétel VAGY az elvetés kimaradt (a kimenet megmondja); 2 nem
 indulhatott (nincs token, az OS elutasította a tokent, a Facebook olvasása elbukott).
 
+A POSZT KÉPE (acrobot 71572, Balázs 2026-12-13 16:40 UTC, emlék 3194): a kiküldött posztok `full_picture` mezője `imageUrl` kulcsként megy
+(csak https, legfeljebb 2000 karakter, különben None; az ütemezett ágon nincs). KAPCSOLÓ MÖGÖTT: `FB_TUKOR_KEP=1`, alapból KI. Mérve 2026-12-13
+(acropora-os f36e745e, a teszt OS is ezen fut): a mirror tétel-DTO-ja nem ismeri az `imageUrl`-t, és a globális ValidationPipe
+`forbidNonWhitelisted`, tehát a kulcs ma az egész csomagot 400-zal buktatná. A fogadást murena OS PR-ja hozza; addig a kapcsoló ki.
+
 AMIT NEM IGAZOLTAM: élő Facebook olvasást ebben a szkriptben (a token a `sec-fb` csoporté, a szerzőnek nincs hozzáférése; a tesztek helyi csonk szerverekkel
 futnak), és azt, hogy a mostani token olvassa-e az ütemezett posztokat (az `fb-calendar-sync.sh` ugyanezt a végpontot használja). A token `data_access_expires_at`
 értéke 2026-11-16 volt (acrobot 67254): ha az olvasás elakad, ez az első gyanú.
@@ -129,8 +134,14 @@ def title_of(message):
     return (first[:100] if first else "(szöveg nélküli poszt)")
 
 
-def to_item(post, state):
-    """The OS item for one Graph post, or None with a reason when the post cannot be mirrored (counted, never silently dropped)."""
+def https_url(value):
+    """A link the OS takes: https only, at most 2000 characters; anything else is None."""
+    return value if isinstance(value, str) and value.startswith("https://") and len(value) <= 2000 else None
+
+
+def to_item(post, state, with_image=False):
+    """The OS item for one Graph post, or None with a reason when the post cannot be mirrored (counted, never silently dropped).
+    with_image (FB_TUKOR_KEP=1): a SENT item also carries `imageUrl`; off, the key is absent, because today's OS refuses an unknown key."""
     external = post.get("id")
     if not isinstance(external, str) or not EXTERNAL_ID.match(external):
         return None, "azonosító"
@@ -141,24 +152,26 @@ def to_item(post, state):
             at = parse_created(post["created_time"])
     except (KeyError, TypeError, ValueError):
         return None, "idő"
-    url = post.get("permalink_url")
     message = post.get("message")
-    return {
+    item = {
         "externalPostId": external,
         "title": title_of(message),
         "body": message[:65000] if isinstance(message, str) and message else None,
-        "externalUrl": url if isinstance(url, str) and url.startswith("https://") and len(url) <= 2000 else None,
+        "externalUrl": https_url(post.get("permalink_url")),
         "state": state,
         "at": iso(at),
-    }, None
+    }
+    if with_image and state == "SENT":
+        item["imageUrl"] = https_url(post.get("full_picture"))
+    return item, None
 
 
-def build_items(scheduled, published):
+def build_items(scheduled, published, with_image=False):
     """Scheduled first, then published: a post in both (it went out between the two reads) is SENT. Returns (items, rejected by reason)."""
     items, rejected = {}, {}
     for state, posts in (("SCHEDULED", scheduled), ("SENT", published)):
         for post in posts:
-            item, reason = to_item(post, state)
+            item, reason = to_item(post, state, with_image)
             if item is None:
                 rejected[reason] = rejected.get(reason, 0) + 1
                 continue
@@ -221,11 +234,12 @@ def main(argv):
             die("nincs olvasható Facebook token vagy oldal-azonosító (store/.fb-page-token, store/.fb-page-id): a futtatónak a sec-fb csoportban kell lennie")
         graph = pinned("FB_TUKOR_GRAPH_BASE", GRAPH_DEFAULT)
         scheduled, sched_complete, sched_error = read_listing(graph, token, page_id, "scheduled_posts", "id,message,scheduled_publish_time,permalink_url")
-        published, pub_complete, pub_error = read_listing(graph, token, page_id, "published_posts", "id,message,created_time,permalink_url")
+        published, pub_complete, pub_error = read_listing(graph, token, page_id, "published_posts", "id,message,created_time,permalink_url,full_picture")
 
     if pub_error:
         die("a kiküldött posztok olvasása elbukott: %s" % pub_error)
-    items, rejected = build_items(scheduled, published)
+    with_image = os.environ.get("FB_TUKOR_KEP") == "1"
+    items, rejected = build_items(scheduled, published, with_image)
     sent = sum(1 for i in items if i["state"] == "SENT")
     sch = sum(1 for i in items if i["state"] == "SCHEDULED")
     print("OLVASÁS: kiküldött %d (%s), ütemezett %d (%s)%s" % (
@@ -233,6 +247,8 @@ def main(argv):
         "teljes" if sched_complete and not sched_error else "HIÁNYOS: " + (sched_error or "a lapozó nem ért véget"),
         "" if not rejected else "; nem tükrözhető: " + ", ".join("%s %d" % (k, v) for k, v in sorted(rejected.items()))))
     print("TÜKRÖZENDŐ: %d tétel (kiküldött %d, ütemezett %d)" % (len(items), sent, sch))
+    if with_image:
+        print("KÉP (FB_TUKOR_KEP=1): %d kiküldött posztnak van küldhető képcíme" % sum(1 for i in items if i.get("imageUrl")))
     incomplete = (not pub_complete) or (not sched_complete) or bool(sched_error) or bool(rejected)
 
     if mode == "plan":
