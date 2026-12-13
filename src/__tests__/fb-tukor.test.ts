@@ -237,6 +237,30 @@ describe('what is sent to the test OS', () => {
     })
   })
 
+  // acrobot 71677/71678: the KÉP line counted every post with an image, but the OS copies only the row's (#acroporafriss, <= 60 days):
+  // the line names both, so a run that copies 0 says why.
+  it('the KÉP line also counts the Friss a boltból row members by the OS rule (whole-word tag, any case, at most 60 days, sent)', async () => {
+    const graphTime = (daysAgo: number) =>
+      new Date(Date.now() - daysAgo * 86_400_000).toISOString().replace(/\.\d+Z$/, '+0000')
+    const pic = (n: number) => ({ full_picture: `https://scontent.xx.fbcdn.net/v/${n}_n.jpg` })
+    reset()
+    graph.scheduled = [sched(39, { message: '#acroporafriss ütemezett' })]
+    graph.published = {
+      pages: [[
+        post(30, { ...pic(30), message: 'Friss halak #AcroporaFriss', created_time: graphTime(1) }),
+        post(31, { ...pic(31), message: 'Megjöttek #acroporafriss, nézd', created_time: graphTime(59) }),
+        post(32, { ...pic(32), message: '#acroporafrissé', created_time: graphTime(1) }),
+        post(33, { ...pic(33), message: '#acroporafriss_2', created_time: graphTime(1) }),
+        post(34, { ...pic(34), message: '#acroporafriss', created_time: graphTime(61) }),
+        post(35, { message: '#acroporafriss kép nélkül', created_time: graphTime(1) }),
+        post(36, { ...pic(36), message: 'nincs címke', created_time: graphTime(1) }),
+      ]],
+      failAt: null,
+    }
+    const { out } = await run(['plan'], { FB_TUKOR_KEP: '1' })
+    expect(out).toContain('KÉP (FB_TUKOR_KEP=1): 6 kiküldött posztnak van küldhető képcíme; ebből a Friss a boltból sorba tartozik (#acroporafriss, legfeljebb 60 napos), ennek a képét másolja az OS: 2')
+  })
+
   it('sends at most 20 items a request', async () => {
     reset()
     graph.scheduled = []

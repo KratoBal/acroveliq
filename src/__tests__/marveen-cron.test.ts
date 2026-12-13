@@ -33,9 +33,9 @@ describe('marveen.cron', () => {
     })
   })
 
-  // task fb-tukor-kep (acrobot 71572): byte for byte the live line, against the test OS (no address override), and with the image
-  // switch off (today's OS refuses the imageUrl key; FB_TUKOR_KEP=1 comes with the OS change that accepts it).
-  it('MARVEEN-CRON-FB-TUKOR: the Facebook mirror applies every 15 minutes into its own log, image switch off, and its script exists', () => {
+  // task fb-tukor-kep (acrobot 71572, 71678): byte for byte the live line, against the test OS (no address override), with the image
+  // switch on since 2026-12-13 (the OS accepts imageUrl since acropora-os #3477, and copies only the #acroporafriss posts' images).
+  it('MARVEEN-CRON-FB-TUKOR: the Facebook mirror applies every 15 minutes into its own log, image switch on, and its script exists', () => {
     const live = readFileSync(CRON, 'utf-8')
       .split('\n')
       .filter((l) => l.includes('fb-tukor.py') && !l.startsWith('#'))
@@ -43,7 +43,7 @@ describe('marveen.cron', () => {
       { live, script: existsSync(join(process.cwd(), 'scripts', 'fb-tukor.py')) },
       'MARVEEN-CRON-FB-TUKOR',
     ).toEqual({
-      live: ['*/15 * * * * /usr/bin/python3 /home/marveen/marveen/scripts/fb-tukor.py apply >>/home/marveen/marveen/store/fb-tukor.log 2>&1'],
+      live: ['*/15 * * * * FB_TUKOR_KEP=1 /usr/bin/python3 /home/marveen/marveen/scripts/fb-tukor.py apply >>/home/marveen/marveen/store/fb-tukor.log 2>&1'],
       script: true,
     })
   })
