@@ -18,7 +18,7 @@ A LAPOZÓ VÉGIGJÁRÁSA A HÍVÓ DOLGA, ÉS EZ NÉMA HIBA FORRÁSA (a `content-
 limitje TÍZ). Ezért a szkript kimondja, hogy az olvasás TELJES volt-e. Az eltűnt ütemezett posztok elvetése (`mirror/reconcile`) CSAK teljes
 ütemezett-olvasás után megy; hiányos olvasásnál kimarad, és a kimenet ezt mondja.
 
-KILÉPÉS: 0 minden olvasás teljes és minden tétel rendben; 1 az olvasás hiányos VAGY van `failed` tétel VAGY az elvetés kimaradt (a kimenet megmondja); 2 nem
+KILÉPÉS: 0 minden olvasás teljes és minden tétel rendben; 1 az olvasás hiányos VAGY van `failed` tétel VAGY egy poszt képe nem került át VAGY az elvetés kimaradt (a kimenet megmondja); 2 nem
 indulhatott (nincs token, az OS elutasította a tokent, a Facebook olvasása elbukott).
 
 A POSZT KÉPE (acrobot 71572, Balázs 2026-12-13 16:40 UTC, emlék 3194): a kiküldött posztok `full_picture` mezője `imageUrl` kulcsként megy
@@ -261,6 +261,9 @@ def main(argv):
         die("nincs olvasható teszt OS gépi tartalom-token (store/.stage-content-agent-token)")
     counts = {"created": 0, "updated": 0, "unchanged": 0, "skipped_own": 0, "skipped_possible_own": 0, "failed": 0}
     unknown = {}
+    # a poszt-kepek lepese (acropora-os #3477): csomagonkent { copied, cleared, failed }; egy regebbi OS nem kuldi
+    images = {"copied": 0, "cleared": 0, "failed": 0}
+    images_seen = False
     for start in range(0, len(items), BATCH):
         batch = items[start:start + BATCH]
         status, body = os_post(base, token, "/content/agent/mirror", {"channel": CHANNEL, "items": batch})
@@ -276,10 +279,24 @@ def main(argv):
                 counts[key] += value
             else:
                 unknown[key] = unknown.get(key, 0) + value
+        if isinstance(body.get("images"), dict):
+            images_seen = True
+            for key, value in body["images"].items():
+                if not isinstance(value, int):
+                    continue
+                if key in images:
+                    images[key] += value
+                else:
+                    unknown["images." + key] = unknown.get("images." + key, 0) + value
     print("OS (teszt): létrehozva %d, frissítve %d, változatlan %d, saját miatt kihagyva %d, lehetséges saját miatt kihagyva %d, hibás %d" % (
         counts["created"], counts["updated"], counts["unchanged"], counts["skipped_own"], counts["skipped_possible_own"], counts["failed"]))
     if counts["skipped_possible_own"]:
         print("MEGJEGYZÉS: %d poszt kimaradt, mert egy azonosító nélküli saját tétel ugyanarra a napra esik (a tükör nem hoz létre ikret; a párosítás külön szelet)" % counts["skipped_possible_own"])
+    if images_seen:
+        print("KÉPEK (OS): átmásolva %d, törölve %d, sikertelen %d" % (images["copied"], images["cleared"], images["failed"]))
+        if images["failed"]:
+            # az OS valasza nem hordoz okot: a sikertelen masolas oka (es a poszt azonositoja) az OS API naplojaban all
+            print("KÉP-HIBA: %d poszt képe nem került át az OS tárába; a következő futás újrapróbálja, az ok az OS API naplójában áll (a poszt azonosítójával)" % images["failed"])
     if unknown:
         print("ISMERETLEN KIMENET az OS válaszában: %s (a szkript nem ismeri, az összesítés nem teljes)" % ", ".join("%s %d" % (k, v) for k, v in sorted(unknown.items())))
 
@@ -296,7 +313,7 @@ def main(argv):
             print("ELTŰNT ÜTEMEZETTEK: az elvetés elbukott (HTTP %d)" % status)
     else:
         print("ELTŰNT ÜTEMEZETTEK: kimaradt, mert az ütemezett olvasás nem volt teljes (hiányos olvasásnál soha nem vetünk el)")
-    return 0 if (not incomplete and counts["failed"] == 0 and not unknown and reconciled is not None) else 1
+    return 0 if (not incomplete and counts["failed"] == 0 and images["failed"] == 0 and not unknown and reconciled is not None) else 1
 
 
 if __name__ == "__main__":

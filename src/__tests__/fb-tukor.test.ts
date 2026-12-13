@@ -5,6 +5,8 @@
 // above 20; a post that is in both lists not ending SENT; an http link sent; a second identical run that is not all `unchanged`; a refused token
 // that is not named as the mirror list's job; a missing token file that starts a run; the post image (imageUrl) sent without FB_TUKOR_KEP=1,
 // sent as null instead of absent when off, sent on a scheduled item, or sent when it is not https or longer than 2000 characters.
+// The OS image step counts (#3477) not summed over the batches, a failed copy that leaves the run clean, an unknown image key dropped,
+// or a line printed for an older OS that does not send the counts.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { execFile } from 'node:child_process'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
@@ -26,6 +28,8 @@ let osLog: { path: string; auth: string | undefined; body: any }[]
 let osStore: Map<string, string>
 let osMode: 'ok' | 'deny'
 let osExtraCounts: Record<string, number>
+/** The `images` counts the stub OS answers per batch (acropora-os #3477); null: an older OS without the field. */
+let osImages: Record<string, number> | null
 let graphServer: Server
 let osServer: Server
 let graphUrl = ''
@@ -77,7 +81,7 @@ function handleOs(req: IncomingMessage, res: ServerResponse) {
         else counts.updated += 1
         osStore.set(item.externalPostId, fingerprint)
       }
-      return send(201, { results: [], counts: { ...counts, ...osExtraCounts } })
+      return send(201, { results: [], counts: { ...counts, ...osExtraCounts }, ...(osImages ? { images: osImages } : {}) })
     }
     if (req.url === '/content/agent/mirror/reconcile') return send(201, { complete: body.complete, discarded: 1 })
     send(404, {})
@@ -132,6 +136,7 @@ const reset = () => {
   osStore = new Map()
   osMode = 'ok'
   osExtraCounts = {}
+  osImages = null
 }
 
 describe('reading the Facebook page', () => {
@@ -285,6 +290,36 @@ describe('the OS answer\'s outcomes', () => {
     const unknown = await run(['apply'])
     expect(unknown.out).toContain('ISMERETLEN KIMENET az OS válaszában: brand_new_outcome 3')
     expect(unknown.code).toBe(1)
+  })
+})
+
+// acrobot 71634, barracuda 71631: after FB_TUKOR_KEP=1 a copy that keeps failing must show in store/fb-tukor.log, not stay silent.
+describe('the OS image step counts', () => {
+  it('are summed over the batches and printed; a failed copy makes the run unclean and says where the reason is; an older OS prints nothing new', async () => {
+    reset()
+    graph.scheduled = []
+    graph.published = { pages: [Array.from({ length: 45 }, (_, i) => post(200 + i))], failAt: null }
+    osImages = { copied: 2, cleared: 1, failed: 0 }
+    const clean = await run(['apply'])
+    reset()
+    osImages = { copied: 1, cleared: 0, failed: 1 }
+    const failed = await run(['apply'])
+    reset()
+    const older = await run(['apply'])
+    reset()
+    osImages = { copied: 0, cleared: 0, failed: 0, brand_new: 2 }
+    const odd = await run(['apply'])
+    expect({
+      clean: [clean.code, clean.out.includes('KÉPEK (OS): átmásolva 6, törölve 3, sikertelen 0'), clean.out.includes('KÉP-HIBA')],
+      failed: [failed.code, failed.out.includes('KÉPEK (OS): átmásolva 1, törölve 0, sikertelen 1'), failed.out.includes('KÉP-HIBA: 1 poszt képe nem került át')],
+      older: [older.code, older.out.includes('KÉPEK')],
+      odd: [odd.code, odd.out.includes('ISMERETLEN KIMENET az OS válaszában: images.brand_new 2')],
+    }).toEqual({
+      clean: [0, true, false],
+      failed: [1, true, true],
+      older: [0, false],
+      odd: [1, true],
+    })
   })
 })
 
