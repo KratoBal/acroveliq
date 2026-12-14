@@ -76,11 +76,13 @@
 #   unas.sh set-name <sku> <fajl> --approval "<szoveg>" --expect <sha256>
 #                                       -> a termek NEVENEK felulirasa. A cikkszam SOHA nem
 #                                          valtozik, lasd BIZTONSAG.
-#   unas.sh set-field <sku> <ManufacturerUrl|SefUrl> <uj-ertek> --approval "<szoveg>" --expect <sha256>
+#   unas.sh set-field <sku> <ManufacturerUrl|SefUrl> <uj-ertek> --approval "<szoveg>" --expect <sha256> [--atiranyitas-kesz]
 #                                       -> EGY egysoros URL-mezo felulirasa, zart mezolistabol.
 #                                          A SefUrl csereje NEM ad atiranyitast a regi cimrol:
 #                                          azt az UNAS adminban kezzel kell felvenni (Marketing /
-#                                          SEO / URL kezeles / Atiranyitas), API nincs ra.
+#                                          SEO / URL kezeles / Atiranyitas), API nincs ra. Ezert a
+#                                          SefUrl-iras CSAK a --atiranyitas-kesz kapcsoloval indul:
+#                                          aki irja, kimondja, hogy az atiranyitas mar all.
 #
 # SZEMELYES ADAT -- MIERT SZUR AZ `orders`:
 # A getOrder nyers valasza tartalmazza a vevo nevet, e-mail cimet, telefonszamat, a szamlazasi
@@ -663,6 +665,11 @@ elif CMD == "set-field":
             expect = rest[i + 1]
     if not expect:
         die("--expect kotelezo: a MAI ertek sha256 osszege (ures mezonel az ures szovege)")
+    # barracuda a #528-on: a regi cim atiranyitas nelkul 404 lesz (keresok, kulso linkek). A figyelmeztetes eddig csak a
+    # fejlecben allt; most kenyszer: a SefUrl-iras csak akkor indul, ha a hivo kimondja, hogy az atiranyitas mar all.
+    if field == "SefUrl" and "--atiranyitas-kesz" not in rest:
+        die("a SefUrl csak a --atiranyitas-kesz kapcsoloval irhato: elobb vedd fel az atiranyitast a regi cimrol "
+            "az UNAS adminban (Marketing / SEO / URL kezeles / Atiranyitas), API nincs ra")
 
     tok, _ = login()
     body = ('<?xml version="1.0" encoding="UTF-8" ?><Params><Sku>%s</Sku>'
@@ -693,7 +700,10 @@ elif CMD == "set-field":
 
     # Visszameres: a bolt TENYLEG az uj erteket adja-e vissza.
     after_root = ET.fromstring(post("getProduct", body, tok))
-    after_el = next(iter(after_root.iter("Product"))).find(field)
+    # barracuda a #528-on: ha a bolt az iras UTAN ures valaszt ad, a next() StopIteration-nel halt meg, es a naplosor nem
+    # irodott ki, pedig az iras megtortent. A hiany most None, a naplo kiirodik, es a bukas a naplo UTAN jon.
+    after_prod = next(iter(after_root.iter("Product")), None)
+    after_el = after_prod.find(field) if after_prod is not None else None
     after = after_el.text if after_el is not None and after_el.text else ""
     logline = json.dumps({"ts": int(time.time()), "sku": sku, "field": field, "approval": approval,
                           "before": cur, "after": new, "readback": after,
@@ -705,6 +715,8 @@ elif CMD == "set-field":
         print("FIGYELEM: a naplo nem irhato, de az iras megtortent", file=sys.stderr)
     print(resp.strip()[:400])
     print("NAPLO: " + logline)
+    if after_prod is None:
+        die("az iras utan a bolt nem adta vissza a termeket: az iras megtortent, a naplosor kiirva, a visszamerest kezzel kell megnezni")
     if after != new:
         die("a bolt visszaolvasva %r erteket ad, nem a kiirt %r-t" % (after, new))
 
