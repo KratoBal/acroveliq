@@ -9,4 +9,6 @@
 //   node scripts/kirakat-kep-teszt.cjs <kimeneti-mappa> <szelessegek> <nev=url> [nev=url ...]
 'use strict'
 process.env.KIRAKAT_KEP_CSAK = 'shop-staging.acropora.hu'
+// The caller must not choose which file is sent as stage basic auth: back to the default path.
+delete process.env.STAGE_AUTH_FILE
 require('./kirakat-kep.cjs')
