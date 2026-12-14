@@ -76,6 +76,11 @@
 #   unas.sh set-name <sku> <fajl> --approval "<szoveg>" --expect <sha256>
 #                                       -> a termek NEVENEK felulirasa. A cikkszam SOHA nem
 #                                          valtozik, lasd BIZTONSAG.
+#   unas.sh set-field <sku> <ManufacturerUrl|SefUrl> <uj-ertek> --approval "<szoveg>" --expect <sha256>
+#                                       -> EGY egysoros URL-mezo felulirasa, zart mezolistabol.
+#                                          A SefUrl csereje NEM ad atiranyitast a regi cimrol:
+#                                          azt az UNAS adminban kezzel kell felvenni (Marketing /
+#                                          SEO / URL kezeles / Atiranyitas), API nincs ra.
 #
 # SZEMELYES ADAT -- MIERT SZUR AZ `orders`:
 # A getOrder nyers valasza tartalmazza a vevo nevet, e-mail cimet, telefonszamat, a szamlazasi
@@ -99,8 +104,8 @@ die() { echo "FAIL $*" >&2; exit 1; }
 
 cmd="${1:-}"; shift || true
 case "$cmd" in
-  login|count|dump|stock|categories|orders|newsletter-stat|get|set-short|set-name) ;;
-  *) die "ismeretlen parancs: '${cmd}' -- login | count | dump | stock | categories | orders | newsletter-stat | get | set-short | set-name" ;;
+  login|count|dump|stock|categories|orders|newsletter-stat|get|set-short|set-name|set-field) ;;
+  *) die "ismeretlen parancs: '${cmd}' -- login | count | dump | stock | categories | orders | newsletter-stat | get | set-short | set-name | set-field" ;;
 esac
 
 UNAS_CMD="$cmd" python3 - "$@" <<'PYEOF'
@@ -628,6 +633,80 @@ elif CMD == "set-name":
         print("FIGYELEM: a naplo nem irhato, de az iras megtortent", file=sys.stderr)
     print(resp.strip()[:400])
     print("NAPLO: " + logline)
+
+elif CMD == "set-field":
+    # unas.sh set-field <sku> <mezo> <uj-ertek> --approval "<mire hivatkozva>" --expect <sha256>
+    #
+    # Egysoros, nem HTML termekmezok, ZART listabol. Miert nem altalanos: a setProduct barmely
+    # mezot irna, es egy elirt mezonev csendben mas adatot modositana. Uj mezo a FIELDS listaba
+    # kerul, a sajat ertek-ellenorzojevel, nem parancssori kapcsoloval.
+    # Ugyanazok az orzok, mint a set-name-nel: engedely (post_write), --expect a MAI ertek
+    # sha256-ja, nem ures es nem azonos, a cikkszam visszamerve a kerdesben es a payloadban.
+    # A setProductnak CSAK a modositando mezo megy: hianyzo node nem modosit, ures node torol.
+    FIELDS = {
+        "ManufacturerUrl": re.compile(r"^https://[A-Za-z0-9.-]+(/[A-Za-z0-9._~%/+-]*)?$"),
+        "SefUrl": re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{1,198}[A-Za-z0-9]$"),
+    }
+    if len(a) < 3:
+        die("hasznalat: unas.sh set-field <sku> <ManufacturerUrl|SefUrl> <uj-ertek> --approval \"<szoveg>\" --expect <sha256>")
+    sku, field, new = a[0], a[1], a[2]
+    if field not in FIELDS:
+        die("ez a mezo nem irhato ezzel a paranccsal: %r (engedett: %s)" % (field, ", ".join(sorted(FIELDS))))
+    if not FIELDS[field].match(new):
+        die("az uj ertek alakja nem megfelelo a %s mezohoz: %r" % (field, new))
+    approval, expect = "", ""
+    rest = a[3:]
+    for i, v in enumerate(rest):
+        if v == "--approval" and i + 1 < len(rest):
+            approval = rest[i + 1]
+        if v == "--expect" and i + 1 < len(rest):
+            expect = rest[i + 1]
+    if not expect:
+        die("--expect kotelezo: a MAI ertek sha256 osszege (ures mezonel az ures szovege)")
+
+    tok, _ = login()
+    body = ('<?xml version="1.0" encoding="UTF-8" ?><Params><Sku>%s</Sku>'
+            '<ContentType>full</ContentType></Params>' % sku)
+    cur_root = ET.fromstring(post("getProduct", body, tok))
+    prods = list(cur_root.iter("Product"))
+    if len(prods) != 1:
+        die("a getProduct nem pontosan egy termeket adott vissza (%d), iras nem indul" % len(prods))
+    cur_sku_el = prods[0].find("Sku")
+    cur_sku = cur_sku_el.text if cur_sku_el is not None and cur_sku_el.text else ""
+    if cur_sku != sku:
+        die("a bolt mas cikkszamu termeket adott vissza (%r a kert %r helyett), iras nem indul" % (cur_sku, sku))
+    cur_el = prods[0].find(field)
+    cur = cur_el.text if cur_el is not None and cur_el.text else ""
+    cur_sha = hashlib.sha256(cur.encode("utf-8")).hexdigest()
+    if cur_sha != expect:
+        die("a bolti %s MA MAS, mint amibol a javitas keszult (%s helyett %s) -- iras nem indul"
+            % (field, expect[:12], cur_sha[:12]))
+    if cur == new:
+        die("az uj ertek azonos a maival, nincs mit irni")
+
+    payload = ('<?xml version="1.0" encoding="UTF-8" ?><Products><Product>'
+               '<Action>modify</Action><Sku>%s</Sku><%s>%s</%s>'
+               '</Product></Products>' % (sku, field, new, field))
+    if payload.count("<Sku>") != 1 or ("<Sku>%s</Sku>" % sku) not in payload:
+        die("a keresben nem pontosan egy, valtozatlan cikkszam all -- iras nem indul")
+    resp = post_write("setProduct", payload, tok, approval)
+
+    # Visszameres: a bolt TENYLEG az uj erteket adja-e vissza.
+    after_root = ET.fromstring(post("getProduct", body, tok))
+    after_el = next(iter(after_root.iter("Product"))).find(field)
+    after = after_el.text if after_el is not None and after_el.text else ""
+    logline = json.dumps({"ts": int(time.time()), "sku": sku, "field": field, "approval": approval,
+                          "before": cur, "after": new, "readback": after,
+                          "before_sha": cur_sha[:16]}, ensure_ascii=False)
+    try:
+        with open(os.path.join(STORE, "unas-writes.log"), "a", encoding="utf-8") as f:
+            f.write(logline + "\n")
+    except OSError:
+        print("FIGYELEM: a naplo nem irhato, de az iras megtortent", file=sys.stderr)
+    print(resp.strip()[:400])
+    print("NAPLO: " + logline)
+    if after != new:
+        die("a bolt visszaolvasva %r erteket ad, nem a kiirt %r-t" % (after, new))
 
 elif CMD == "get":
     if not a:
