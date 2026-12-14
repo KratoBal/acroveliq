@@ -57,12 +57,36 @@ for (const p of pairs) {
   const nev = p.slice(0, i)
   const url = p.slice(i + 1)
   // CSAK a sajat boltjaink. Egy tervezo-eszkoz, ami barmilyen cimet lehiv, mar nem
-  // tervezo-eszkoz: bongeszo.
-  if (!/^https:\/\/[a-z0-9.-]*acropora\.hu(\/|$)/.test(url)) {
+  // tervezo-eszkoz: bongeszo. The host is parsed, not pattern-matched on the raw string:
+  // the old `[a-z0-9.-]*acropora\.hu` also let `https://notacropora.hu` through.
+  let host
+  try { host = new URL(url).hostname } catch { host = '' }
+  const okHost = /^https:\/\//.test(url) && (host === 'acropora.hu' || host.endsWith('.acropora.hu'))
+  if (!okHost) {
     console.error(`FAIL: csak acropora.hu cimet nyitok meg, ez nem az: ${url}`)
     process.exit(2)
   }
+  // KIRAKAT_KEP_CSAK narrows the allowed hosts to an exact list (set by kirakat-kep-teszt.cjs,
+  // the entry the designer agent is allowed to run: the test storefront only).
+  const csak = (process.env.KIRAKAT_KEP_CSAK || '').split(',').map(s => s.trim()).filter(Boolean)
+  if (csak.length && !csak.includes(host)) {
+    console.error(`FAIL: ez a belepes csak ezt nyitja meg: ${csak.join(', ')}; ez nem az: ${url}`)
+    process.exit(2)
+  }
   targets.push([nev, url])
+}
+
+// The stage hosts sit behind basic auth. The credentials go ONLY to an exact https stage host,
+// pinned with Playwright's origin field, so a redirect or a third-party resource answering 401
+// never receives them (same rule as scripts/lap-szin.sh). No file, or no read right: no credentials.
+const STAGE_HOSTS = ['staging.acropora.hu', 'partner-staging.acropora.hu', 'shop-staging.acropora.hu']
+function stageAuth(u) {
+  const x = new URL(u)
+  if (x.protocol !== 'https:' || !STAGE_HOSTS.includes(x.host)) return undefined
+  try {
+    const [n, pw] = fs.readFileSync(process.env.STAGE_AUTH_FILE || '/home/marveen/marveen/store/.stage-basic-auth', 'utf8').split('\n')
+    return n && pw ? { username: n, password: pw, origin: 'https://' + x.host } : undefined
+  } catch { return undefined }
 }
 
 fs.mkdirSync(outDir, { recursive: true })
@@ -75,7 +99,7 @@ const { chromium } = require('/home/marveen/marveen/node_modules/playwright')
   try {
     for (const [nev, url] of targets) {
       for (const w of widths) {
-        const page = await browser.newPage({ viewport: { width: w, height: 900 }, deviceScaleFactor: 1 })
+        const page = await browser.newPage({ viewport: { width: w, height: 900 }, deviceScaleFactor: 1, httpCredentials: stageAuth(url) })
         const panasz = []
         page.on('pageerror', e => panasz.push(`oldal-hiba: ${e.message}`))
         page.on('requestfailed', r => panasz.push(`nem toltodott be: ${r.url()}`))
