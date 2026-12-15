@@ -830,7 +830,8 @@ elif CMD == "set-fix":
         allowed = {"status.plus:1"}
         ok = after["status"].get("plus:1") == "0"
     else:
-        allowed = {"prices.sale", "prices.Appearance"}
+        # Merve 2026-12-15, 29 torlesen: az Appearance nem valtozott, tehat nem is engedett valtozas.
+        allowed = {"prices.sale"}
         ok = "sale" not in after["prices"] and after["prices"].get("normal") == before["prices"].get("normal")
     extra = [d for d in diff if not any(d.startswith(x + ":") for x in allowed)]
     logline = json.dumps({"ts": int(time.time()), "sku": sku, "op": op, "approval": approval,
