@@ -63,6 +63,10 @@
 #   unas.sh newsletter-stat             -> hirlevel-lista OSSZESITVE, cimek nelkul
 #   unas.sh get <endpoint> [params.xml] -> nyers hivas, csak get*/check* endpointra
 #   unas.sh set-short <sku> <fajl> --approval "<szoveg>" --expect <sha256> [--field short|long]
+#   unas.sh set-long  <sku> <fajl> --approval "<szoveg>" --expect <sha256>
+#                                       -> ugyanez a hosszu leirasra (= set-short --field long)
+#   unas.sh set-short|set-long <sku> <fajl> --dry-run [--expect <sha256>]
+#                                       -> NEM IR: a mai sha256, a hosszak es a diff (ebbol jon az --expect)
 #                                       -> a rovid leiras (Description/Short) FELULIRASA, lasd BIZTONSAG
 #                                       -> `--field long`: UGYANEZ a HOSSZU leirasra
 #                                          (Description/Long). Ez a kapcsolo 2026-09-04-ig
@@ -109,12 +113,12 @@ die() { echo "FAIL $*" >&2; exit 1; }
 
 cmd="${1:-}"; shift || true
 case "$cmd" in
-  login|count|dump|stock|categories|orders|newsletter-stat|get|set-short|set-name|set-field|set-fix) ;;
-  *) die "ismeretlen parancs: '${cmd}' -- login | count | dump | stock | categories | orders | newsletter-stat | get | set-short | set-name | set-field | set-fix" ;;
+  login|count|dump|stock|categories|orders|newsletter-stat|get|set-short|set-long|set-name|set-field|set-fix) ;;
+  *) die "ismeretlen parancs: '${cmd}' -- login | count | dump | stock | categories | orders | newsletter-stat | get | set-short | set-long | set-name | set-field | set-fix" ;;
 esac
 
 UNAS_CMD="$cmd" python3 - "$@" <<'PYEOF'
-import hashlib, json, os, re, sys, time, urllib.request
+import difflib, hashlib, json, os, re, sys, time, urllib.request
 import xml.etree.ElementTree as ET
 
 ROOT = os.environ["UNAS_ROOT"]
@@ -268,6 +272,13 @@ def paged(token, endpoint, item_tag, params_extra=""):
 
 
 a = sys.argv[1:]
+
+# `set-long` a `set-short --field long` neve (2026-12-15, unas-set-long): UGYANAZ a kod es UGYANAZ a harom orzo,
+# csak a HOSSZU leiras mezore. A kapcsolo a lista VEGERE kerul, tehat egy kezzel adott `--field short` sem
+# irhatja felul: a set-long mindig a hosszu leirast irja.
+if CMD == "set-long":
+    CMD = "set-short"
+    a = a + ["--field", "long"]
 
 if CMD == "login":
     # Mindig friss: a jogosultsag lista a bolt adminjaban valtozik, a gyorsitotar nem tud rola.
@@ -471,6 +482,10 @@ elif CMD == "set-short":
     #      valtozott, az iras NEM indul el. Enelkul egy masik szerkeszto munkajat irnank felul,
     #      es errol soha nem tudnank meg semmit.
     #   3. az uj szoveg nem lehet ures, es nem lehet azonos a maival (ures iras is iras)
+    #
+    # `--dry-run` (2026-12-15): NEM IR. Kiirja a mai szoveg TELJES sha256-jat (ez megy az `--expect`-be), a ket
+    # hosszt, a HTML-jelzot, es a mai es az uj szoveg kulonbseget (unified diff). Engedely es lenyomat nelkul is fut,
+    # mert csak olvas; ha `--expect` is van, megmondja, egyezik-e. Az eles iras ugyanezt a diffet kiirja, az iras ELOTT.
     if len(a) < 2:
         die("hasznalat: unas.sh set-short <sku> <fajl> --approval \"<szoveg>\" --expect <sha256>")
     sku, path = a[0], a[1]
@@ -488,8 +503,10 @@ elif CMD == "set-short":
             approval = rest[i + 1]
         if v == "--expect" and i + 1 < len(rest):
             expect = rest[i + 1]
-    if not expect:
-        die("--expect kotelezo: a MAI szoveg sha256 osszege, kulonben mas munkajat is felulirhatnank")
+    dry = "--dry-run" in rest
+    if not expect and not dry:
+        die("--expect kotelezo: a MAI szoveg sha256 osszege, kulonben mas munkajat is felulirhatnank"
+            " (a --dry-run kiirja)")
     new = open(path, encoding="utf-8").read()
     if not new.strip():
         die("ures szoveget nem irunk ki (ez is iras)")
@@ -504,6 +521,16 @@ elif CMD == "set-short":
     cur_el = prods[0].find("Description/" + FLD)
     cur = cur_el.text if cur_el is not None and cur_el.text else ""
     cur_sha = hashlib.sha256(cur.encode("utf-8")).hexdigest()
+    diff = "".join(difflib.unified_diff(cur.splitlines(True), new.splitlines(True),
+                                        "bolt/" + FLD, "uj/" + FLD, n=2))
+    if dry:
+        flag_el = prods[0].find("Description/" + FLAG)
+        print(json.dumps({"dry_run": True, "sku": sku, "field": field, "current_sha256": cur_sha,
+                          "expect_matches": (cur_sha == expect) if expect else None,
+                          "current_len": len(cur), "new_len": len(new), "same": cur == new,
+                          FLAG: (flag_el.text if flag_el is not None else None)}, ensure_ascii=False))
+        print(diff if diff else "(nincs kulonbseg)")
+        sys.exit(0)
     if cur_sha != expect:
         die("a bolti szoveg MA MAS, mint amibol a javitas keszult (%s helyett %s) -- iras nem indul"
             % (expect[:12], cur_sha[:12]))
@@ -535,6 +562,7 @@ elif CMD == "set-short":
                % (sku, FLD, new, FLD, FLAG, is_html, FLAG))
     if "]]>" in new:
         die("a szoveg CDATA lezarast tartalmaz, igy nem kuldheto biztonsagosan")
+    print(diff if diff else "(a szoveg nem valtozik, csak a %s jelzo)" % FLAG)
     resp = post_write("setProduct", payload, tok, approval)
 
     logline = json.dumps({"ts": int(time.time()), "sku": sku, "field": field, "approval": approval,
