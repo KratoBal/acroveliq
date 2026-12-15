@@ -76,6 +76,8 @@
 #   unas.sh set-name <sku> <fajl> --approval "<szoveg>" --expect <sha256>
 #                                       -> a termek NEVENEK felulirasa. A cikkszam SOHA nem
 #                                          valtozik, lasd BIZTONSAG.
+#   unas.sh set-fix <sku> <brand|plus-off|sale-clear> <elvart> [<uj>] --approval "<szoveg>"
+#                                       -> marka, Maxspect Napok jelzo vagy lejart akcios ar, teljes elotte-utana osszevetessel
 #   unas.sh set-field <sku> <ManufacturerUrl|SefUrl> <uj-ertek> --approval "<szoveg>" --expect <sha256> [--atiranyitas-kesz]
 #                                       -> EGY egysoros URL-mezo felulirasa, zart mezolistabol.
 #                                          A SefUrl csereje NEM ad atiranyitast a regi cimrol:
@@ -106,8 +108,8 @@ die() { echo "FAIL $*" >&2; exit 1; }
 
 cmd="${1:-}"; shift || true
 case "$cmd" in
-  login|count|dump|stock|categories|orders|newsletter-stat|get|set-short|set-name|set-field) ;;
-  *) die "ismeretlen parancs: '${cmd}' -- login | count | dump | stock | categories | orders | newsletter-stat | get | set-short | set-name | set-field" ;;
+  login|count|dump|stock|categories|orders|newsletter-stat|get|set-short|set-name|set-field|set-fix) ;;
+  *) die "ismeretlen parancs: '${cmd}' -- login | count | dump | stock | categories | orders | newsletter-stat | get | set-short | set-name | set-field | set-fix" ;;
 esac
 
 UNAS_CMD="$cmd" python3 - "$@" <<'PYEOF'
@@ -719,6 +721,135 @@ elif CMD == "set-field":
         die("az iras utan a bolt nem adta vissza a termeket: az iras megtortent, a naplosor kiirva, a visszamerest kezzel kell megnezni")
     if after != new:
         die("a bolt visszaolvasva %r erteket ad, nem a kiirt %r-t" % (after, new))
+
+elif CMD == "set-fix":
+    # unas.sh set-fix <sku> <brand|plus-off|sale-clear> <elvart-mai-ertek> [<uj-ertek>] --approval "<mire hivatkozva>"
+    #
+    # Harom, zart muvelet a setProducton, egyenkent egy termekre. Miert nem altalanos XML-iras: a
+    # Params, Statuses es Prices listak; a dokumentacio szerint a hianyzo node nem modosit, az
+    # ures torol, de hogy egy LISTA egyik elemenek kuldese a tobbit erinti-e, az nincs leirva.
+    # Ezert itt nem a payload a vedelem, hanem a VISSZAMERES: az iras elott es utan a teljes
+    # Params, Statuses es Prices blokkot osszevetjuk, es ha barmi mas is valtozott, mint a
+    # szandekolt egy elem, a parancs exit 2-vel all meg (a kotegelo ekkor nem megy tovabb).
+    #   brand      Params/Param[Id=1921367 brand].Value: elvart = mai marka, uj = uj marka
+    #   plus-off   Statuses/Status[Type=plus, Id=1 (Maxspect Napok)].Value 1 -> 0: elvart = 1
+    #   sale-clear Prices/Price[Type=sale] torlese: elvart = a mai sale End datuma (YYYY.MM.DD)
+    # Az elvart ertek az --expect szerepet viseli: ha a bolt ma mast mutat, nem ir.
+    BRAND_ID = "1921367"
+    OPS = ("brand", "plus-off", "sale-clear")
+    if len(a) < 3 or a[1] not in OPS:
+        die("hasznalat: unas.sh set-fix <sku> <brand|plus-off|sale-clear> <elvart> [<uj>] --approval \"<szoveg>\"")
+    sku, op, expect = a[0], a[1], a[2]
+    rest = a[3:]
+    new = ""
+    if op == "brand":
+        if not rest or rest[0].startswith("--"):
+            die("a brand muvelethez uj ertek kell")
+        new, rest = rest[0], rest[1:]
+        if not new.strip() or "<" in new or ">" in new or "]]>" in new or len(new) > 100:
+            die("az uj marka alakja nem megfelelo: %r" % new)
+    approval = ""
+    for i, v in enumerate(rest):
+        if v == "--approval" and i + 1 < len(rest):
+            approval = rest[i + 1]
+
+    def snapshot(tok):
+        body = ('<?xml version="1.0" encoding="UTF-8" ?><Params><Sku>%s</Sku>'
+                '<ContentType>full</ContentType></Params>' % sku)
+        root = ET.fromstring(post("getProduct", body, tok))
+        prods = list(root.iter("Product"))
+        if len(prods) != 1:
+            die("a getProduct nem pontosan egy termeket adott vissza (%d)" % len(prods))
+        p = prods[0]
+        if (p.findtext("Sku") or "") != sku:
+            die("a bolt mas cikkszamu termeket adott vissza")
+        params = {}
+        for pr in p.iter("Param"):
+            params[pr.findtext("Id") or pr.findtext("Name")] = pr.findtext("Value") or ""
+        stats = {}
+        for st in p.iter("Status"):
+            stats["%s:%s" % (st.findtext("Type"), st.findtext("Id") or "")] = st.findtext("Value") or ""
+        prices = {}
+        pe = p.find("Prices")
+        if pe is not None:
+            for k in ("Appearance", "Vat"):
+                prices[k] = pe.findtext(k) or ""
+            for pr in pe.iter("Price"):
+                t = pr.findtext("Type") or "?"
+                prices[t] = "|".join("%s=%s" % (c.tag, c.text or "") for c in pr if c.tag != "Type")
+        return {"params": params, "status": stats, "prices": prices}
+
+    tok, _ = login()
+    before = snapshot(tok)
+    if op == "brand":
+        cur = before["params"].get(BRAND_ID)
+        if cur is None:
+            die("a termeknek nincs brand parametere (Id %s)" % BRAND_ID)
+        if cur != expect:
+            die("a bolti marka MA %r, nem %r -- iras nem indul" % (cur, expect))
+        if cur == new:
+            die("az uj marka azonos a maival")
+        inner = ('<Params><Param><Id>%s</Id><Type>text</Type><Name>brand</Name>'
+                 '<Value><![CDATA[%s]]></Value></Param></Params>' % (BRAND_ID, new))
+    elif op == "plus-off":
+        cur = before["status"].get("plus:1")
+        if cur != expect or expect != "1":
+            die("a Maxspect Napok jelzo MA %r, az elvart %r (csak 1 -> 0 megengedett) -- iras nem indul" % (cur, expect))
+        inner = '<Statuses><Status><Type>plus</Type><Id>1</Id><Value>0</Value></Status></Statuses>'
+    else:
+        # barracuda a #530-on: ures vagy alaktalan elvart ertekkel a datum-hasonlitas atengedne egy
+        # vegdatum nelkuli, FUTO akciot is. Az elvart ertek tehat kotelezoen YYYY.MM.DD alaku.
+        if not re.fullmatch(r"\d{4}\.\d{2}\.\d{2}", expect):
+            die("a sale-clear elvart erteke a mai akcio vegdatuma, YYYY.MM.DD alakban (kaptam: %r)" % expect)
+        cur = before["prices"].get("sale")
+        if cur is None:
+            die("a termeknek nincs sale ara, nincs mit torolni")
+        if ("End=%s" % expect) not in cur.split("|"):
+            die("a sale ar vege MA nem %s (%s) -- iras nem indul" % (expect, cur))
+        if expect >= time.strftime("%Y.%m.%d"):
+            die("a sale ar meg nem jart le (%s), ezt a parancs nem torli" % expect)
+        inner = '<Prices><Price><Type>sale</Type><Net></Net><Gross></Gross><Start></Start><End></End></Price></Prices>'
+
+    payload = ('<?xml version="1.0" encoding="UTF-8" ?><Products><Product>'
+               '<Action>modify</Action><Sku>%s</Sku>%s</Product></Products>' % (sku, inner))
+    if payload.count("<Sku>") != 1 or ("<Sku>%s</Sku>" % sku) not in payload:
+        die("a keresben nem pontosan egy, valtozatlan cikkszam all -- iras nem indul")
+    resp = post_write("setProduct", payload, tok, approval)
+    after = snapshot(tok)
+
+    # Mi valtozott valojaban, es mi lett volna szabad.
+    diff = []
+    for blk in ("params", "status", "prices"):
+        for k in sorted(set(before[blk]) | set(after[blk])):
+            if before[blk].get(k) != after[blk].get(k):
+                diff.append("%s.%s: %r -> %r" % (blk, k, before[blk].get(k), after[blk].get(k)))
+    if op == "brand":
+        allowed = {"params.%s" % BRAND_ID}
+        ok = after["params"].get(BRAND_ID) == new
+    elif op == "plus-off":
+        allowed = {"status.plus:1"}
+        ok = after["status"].get("plus:1") == "0"
+    else:
+        # Merve 2026-12-15, 29 torlesen: az Appearance nem valtozott, tehat nem is engedett valtozas.
+        allowed = {"prices.sale"}
+        ok = "sale" not in after["prices"] and after["prices"].get("normal") == before["prices"].get("normal")
+    extra = [d for d in diff if not any(d.startswith(x + ":") for x in allowed)]
+    logline = json.dumps({"ts": int(time.time()), "sku": sku, "op": op, "approval": approval,
+                          "expect": expect, "new": new, "diff": diff, "ok": ok, "extra": extra},
+                         ensure_ascii=False)
+    try:
+        with open(os.path.join(STORE, "unas-writes.log"), "a", encoding="utf-8") as f:
+            f.write(logline + "\n")
+    except OSError:
+        print("FIGYELEM: a naplo nem irhato, de az iras megtortent", file=sys.stderr)
+    print(resp.strip()[:300])
+    print("NAPLO: " + logline)
+    if extra:
+        print("FAIL nem szandekolt valtozas is tortent: %s" % "; ".join(extra), file=sys.stderr)
+        raise SystemExit(2)
+    if not ok:
+        print("FAIL a visszameres nem a vart allapotot mutatja: %s" % "; ".join(diff), file=sys.stderr)
+        raise SystemExit(2)
 
 elif CMD == "get":
     if not a:
