@@ -76,8 +76,9 @@
 #   unas.sh set-name <sku> <fajl> --approval "<szoveg>" --expect <sha256>
 #                                       -> a termek NEVENEK felulirasa. A cikkszam SOHA nem
 #                                          valtozik, lasd BIZTONSAG.
-#   unas.sh set-fix <sku> <brand|plus-off|sale-clear> <elvart> [<uj>] --approval "<szoveg>"
-#                                       -> marka, Maxspect Napok jelzo vagy lejart akcios ar, teljes elotte-utana osszevetessel
+#   unas.sh set-fix <sku> <brand|plus-off|sale-clear|inactivate> <elvart> [<uj>] --approval "<szoveg>"
+#                                       -> marka, Maxspect Napok jelzo, lejart akcios ar, vagy a termek
+#                                          inaktivalasa (alapstatusz 0), teljes elotte-utana osszevetessel
 #   unas.sh set-field <sku> <ManufacturerUrl|SefUrl> <uj-ertek> --approval "<szoveg>" --expect <sha256> [--atiranyitas-kesz]
 #                                       -> EGY egysoros URL-mezo felulirasa, zart mezolistabol.
 #                                          A SefUrl csereje NEM ad atiranyitast a regi cimrol:
@@ -734,11 +735,14 @@ elif CMD == "set-fix":
     #   brand      Params/Param[Id=1921367 brand].Value: elvart = mai marka, uj = uj marka
     #   plus-off   Statuses/Status[Type=plus, Id=1 (Maxspect Napok)].Value 1 -> 0: elvart = 1
     #   sale-clear Prices/Price[Type=sale] torlese: elvart = a mai sale End datuma (YYYY.MM.DD)
+    #   inactivate Statuses/Status[Type=base].Value -> 0 (inaktiv; a negy ertek a fajl elejen): elvart = a mai
+    #              alapstatusz (1, 2 vagy 3). CSAK ebbe az iranyba: aktivalni ez a parancs nem tud (Balazs 2026-12-15
+    #              14:03 UTC jovahagyasa 8 termek inaktivalasara; acrobot 74276). A State (live/deleted) NEM ez: azt nem irja.
     # Az elvart ertek az --expect szerepet viseli: ha a bolt ma mast mutat, nem ir.
     BRAND_ID = "1921367"
-    OPS = ("brand", "plus-off", "sale-clear")
+    OPS = ("brand", "plus-off", "sale-clear", "inactivate")
     if len(a) < 3 or a[1] not in OPS:
-        die("hasznalat: unas.sh set-fix <sku> <brand|plus-off|sale-clear> <elvart> [<uj>] --approval \"<szoveg>\"")
+        die("hasznalat: unas.sh set-fix <sku> <brand|plus-off|sale-clear|inactivate> <elvart> [<uj>] --approval \"<szoveg>\"")
     sku, op, expect = a[0], a[1], a[2]
     rest = a[3:]
     new = ""
@@ -779,6 +783,9 @@ elif CMD == "set-fix":
                 prices[t] = "|".join("%s=%s" % (c.tag, c.text or "") for c in pr if c.tag != "Type")
         return {"params": params, "status": stats, "prices": prices}
 
+    # a rossz alak a bolt elott all meg: se login, se olvasas
+    if op == "inactivate" and expect not in ("1", "2", "3"):
+        die("az inactivate elvart erteke a mai aktiv alapstatusz: 1, 2 vagy 3 (kaptam: %r)" % expect)
     tok, _ = login()
     before = snapshot(tok)
     if op == "brand":
@@ -796,6 +803,17 @@ elif CMD == "set-fix":
         if cur != expect or expect != "1":
             die("a Maxspect Napok jelzo MA %r, az elvart %r (csak 1 -> 0 megengedett) -- iras nem indul" % (cur, expect))
         inner = '<Statuses><Status><Type>plus</Type><Id>1</Id><Value>0</Value></Status></Statuses>'
+    elif op == "inactivate":
+        if expect not in ("1", "2", "3"):
+            die("az inactivate elvart erteke a mai aktiv alapstatusz: 1, 2 vagy 3 (kaptam: %r)" % expect)
+        base_keys = [k for k in before["status"] if k.split(":")[0] == "base"]
+        if len(base_keys) != 1:
+            die("a termeknek nem pontosan egy alapstatusza van (%r) -- iras nem indul" % base_keys)
+        base_key = base_keys[0]
+        cur = before["status"][base_key]
+        if cur != expect:
+            die("az alapstatusz MA %r, nem %r -- iras nem indul" % (cur, expect))
+        inner = '<Statuses><Status><Type>base</Type><Value>0</Value></Status></Statuses>'
     else:
         # barracuda a #530-on: ures vagy alaktalan elvart ertekkel a datum-hasonlitas atengedne egy
         # vegdatum nelkuli, FUTO akciot is. Az elvart ertek tehat kotelezoen YYYY.MM.DD alaku.
@@ -829,6 +847,9 @@ elif CMD == "set-fix":
     elif op == "plus-off":
         allowed = {"status.plus:1"}
         ok = after["status"].get("plus:1") == "0"
+    elif op == "inactivate":
+        allowed = {"status." + base_key}
+        ok = after["status"].get(base_key) == "0"
     else:
         # Merve 2026-12-15, 29 torlesen: az Appearance nem valtozott, tehat nem is engedett valtozas.
         allowed = {"prices.sale"}
