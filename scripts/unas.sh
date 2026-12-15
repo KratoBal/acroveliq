@@ -797,6 +797,10 @@ elif CMD == "set-fix":
             die("a Maxspect Napok jelzo MA %r, az elvart %r (csak 1 -> 0 megengedett) -- iras nem indul" % (cur, expect))
         inner = '<Statuses><Status><Type>plus</Type><Id>1</Id><Value>0</Value></Status></Statuses>'
     else:
+        # barracuda a #530-on: ures vagy alaktalan elvart ertekkel a datum-hasonlitas atengedne egy
+        # vegdatum nelkuli, FUTO akciot is. Az elvart ertek tehat kotelezoen YYYY.MM.DD alaku.
+        if not re.fullmatch(r"\d{4}\.\d{2}\.\d{2}", expect):
+            die("a sale-clear elvart erteke a mai akcio vegdatuma, YYYY.MM.DD alakban (kaptam: %r)" % expect)
         cur = before["prices"].get("sale")
         if cur is None:
             die("a termeknek nincs sale ara, nincs mit torolni")
