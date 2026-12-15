@@ -531,7 +531,7 @@ step "4c. the fleet-pane broker: its root script, start directory and sudo rule 
 FP_SUDOERS=/etc/sudoers.d/fleet-pane
 FP_BIN=/usr/local/sbin/fleet-pane
 FP_START=/etc/fleet-pane/start
-FP_PIN=866eacaaf03feaf9002cbb9fb842ef868f47e8aa3767f09af081d2d296d50ccf
+FP_PIN=4cd6614bd6d919c2bcfb3a7ccec9d25e37881cdc16323397975acacae19d29a7
 FP_RC=0
 FP_DEPLOYED=0
 fp_tmpdir="$(mktemp -d)"

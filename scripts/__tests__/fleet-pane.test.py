@@ -772,8 +772,11 @@ class Tui(Pane):
     GAP = 0.10
     FOLD_AT = 700
 
-    def __init__(self, late=0.0, redraw_delay=0.3, intrude=None, fold_over=None, fold_later=None, cc_ignore=0, **kw):
+    def __init__(self, late=0.0, redraw_delay=0.3, intrude=None, fold_over=None, fold_later=None, cc_ignore=0, trunc_at=None, **kw):
         super().__init__(**kw)
+        # the length rule read from Claude Code 2.1.301 (card 5bae5fa7): past `trunc_at` characters the input keeps its first and
+        # last 500 and the middle goes behind `[...Truncated text #N +M lines...]`; it comes back on submit
+        self.trunc_at, self.truncs, self.trunc_ph, self.trunc_content = trunc_at, 0, None, ''
         self.fold_over, self.fold_later, self.cc_ignore, self.cc_ignored, self.fold_due = fold_over, fold_later, cc_ignore, 0, None
         self.intrude = intrude
         self.T = 0.0
@@ -790,6 +793,18 @@ class Tui(Pane):
 
     def real(self):
         return self.buf + ''.join(self.burst)
+
+    def expanded(self):
+        return self.buf.replace(self.trunc_ph, self.trunc_content) if self.trunc_ph else self.buf
+
+    def truncate(self):
+        if self.trunc_at is None or len(self.buf) <= self.trunc_at:
+            return
+        full = self.expanded()
+        self.truncs += 1
+        self.trunc_ph = '[...Truncated text #%d +1 lines...]' % self.truncs
+        self.trunc_content = full[500:-500]
+        self.buf = full[:500] + self.trunc_ph + full[-500:]
 
     def fold(self):
         self.stubs += 1
@@ -808,6 +823,7 @@ class Tui(Pane):
             else:
                 self.buf += ''.join(self.burst)
             self.burst = []
+            self.truncate()
             due = (self.T if force else self.last + self.GAP)
             if '[Pasted text' not in self.buf:
                 if self.fold_over and len(self.buf) > self.fold_over:
@@ -836,6 +852,7 @@ class Tui(Pane):
     def on_key(self, k):
         self.flush()
         if k == 'C-c':
+            self.trunc_ph, self.trunc_content = None, ''
             if not self.real():
                 self.exit_presses += 1
             elif self.cc_ignored < self.cc_ignore:
@@ -849,7 +866,8 @@ class Tui(Pane):
                 self.buf = re.sub(r'\[Pasted text #\d+\]', lambda m: self.stub_content, self.buf, count=1)
                 self.stub_content, self.queue, self.shown = '', [], self.buf
             elif self.buf:
-                self.submitted.append(self.buf)
+                self.submitted.append(self.expanded())
+                self.trunc_ph, self.trunc_content = None, ''
                 self.buf, self.shown, self.queue, self.busy = '', '', [], True
         elif k in ('C-k', 'Delete') and '[Pasted text' not in self.real():
             self.buf, self.burst = '', []
@@ -1051,6 +1069,55 @@ proc.wait(timeout=15)
 check('T17b `submit proba --expect` DOES read its stdin (waits for the text, returns once it is closed)', waits, True)
 
 check('T14 the deadline constants: broker 40 s + 2.2 s per piece', (fp.DELIVER_BASE, fp.DELIVER_PER_PIECE), (40.0, 2.2))
+
+# TR: a message longer than 10000 characters (card 5bae5fa7; murena's parked deliveries on 2026-12-15). The TUI truncates it around
+# `[...Truncated text #N +M lines...]` whatever the pace; the broker must submit it whole, not park it as not-in-box and not empty it.
+# WHAT TURNS THIS RED: the truncation placeholder unknown (parked not-in-box), treated as a `[Pasted text]` stub (emptied and retyped,
+# never delivered), or trusted without our beginning before it and our END after it.
+HUGE = ' '.join('szo%05d' % i for i in range(1600))[:12000]
+p = Tui(trunc_at=10000)
+res = tui_run(p, ['deliver', 'proba'], HUGE.encode())
+check('TR1 a 12000 char message the TUI truncates: one Enter, the WHOLE text submitted, no Ctrl-C, no Delete',
+      (res, p.truncs >= 1, p.submitted == [HUGE], p.keys.count('Enter'), [k for k in p.keys if k in ('C-c', 'C-k', 'Delete')]),
+      ((0, 'landed'), True, True, 1, []))
+
+# the placeholder as Claude Code 2.1.301 writes it, wrapped across two box rows of the 76 wide test pane
+TRUNC = HUGE[:500] + '[...Truncated text #3 +1 lines...]' + HUGE[-500:]
+
+
+def trunc_pane(box):
+    p = Tui()
+    p.preset(box)
+    p.box = box
+    p.trunc_ph, p.trunc_content = '[...Truncated text #3 +1 lines...]', HUGE[500:-500]
+    return p
+
+
+wrapped = trunc_pane(TRUNC)
+rows = fp.box_rows(fp.strip_ansi(wrapped.render()))
+check('TR2 the placeholder wraps across two rows and is still read: truncated-ours, with the visible end as the run',
+      (any('Truncated text' in r for r in rows), not any('[...Truncated text #3 +1 lines...]' in r for r in rows),
+       fp.box_state(fp.strip_ansi(wrapped.render()), HUGE)), (True, True, ('truncated-ours', len(fp.nospace(HUGE[-500:])))))
+check('TR3 somebody else\'s truncated text: other; `clear --expect` refuses not-ours, no key',
+      (fp.box_state(fp.strip_ansi(trunc_pane('X' * 500 + '[...Truncated text #3 +1 lines...]' + HUGE[-500:]).render()), HUGE)[0],
+       tui_run(trunc_pane('X' * 500 + '[...Truncated text #3 +1 lines...]' + HUGE[-500:]), ['clear', 'proba', '--expect'], HUGE.encode())),
+      ('other', (12, 'not-ours')))
+check('TR4 our beginning but NOT our end after the placeholder (the typing stopped short): other, never an Enter',
+      fp.box_state(fp.strip_ansi(trunc_pane(HUGE[:500] + '[...Truncated text #3 +1 lines...]' + HUGE[-900:-400]).render()), HUGE)[0],
+      'other')
+check('TR5 a message of 10000 characters or less is never taken as truncated (the TUI does not truncate it)',
+      fp.box_state(fp.strip_ansi(trunc_pane(HUGE[:500] + '[...Truncated text #3 +1 lines...]' + HUGE[9500:10000]).render()), HUGE[:10000])[0],
+      'other')
+p = trunc_pane(TRUNC)
+check('TR6 submit --expect on our truncated text: one Enter, the whole text submitted',
+      (tui_run(p, ['submit', 'proba', '--expect'], HUGE.encode()), p.submitted == [HUGE]), ((0, 'ok'), True))
+p = trunc_pane(TRUNC)
+check('TR7 clear --expect on our truncated text: one Ctrl-C, empty, no exit, no Enter',
+      (tui_run(p, ['clear', 'proba', '--expect'], HUGE.encode()), p.keys.count('C-c'), 'Enter' in p.keys, tui_state(p)),
+      ((0, 'ok'), 1, False, ([], '', 0)))
+p = trunc_pane(TRUNC)
+check('TR8 a box already holding a truncated text refuses a new deliver before any key (placeholder or box-not-free)',
+      (tui_run(p, ['deliver', 'proba'], TEXT.encode())[0], [k for k in p.keys]), (10, []))
 
 print('\n%d FAIL' % len(FAILS) if FAILS else '\nall pass')
 sys.exit(1 if FAILS else 0)
