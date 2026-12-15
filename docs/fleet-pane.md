@@ -110,6 +110,19 @@ delivery of 32993 and 33086, came from here.
 - a failed deliver empties the box ONLY when the box holds exactly a beginning of what this call typed (whitespace aside).
   Anything else in it (an earlier draft, somebody's paste) stays and the answer is `not-in-box`.
 
+**A message over 10000 characters: the truncation placeholder** (card 5bae5fa7, 2026-12-15). Read from Claude Code 2.1.301 itself (the
+binary under `/etc/fleet-pane/conf/claude`): past 10000 characters the input keeps its first and last 500 characters and puts
+`[...Truncated text #N +M lines...]` between them; the middle stays with the input and goes back in on submit. It is a LENGTH rule,
+not a pace rule, so the stub recovery above (empty, type again slower) would fold the same way and never deliver. On murena's pane
+it came five times that day: the broker did not know the placeholder, parked the message as `not-in-box`, and a manual Enter
+delivered it. Now `box_state` gives `truncated-ours` when the box holds ONE such placeholder with a beginning of our text before it
+and the END of our text after it (each at least 8 characters, matched with whitespace dropped, because the placeholder can wrap),
+and our text is longer than 10000: `deliver` and `submit --expect` press Enter on it, `clear --expect` empties it with Ctrl-C. The
+middle is not on the screen; it is trusted for the reason a stub of our pieces is emptied on the broker's authority (the call typed
+it into a box it saw empty twice). NOT MEASURED from here: the live pane (another user's tmux) and the model's side, that the
+middle arrives whole; the check is a message of more than 10000 characters with a marker in its middle, quoted back by the agent.
+A box taller than the pane cannot be read at all (its top separator is off the screen) and still parks as `not-in-box`.
+
 **Ctrl-C and the stub.** Ctrl-C empties a stub, but on an EMPTY box it starts the exit and a second one quits the session. So every
 Ctrl-C is preceded by a STABLE look (two identical looks) that still shows the stub; an empty stable look ends the loop; at most
 three presses. Limit: a TUI that keeps showing the stub for more than about 0.6 s after the Ctrl-C and then empties it would get a

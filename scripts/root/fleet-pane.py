@@ -112,8 +112,17 @@ MENU_NAV_RX = re.compile(r'(?:↑/↓|↑↓)\s+to\s+(?:navigate|select|choose)'
 MENU_ESC_RX = re.compile(r'\besc to (?:cancel|exit|close|go back|quit)\b', re.I)
 BOX_SEP_RX = re.compile(r'^─{10,}')
 QUEUE_HINT_RX = re.compile(r'Press up to edit queued messages')
-PASTE_RX = re.compile(r'\[Pasted text\s*#\s*\d')
+PASTE_RX = re.compile(r'\[(?:Pasted text|\.\.\.Truncated text)\s*#\s*\d')
 STUB_RX = re.compile(r'\[Pasted text[^\]\n]*\]')   # the stub, however it is numbered (measured shape: `[Pasted text #1]`)
+# THE OTHER PLACEHOLDER: a long input, truncated (card 5bae5fa7, 2026-12-15). Read from Claude Code 2.1.301 itself (the binary under
+# /etc/fleet-pane/conf/claude): when the input is longer than 10000 characters, the TUI keeps its first and last 500 characters and
+# puts `[...Truncated text #N +M lines...]` between them; the middle is kept with the input and goes back in on submit, like a
+# pasted text. It is a LENGTH rule, not a pace rule: a slower second typing pass folds the same way, so emptying and retyping (the
+# `[Pasted text]` recovery) could never deliver such a message. Seen on murena's pane five times on 2026-12-15 (acrobot, card
+# 5bae5fa7): the box held our text around this placeholder, the broker parked it as not-in-box, and a manual Enter delivered it.
+# Matched with every whitespace gone, because the placeholder can wrap across two box rows.
+TRUNC_AT = 10000
+TRUNC_NOSPACE_RX = re.compile(r'\[\.\.\.Truncatedtext#\d+\+\d+lines\.\.\.\]')
 BYPASS_RX = re.compile(r'bypass permissions on')
 SURVEY_RX = re.compile(r'How is Claude doing this session')
 RESUME_RX = re.compile(r'Resume from summary')
@@ -314,13 +323,38 @@ def nospace(s):
     return re.sub(r'\s+', '', s)
 
 
+def placeholder_in(rows):
+    """A placeholder Ctrl-C empties: a `[Pasted text]` stub or the truncation placeholder (wrapped or not)."""
+    rows = rows or []
+    return bool(STUB_RX.search('\n'.join(rows)) or TRUNC_NOSPACE_RX.search(nospace(''.join(rows))))
+
+
+def truncated_ours(rows, text):
+    """The box holds OUR text truncated by the TUI (TRUNC_NOSPACE_RX above): one truncation placeholder, the text before it a
+    beginning of ours and the text after it the END of ours, each long enough to be evidence, and ours long enough to have been
+    truncated at all. The middle is the TUI's, not on the screen: it is trusted for the same reason a stub of our pieces is
+    emptied on the broker's authority, the call typed it into a box it saw empty twice. The length of the visible end is returned."""
+    if len(text) <= TRUNC_AT:
+        return None
+    box = nospace(''.join(re.sub(r'^\s*❯', '', r) for r in rows))
+    found = list(TRUNC_NOSPACE_RX.finditer(box))
+    if len(found) != 1:
+        return None
+    head, end, whole = box[:found[0].start()], box[found[0].end():], nospace(text)
+    if len(head) < STUB_MIN_RUN or len(end) < STUB_MIN_RUN or STUB_RX.search(head + end):
+        return None
+    return len(end) if whole.startswith(head) and whole.endswith(end) else None
+
+
 def box_state(plain, text):
-    """What the live input box holds, against the text WE typed: ('empty'|'ours'|'stub-ours'|'other', longest verbatim run).
+    """What the live input box holds, against the text WE typed: ('empty'|'ours'|'stub-ours'|'truncated-ours'|'other', run).
 
     ours:      every visible row is a piece of our text (box_holds_only).
     stub-ours: a `[Pasted text ...]` stub is there, and whatever stands beside it is a piece of our text (the TUI folded a run of
                our pieces into the stub: measured shape `...b[Pasted text #1]` and `[Pasted text #2]tta tortenetkent...`).
                The verbatim run is returned: a stub with NO verbatim run is indistinguishable from somebody else's paste.
+    truncated-ours: our WHOLE text, truncated by the TUI around `[...Truncated text #N +M lines...]` (truncated_ours): an Enter
+               submits it, so it is delivered, not emptied (emptying and retyping folds the same way).
     other:     anything else (the box holds something that is not, or not only, our text)."""
     rows = box_rows(plain)
     if rows is None:
@@ -330,6 +364,9 @@ def box_state(plain, text):
     if not pieces:
         return 'empty', 0
     whole = collapse(text)
+    trunc = truncated_ours(rows, text)
+    if trunc is not None:
+        return 'truncated-ours', trunc
     if any(STUB_RX.search(p) for p in pieces):
         runs = []
         for p in pieces:
@@ -339,6 +376,11 @@ def box_state(plain, text):
             return 'stub-ours', max([len(x) for x in runs] or [0])
         return 'other', 0
     return ('ours', max(len(p) for p in pieces)) if box_holds_only(plain, text) else ('other', 0)
+
+
+def ours_to_submit(plain, text):
+    """The box holds our text in a shape an Enter submits whole: verbatim, or truncated by the TUI."""
+    return box_state(plain, text)[0] in ('ours', 'truncated-ours')
 
 
 def ready_refusal(look, queued):
@@ -512,15 +554,15 @@ class Broker:
             # content gate (barracuda, #264 review): only a box that holds OUR text, or our text folded around a stub with a verbatim
             # run of it beside the stub, is emptied; a stub with nothing of ours beside it is indistinguishable from someone's paste
             st, run = box_state(look['plain'], expect)
-            if not (st == 'ours' or (st == 'stub-ours' and run >= STUB_MIN_RUN)):
+            if not (st in ('ours', 'truncated-ours') or (st == 'stub-ours' and run >= STUB_MIN_RUN)):
                 raise Refused(12, 'not-ours')
-        if STUB_RX.search('\n'.join(box_rows(look['plain']))):
+        if placeholder_in(box_rows(look['plain'])):
             # Ctrl-C empties a placeholder; on an EMPTY box it would start the exit (a second one quits the session). So before
             # EVERY press a STABLE look (two identical looks in a row) that still shows the stub; an empty stable look ends it, and
             # an unstable one never gets a press (barracuda, plan review 33104)
             for _ in range(3):
                 look, stable = self.stable_look()
-                if not stable or self.parked_ok(look) or not STUB_RX.search('\n'.join(box_rows(look['plain']) or [])):
+                if not stable or self.parked_ok(look) or not placeholder_in(box_rows(look['plain'])):
                     break
                 self.key('C-c')
                 self.nap(0.45)
@@ -553,7 +595,7 @@ class Broker:
         if expect is not None:
             # content gate: an Enter only on a box that holds exactly our text; a stub is not submitted by an Enter (it only unfolds)
             st, _ = box_state(look['plain'], expect)
-            if st != 'ours':
+            if st not in ('ours', 'truncated-ours'):
                 raise Refused(12, 'placeholder' if st == 'stub-ours' else 'not-ours')
         self.key('Enter')
         return 0, 'ok'
@@ -667,7 +709,7 @@ class Broker:
                 self.drop_typed(typed)
                 raise Refused(11, 'deliver-timeout')
             look, st, run, complete = self.settle(line)
-            if st == 'ours' and how == 'ok' and complete:
+            if (st == 'ours' or st == 'truncated-ours') and how == 'ok' and complete:
                 break
             if st == 'empty':
                 raise Refused(11, 'no-echo')
@@ -697,7 +739,7 @@ class Broker:
             if not self.clear_typed():
                 raise Refused(11, 'placeholder-stuck')
             raise Refused(11, 'placeholder-cleared')
-        if not box_holds_only(before['plain'], line):
+        if not ours_to_submit(before['plain'], line):
             raise Refused(11, 'placeholder' if PASTE_RX.search(before['plain']) else 'not-in-box')
         for attempt in range(SUBMIT_RETRIES + 1):
             self.key('Enter')
@@ -708,9 +750,9 @@ class Broker:
                 # the Enter may have answered a dialog that appeared after the look (plan 4.3 #8)
                 self.cfg['log_extra'] = {'suspect-accept': d}
                 raise Refused(11, 'dialog-after-enter:' + d)
-            if box_free(after) or busy(after['plain']) and not box_holds_only(after['plain'], line):
+            if box_free(after) or busy(after['plain']) and not ours_to_submit(after['plain'], line):
                 return 0, 'landed'
-            if not box_holds_only(after['plain'], line):
+            if not ours_to_submit(after['plain'], line):
                 raise Refused(11, 'box-changed')
         raise Refused(11, 'parked')
 
