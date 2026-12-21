@@ -75,7 +75,7 @@ HATTER = [
     r('RUN_MIGRATIONS', 'kap', ertek='true vagy false; kulon workeren false'),
     r('DISABLE_MEDUSA_ADMIN', 'kap', 'Balazs dontese, kell-e az admin', ertek='pontosan kisbetus true kapcsol'),
     # 3.2 payment and shipping
-    r('STRIPE_API_KEY', 'kap'),
+    r('STRIPE_API_KEY', 'kot', 'a kartyas mod (ACROPORA_PP_ONLINE_CARD) kulcs nelkul nem megy (barracuda, #536)', ertek='eles modban sk_live_'),
     r('STRIPE_WEBHOOK_SECRET', 'kap', 'kulccsal egyutt kotelezo', ha=('STRIPE_API_KEY',), ertek='eles modban whsec_'),
     r('ACROPORA_PP_ONLINE_CARD', 'kot', 'nelkule a kartya mod csendben nem jelenik meg', ertek='pp_stripe_stripe'),
     *csoport('kap', ['ACROPORA_PP_COD', 'ACROPORA_PP_PAY_AT_STORE', 'ACROPORA_PP_BANK_TRANSFER']),
@@ -178,12 +178,17 @@ OS = [
                      'MEDUSA_CLEAR_LEFTOVER_PICKUP', 'MEDUSA_CLEAR_LEFTOVER_KIND', 'MEDUSA_WEBSHOP_SHIPPING_SETTINGS',
                      'MEDUSA_WEBSHOP_PRICE_RULES', 'MEDUSA_WEBSHOP_GIFT_CARDS', 'MEDUSA_WEBSHOP_CUSTOMER_TEXTS', 'MEDUSA_WEBSHOP_COUPONS',
                      'MEDUSA_PROJECTION_SCHEDULE_ENABLED', 'MEDUSA_INVENTORY_SCHEDULE_ENABLED', 'MEDUSA_STOREFRONT_SALES_CHANNEL_ID',
-                     'WEBSHOP_WITHDRAWAL_PULL_ENABLED', 'WEBSHOP_COMPLAINT_PULL_ENABLED', 'WEBSHOP_TRANSFER_PAIRING_MODE', 'UNAS_IMPORT']),
+                     'WEBSHOP_WITHDRAWAL_PULL_ENABLED', 'WEBSHOP_COMPLAINT_PULL_ENABLED', 'WEBSHOP_TRANSFER_PAIRING_MODE']),
+    r('UNAS_IMPORT', 'kap', 'az UNAS -> OS irasok kapcsoloja', ertek='az atallaskor (T7) off (barracuda, #536)'),
     r('WEBSHOP_INVOICE_SECRET', 'kap', ertek='a commerce hatterevel azonos'),
     r('WEBSHOP_PARCEL_NOTICE_STUB', 'tilos', 'teszt-csonk'),
 ]
 
-SZABALYOK = {'hatter': HATTER, 'worker': HATTER, 'kirakat': KIRAKAT, 'os': OS}
+# A separate worker application serves no HTTP, so the three CORS names are optional there (barracuda, #536); everything else is the
+# backend's list (the worker sends the mails and runs the subscribers that revalidate the storefront).
+WORKER_NEM_KELL = {'STORE_CORS', 'ADMIN_CORS', 'AUTH_CORS'}
+WORKER = [dict(s, fajta='kap', megj='a workernek nincs HTTP-utja') if s['nev'] in WORKER_NEM_KELL else s for s in HATTER]
+SZABALYOK = {'hatter': HATTER, 'worker': WORKER, 'kirakat': KIRAKAT, 'os': OS}
 # The same secret on two applications: present on one, missing on the other means the path is broken (the values cannot be compared).
 PAROK = [
     ('STOREFRONT_REVALIDATE_SECRET', 'hatter', 'kirakat'),

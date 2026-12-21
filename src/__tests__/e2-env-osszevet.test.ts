@@ -23,7 +23,7 @@ const rows = (keys: string[], over: Partial<Row> = {}) => keys.flatMap((k) => en
 
 // Every name E2 requires on each application, from murena's list (sections 3, 4 and 5); a complete set answers OK.
 const HATTER_KOT = [
-  'DATABASE_URL', 'REDIS_URL', 'MEDUSA_FILE_BACKEND_URL', 'STORE_CORS', 'JWT_SECRET', 'COOKIE_SECRET', 'ADMIN_CORS', 'AUTH_CORS', 'NODE_ENV',
+  'DATABASE_URL', 'REDIS_URL', 'MEDUSA_FILE_BACKEND_URL', 'STORE_CORS', 'STRIPE_API_KEY', 'STRIPE_WEBHOOK_SECRET', 'JWT_SECRET', 'COOKIE_SECRET', 'ADMIN_CORS', 'AUTH_CORS', 'NODE_ENV',
   'ACROPORA_PP_ONLINE_CARD', 'ACROPORA_STRIPE_MIXED_CART', 'ACROPORA_SO_PICKUP', 'ACROPORA_SO_GLS_HOME', 'ACROPORA_SO_GLS_POINT',
   'ACROPORA_SO_GLS_HEAVY_HOME', 'ACROPORA_SO_GLS_HEAVY_POINT', 'ACROPORA_SO_FOXPOST', 'ACROPORA_STOREFRONT_URL', 'STOREFRONT_REVALIDATE_SECRET',
   'ORDER_VIEW_SECRET', 'ACROPORA_WEBSHOP_URL', 'ACROPORA_WEBSHOP_MAIL', 'GMAIL_WEBSHOP_CLIENT_ID', 'GMAIL_WEBSHOP_CLIENT_SECRET',
@@ -57,7 +57,7 @@ describe('the verdict on sample data', () => {
   it('a complete set: OK, the counts per application, and what it cannot measure', () => {
     const r = run(full())
     expect(r.code, r.out + r.err).toBe(0)
-    expect(r.line).toMatch(/^OK E2-ENV ELES: hianyzik 0, tilos elesen 0, folosleges 0, nem merheto \d+ \| mert: hatter 33 nev, kirakat 10 nev, os 6 nev \| NEM MERT: worker/)
+    expect(r.line).toMatch(/^OK E2-ENV ELES: hianyzik 0, tilos elesen 0, folosleges 0, nem merheto \d+ \| mert: hatter 35 nev, kirakat 10 nev, os 6 nev \| NEM MERT: worker/)
     expect(r.line).toMatch(/erteket a Coolify env-lista nem ad; az OS-en folosleges-meres nincs/)
   })
 
@@ -132,12 +132,26 @@ describe('the verdict on sample data', () => {
 
   it('a conditional rule: the webhook secret is needed only with the Stripe key; the secret pairs across applications', () => {
     const d = full()
-    expect(run(d).out).not.toMatch(/STRIPE_WEBHOOK_SECRET/)
-    d.hatter.push(...env('STRIPE_API_KEY'))
+    d.hatter = without(d.hatter, 'STRIPE_WEBHOOK_SECRET')
     expect(run(d).out).toMatch(/HIANYZIK\s+hatter\s+STRIPE_WEBHOOK_SECRET\s+kell, mert ott all: STRIPE_API_KEY/)
+    d.hatter = without(d.hatter, 'STRIPE_API_KEY')
+    const noKey = run(d).out
+    expect(noKey).toMatch(/HIANYZIK\s+hatter\s+STRIPE_API_KEY\s+a kartyas mod/)
+    expect(noKey).not.toMatch(/STRIPE_WEBHOOK_SECRET/)
     const pair = full()
     pair.hatter.push(...env('WEBSHOP_INVOICE_SECRET'), ...env('ACROPORA_OS_INVOICE_URL'))
     expect(run(pair).out).toMatch(/HIANYZIK\s+os\s+WEBSHOP_INVOICE_SECRET\s+a parja ott all: hatter/)
+  })
+
+  it('a separate worker needs no CORS; the backend does; UNAS_IMPORT reminds of T7', () => {
+    const d = { ...full(), worker: full().hatter.filter((e) => !e.key.endsWith('_CORS')) }
+    d.os.push(...env('UNAS_IMPORT'))
+    const r = run(d)
+    expect(r.code, r.out).toBe(0)
+    expect(r.out).not.toMatch(/worker\s+\w*_CORS/)
+    expect(r.out).toMatch(/NEM MERHETO\s+os\s+UNAS_IMPORT\s+ertek: az atallaskor \(T7\) off/)
+    d.hatter = without(d.hatter, 'ADMIN_CORS')
+    expect(run(d).out).toMatch(/HIANYZIK\s+hatter\s+ADMIN_CORS/)
   })
 
   it('no value ever reaches the output', () => {
