@@ -1,0 +1,301 @@
+#!/usr/bin/env python3
+"""ANSWERS: Rendben ment-e a webshop az atallas utani elso orakban? Egy sor: OK, vagy RIASZT az okokkal (atallasi terv T10, acrobot 77337).
+
+CSAK OLVAS: egy bejelentkezes az OS-be (a flotta fiokjaval, mint a tobbi os-*-ellenor.py), es GET-ek. Semmit nem ir, a sutit nem menti.
+Ugyanaz a merce, mint a nautilus kalibralt T10-merojeben (agents/nautilus/scripts/t10/elso-24-ora.mjs, barracuda 76914 es 76929 utan),
+heartbeat-alakban: kilepesi kod es egy osszesito sor.
+
+  python3 os-t10-elso-24-ora-ellenor.py                       # az ELES OS, az utolso 24 ora
+  python3 os-t10-elso-24-ora-ellenor.py --orak 6              # az utolso 6 ora
+  python3 os-t10-elso-24-ora-ellenor.py --minta adat.json     # a halozat helyett egy fajlbol (kalibralas)
+  python3 os-t10-elso-24-ora-ellenor.py --reszletes           # a sor utan rendelesenkent egy sor (szam, mod, allapot, fizetes, szamla)
+
+  A TESZTEN: OS_FLOTTA_BASE=https://api-staging.acropora.hu OS_FLOTTA_EMAIL=flotta-smoke-admin@acropora.hu
+             OS_FLOTTA_JELSZO=/home/marveen/marveen/exchange/stage-smoke/admin-password python3 os-t10-elso-24-ora-ellenor.py
+
+  A Medusa-oldali egyeztetes OPCIONALIS: MEDUSA_ADMIN_BASE (pl. https://commerce.acropora.hu) es MEDUSA_ADMIN_KULCS (egy fajl utja, benne
+  a Medusa titkos admin kulcsa). Nelkule a sor kimondja, hogy nem mert. A kulcs a fajlban marad, a sorba sosem kerul.
+
+KILEPES: 0 OK, 1 RIASZT, 2 nem olvashato (a bejelentkezes, a rendeleslista, a reszletek, az elakadt levelek vagy a BEALLITOTT Medusa-
+egyeztetes nem olvashato). A 2 nem riasztas: egy figyelo ne mondjon OK-t arra, amit nem tudott elolvasni.
+
+RIASZT:
+  1. A rendeles-visszaigazolo level failed, vagy 10 perc (LEVEL_TURES_PERC) utan sincs kint. ELESEN a "collected" (gyujtobe ment) is
+     hiba: az eles bolt nem gyujthet, a vevo nem kapta meg.
+  2. Egy allapot-level failed, ELESEN collected, vagy 10 percnel tovabb pending.
+  3. Kartyas rendeles Kiszallitas vagy Lezart allapotban, de a kartya nincs terhelve (a payment.state nem CAPTURED).
+  4. Kartyas rendeles, amelynek a fizetese elbukott vagy megszunt (FAILED, CANCELED), es a rendeles NINCS lezarva sikertelenkent vagy
+     torolve (ott a fizetes megszunese varhato); vagy 30 percnel (KARTYA_TURES_PERC) tovabb var a vevo 3DS-lepesere (REQUIRES_ACTION),
+     ami addig atmeneti allapot (barracuda, #535).
+  5. Elakadt level az OS-ben (GET /webshop-mail-outbox count > 0): egy 422 ott vegleges, kezzel kell ujraprobalni.
+  6. A rendeleslista csonka (truncated), vagy a lapozas (20 x 100) betelt: a legujabb rendelesek hianyozhatnak.
+  7. (Ha a Medusa be van allitva) a Medusa tobb rendelest ad az ablakra, mint az OS listaja. Az OS listaja maga is a Medusabol olvas,
+     tehat ez nem egy 'at nem ert' rendelest mer, hanem azt, hogy a ket olvasas elter (egy kozben jott rendeles, vagy a lista hianya;
+     barracuda, #535).
+
+FIGYELEM (a sorban, nem riaszt):
+  - fizetett (kartya CAPTURED vagy beerkezett utalas), de 6 ora (SZAMLA_TURES_ORA) utan sincs szamlaja;
+  - kiszallitott vagy lezart, de nincs szamlaja; a statusz regota all; a kartya-zarolas lejar; a dijbekero hianyzik vagy lejart.
+
+NEM FEDI, ES A SOR MINDIG KIMONDJA:
+  - a rendeles nelkuli fizetest (a Stripe terhelt vagy zarolt, de a kosar lezarasa elbukott: nincs Medusa-rendeles, az OS sem latja);
+  - a CSP-jelenteseket: a kirakat /api/csp-jelentes vegpontja csak fogad, olvaso vegpontja nincs, a naplo a kirakat kontenereben all.
+
+A sorban csak rendelesszam, darabszam, allapot es ido all; nev, cim, e-mail nem.
+"""
+import argparse
+import base64
+import datetime as dt
+import http.cookiejar
+import json
+import os
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+
+BASE = os.environ.get('OS_FLOTTA_BASE') or 'https://api.acropora.hu'
+PASSWORD_FILE = os.environ.get('OS_FLOTTA_JELSZO') or '/home/marveen/marveen/store/.os-flotta-jelszo'
+EMAIL = os.environ.get('OS_FLOTTA_EMAIL') or 'flotta@acropora.hu'
+MEDUSA_BASE = os.environ.get('MEDUSA_ADMIN_BASE') or ''
+MEDUSA_KEY_FILE = os.environ.get('MEDUSA_ADMIN_KULCS') or ''
+
+LEVEL_TURES_PERC = 10  # minutes an order's own mail may take before it is missing
+SZAMLA_TURES_ORA = 6  # hours a paid order may stay without an invoice before it is named (a warning)
+LISTA_LAPOK = 20  # pages of 100: the list's reading limit
+SHIPPED = ('out_for_delivery', 'closed')
+CARD_FAILED = ('FAILED', 'CANCELED')
+CARD_WAITING = 'REQUIRES_ACTION'  # a 3DS step the customer has to finish: transient, so it alerts only after the grace
+KARTYA_TURES_PERC = 30  # minutes a card payment may wait for the customer's 3DS step
+CLOSED_UNPAID = ('closed_unsuccessfully', 'canceled')  # a lost or canceled order: its payment ending is expected, no alert
+NOT_COVERED = 'NEM FEDI: rendeles nelkuli fizetes, CSP-jelentesek (nincs olvaso vegpont)'
+
+
+class Unreadable(Exception):
+    """Something the check needs could not be read: exit 2."""
+
+
+def _time(text):
+    if not isinstance(text, str):
+        return None
+    try:
+        parsed = dt.datetime.fromisoformat(text.replace('Z', '+00:00'))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=dt.timezone.utc)
+
+
+def _is_card(method):
+    text = (method or '').lower()
+    return 'stripe' in text or 'kártya' in text or 'kartya' in text
+
+
+def _get(opener, url, headers=None):
+    try:
+        with opener.open(urllib.request.Request(url, headers={'Accept': 'application/json', **(headers or {})}), timeout=60) as r:
+            return json.loads(r.read().decode('utf-8'))
+    except urllib.error.HTTPError as error:
+        raise Unreadable(f'{urllib.parse.urlparse(url).path}: HTTP {error.code}') from None
+    except (urllib.error.URLError, TimeoutError, ValueError) as error:
+        raise Unreadable(f'{urllib.parse.urlparse(url).path}: {type(error).__name__}') from None
+
+
+def read_live(since):
+    """The orders of the window from the OS, their details, the stuck mails; and the Medusa order ids when the Medusa side is set."""
+    try:
+        password = open(PASSWORD_FILE, encoding='utf-8').read().strip()
+    except OSError as error:
+        raise Unreadable(f'a jelszofajl nem olvashato ({type(error).__name__})') from None
+    jar = http.cookiejar.CookieJar()
+    opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
+    login = urllib.request.Request(BASE + '/auth/login/password',
+                                   data=json.dumps({'email': EMAIL, 'password': password}).encode(),
+                                   headers={'Content-Type': 'application/json'}, method='POST')
+    try:
+        opener.open(login, timeout=30).read()
+    except urllib.error.HTTPError as error:
+        raise Unreadable(f'OS belepes: HTTP {error.code}') from None
+    except (urllib.error.URLError, TimeoutError) as error:
+        raise Unreadable(f'OS belepes: {type(error).__name__}') from None
+
+    items, truncated, page_limit_hit = [], False, False
+    for page in range(1, LISTA_LAPOK + 1):
+        # view=all: the list's default is the OPEN orders only, a closed or canceled order of the window would be missing
+        body = _get(opener, f'{BASE}/webshop-orders?view=all&pageSize=100&page={page}')
+        page_items = body.get('items') or []
+        truncated = truncated or bool(body.get('truncated'))
+        fresh = [o for o in page_items if (_time(o.get('createdAt')) or since) >= since]
+        items.extend(fresh)
+        # newest first: a page with an order older than the window is the last one needed
+        if len(fresh) < len(page_items) or len(page_items) < 100:
+            break
+        if page == LISTA_LAPOK:
+            page_limit_hit = True
+    details = {item['id']: _get(opener, f'{BASE}/webshop-orders/{urllib.parse.quote(item["id"])}') for item in items}
+    outbox = _get(opener, f'{BASE}/webshop-mail-outbox')
+    return {'items': items, 'details': details, 'outbox': outbox, 'truncated': truncated, 'pageLimitHit': page_limit_hit,
+            'medusaIds': read_medusa(since) if MEDUSA_BASE else None}
+
+
+def read_medusa(since):
+    """The ids of the Medusa orders created in the window (the shop's own count). The secret key goes as the Basic user, never printed."""
+    try:
+        key = open(MEDUSA_KEY_FILE, encoding='utf-8').read().strip()
+    except OSError as error:
+        raise Unreadable(f'a Medusa-kulcs fajlja nem olvashato ({type(error).__name__})') from None
+    auth = {'Authorization': 'Basic ' + base64.b64encode(f'{key}:'.encode()).decode()}
+    opener = urllib.request.build_opener()
+    ids, offset = [], 0
+    while True:
+        query = urllib.parse.urlencode({'created_at[$gte]': since.isoformat(), 'fields': 'id', 'limit': 100, 'offset': offset})
+        body = _get(opener, f'{MEDUSA_BASE}/admin/orders?{query}', auth)
+        orders = body.get('orders') or []
+        ids.extend(o.get('id') for o in orders if o.get('id'))
+        offset += len(orders)
+        if not orders or offset >= int(body.get('count') or 0):
+            return ids
+
+
+def itelet(data, now, live):
+    """The verdict: (alerts, warnings, counts). Pure: the same data gives the same answer (the calibration runs it on sample files)."""
+    alerts, warnings = [], []
+    delivered = ('sent',) if live else ('sent', 'collected')
+    if data.get('truncated'):
+        alerts.append('az OS rendeleslistaja CSONKA: a legujabb rendelesek hianyozhatnak')
+    if data.get('pageLimitHit'):
+        alerts.append(f'a lapozasi hatar ({LISTA_LAPOK} x 100) betelt: lehet meg rendeles az ablakban')
+    counts = {'orders': 0, 'captured': 0, 'authorized': 0, 'paid': 0, 'invoiced': 0, 'mailProblems': 0}
+    details = data.get('details') or {}
+    for item in data.get('items') or []:
+        counts['orders'] += 1
+        d = details.get(item.get('id')) or {}
+        history = d.get('history') or []
+        tag = f'#{item.get("displayId")}'
+        created_at = _time(item.get('createdAt'))
+        age_min = (now - created_at).total_seconds() / 60 if created_at else 0
+        first = (history[0] if history else {}) or {}
+        mail = first.get('mail') or None
+        if not mail or mail.get('status') not in delivered:
+            if mail and mail.get('status') == 'failed':
+                alerts.append(f'{tag}: a rendeles-visszaigazolo level NEM ment ki (failed)')
+                counts['mailProblems'] += 1
+            elif live and mail and mail.get('status') == 'collected':
+                alerts.append(f'{tag}: a rendeles-visszaigazolo level GYUJTOBE ment az eles bolton')
+                counts['mailProblems'] += 1
+            elif age_min > LEVEL_TURES_PERC:
+                alerts.append(f'{tag}: a rendeles-visszaigazolo level {mail.get("status") if mail else "nincs"} {round(age_min)} perc utan')
+                counts['mailProblems'] += 1
+        for entry in history[1:]:
+            m = (entry or {}).get('mail') or {}
+            text = (entry or {}).get('text') or ''
+            if m.get('status') == 'failed':
+                alerts.append(f'{tag}: a "{text}" level NEM ment ki (failed)')
+                counts['mailProblems'] += 1
+            elif live and m.get('status') == 'collected':
+                alerts.append(f'{tag}: a "{text}" level GYUJTOBE ment az eles bolton')
+                counts['mailProblems'] += 1
+            elif m.get('status') == 'pending' and _time(m.get('at')) and (now - _time(m.get('at'))).total_seconds() / 60 > LEVEL_TURES_PERC:
+                alerts.append(f'{tag}: a "{text}" level {round((now - _time(m.get("at"))).total_seconds() / 60)} perce kuldes alatt')
+                counts['mailProblems'] += 1
+        payment = item.get('payment') or {}
+        state = payment.get('state')
+        status = (item.get('status') or {}).get('code')
+        card = _is_card(payment.get('method'))
+        if card and state == 'CAPTURED':
+            counts['captured'] += 1
+        if card and state == 'AUTHORIZED':
+            counts['authorized'] += 1
+        if card and state in CARD_FAILED and status not in CLOSED_UNPAID:
+            alerts.append(f'{tag}: a kartyas fizetes {state}')
+        if card and state == CARD_WAITING and status not in CLOSED_UNPAID and age_min > KARTYA_TURES_PERC:
+            alerts.append(f'{tag}: a kartyas fizetes {round(age_min)} perce var a vevo 3DS-lepesere')
+        if status in SHIPPED and card and state != 'CAPTURED':
+            alerts.append(f'{tag}: kartyas rendeles {status} allapotban, de a kartya NINCS terhelve ({state or "-"})')
+        paid_at = None
+        if card and state == 'CAPTURED':
+            paid_at = created_at
+        receipt = d.get('transferReceipt') or None
+        if isinstance(receipt, dict):
+            paid_at = _time(receipt.get('receivedOn') or receipt.get('at')) or created_at
+        if paid_at is not None:
+            counts['paid'] += 1
+        if item.get('invoiceNumber'):
+            counts['invoiced'] += 1
+        elif paid_at is not None and (now - paid_at).total_seconds() / 3600 > SZAMLA_TURES_ORA:
+            warnings.append(f'{tag}: fizetve, de {SZAMLA_TURES_ORA} ora utan sincs szamlaja')
+        if status in SHIPPED and not item.get('invoiceNumber'):
+            warnings.append(f'{tag}: {status}, de nincs szamla')
+        if (item.get('status') or {}).get('stale'):
+            warnings.append(f'{tag}: a statusza regota all')
+        if payment.get('holdWarning'):
+            warnings.append(f'{tag}: a kartya-zarolas lejar')
+        if item.get('proformaMissing'):
+            warnings.append(f'{tag}: a dijbekero hianyzik')
+        if item.get('proformaExpired'):
+            warnings.append(f'{tag}: a dijbekero lejart')
+    stuck = int((data.get('outbox') or {}).get('count') or 0)
+    counts['stuck'] = stuck
+    if stuck > 0:
+        alerts.append(f'elakadt level az OS-ben: {stuck} (Elakadt levelek, kezzel ujraprobalni)')
+    medusa_ids = data.get('medusaIds')
+    if medusa_ids is not None:
+        os_ids = {item.get('id') for item in data.get('items') or []}
+        missing = [mid for mid in medusa_ids if mid not in os_ids]
+        counts['medusa'] = len(medusa_ids)
+        if missing:
+            alerts.append(f'a Medusa {len(missing)} rendelessel tobbet ad az ablakra, mint az OS listaja')
+    return alerts, warnings, counts
+
+
+def line(alerts, warnings, counts, hours, live):
+    where = 'ELES' if live else 'TESZT'
+    medusa = f'Medusa {counts["medusa"]}' if 'medusa' in counts else 'Medusa-egyeztetes nem mert'
+    facts = (f'{counts["orders"]} rendeles ({medusa}); kartya terhelt {counts["captured"]}, zarolt {counts["authorized"]}; '
+             f'fizetett {counts["paid"]}, szamlazott {counts["invoiced"]}; levelgond {counts["mailProblems"]}; elakadt {counts["stuck"]}')
+    head = f'RIASZT T10 {where} {hours} ora: ' + '; '.join(alerts) + ' | ' if alerts else f'OK T10 {where} {hours} ora: '
+    tail = f' | FIGYELEM: {"; ".join(warnings)}' if warnings else ''
+    return f'{head}{facts}{tail} | {NOT_COVERED}'
+
+
+def rows(data):
+    out = []
+    for item in data.get('items') or []:
+        payment = item.get('payment') or {}
+        out.append(f'  #{item.get("displayId")} {payment.get("method") or "-"} {(item.get("status") or {}).get("code") or "-"} '
+                   f'fizetes {payment.get("state") or "-"} szamla {"van" if item.get("invoiceNumber") else "nincs"}')
+    return out
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description='T10: az elso orak egy sorban (csak olvas)')
+    parser.add_argument('--orak', type=float, default=24.0)
+    parser.add_argument('--minta')
+    parser.add_argument('--most', help='a "most" ISO idoponttal (csak a mintahoz)')
+    parser.add_argument('--eles', action='store_true', help='eles szabalyok (a collected level hiba); alapbol a cim donti el')
+    parser.add_argument('--reszletes', action='store_true')
+    args = parser.parse_args(argv)
+    now = _time(args.most) if args.most else dt.datetime.now(dt.timezone.utc)
+    since = now - dt.timedelta(hours=args.orak)
+    live = args.eles or ('staging' not in BASE and not args.minta)
+    hours = f'{args.orak:g}'
+    try:
+        if args.minta:
+            data = json.load(open(args.minta, encoding='utf-8'))
+            data['items'] = [o for o in data.get('items') or [] if (_time(o.get('createdAt')) or since) >= since]
+        else:
+            data = read_live(since)
+    except Unreadable as error:
+        print(f'NEM MERHETO T10 {hours} ora: {error}')
+        return 2
+    except (OSError, ValueError) as error:
+        print(f'NEM MERHETO T10 {hours} ora: {type(error).__name__}')
+        return 2
+    alerts, warnings, counts = itelet(data, now, live)
+    print(line(alerts, warnings, counts, hours, live))
+    if args.reszletes:
+        print('\n'.join(rows(data)))
+    return 1 if alerts else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
