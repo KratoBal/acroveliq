@@ -24,11 +24,14 @@ RIASZT:
      hiba: az eles bolt nem gyujthet, a vevo nem kapta meg.
   2. Egy allapot-level failed, ELESEN collected, vagy 10 percnel tovabb pending.
   3. Kartyas rendeles Kiszallitas vagy Lezart allapotban, de a kartya nincs terhelve (a payment.state nem CAPTURED).
-  4. Kartyas rendeles, amelynek a fizetese elbukott vagy megszunt (FAILED, CANCELED, REQUIRES_ACTION), es a rendeles NINCS lezarva
-     sikertelenkent vagy torolve (ott a fizetes megszunese varhato).
+  4. Kartyas rendeles, amelynek a fizetese elbukott vagy megszunt (FAILED, CANCELED), es a rendeles NINCS lezarva sikertelenkent vagy
+     torolve (ott a fizetes megszunese varhato); vagy 30 percnel (KARTYA_TURES_PERC) tovabb var a vevo 3DS-lepesere (REQUIRES_ACTION),
+     ami addig atmeneti allapot (barracuda, #535).
   5. Elakadt level az OS-ben (GET /webshop-mail-outbox count > 0): egy 422 ott vegleges, kezzel kell ujraprobalni.
   6. A rendeleslista csonka (truncated), vagy a lapozas (20 x 100) betelt: a legujabb rendelesek hianyozhatnak.
-  7. (Ha a Medusa be van allitva) Medusa-rendeles, amely az ablakban letrejott, de az OS-ben nincs: a rendeles nem ert at.
+  7. (Ha a Medusa be van allitva) a Medusa tobb rendelest ad az ablakra, mint az OS listaja. Az OS listaja maga is a Medusabol olvas,
+     tehat ez nem egy 'at nem ert' rendelest mer, hanem azt, hogy a ket olvasas elter (egy kozben jott rendeles, vagy a lista hianya;
+     barracuda, #535).
 
 FIGYELEM (a sorban, nem riaszt):
   - fizetett (kartya CAPTURED vagy beerkezett utalas), de 6 ora (SZAMLA_TURES_ORA) utan sincs szamlaja;
@@ -61,7 +64,9 @@ LEVEL_TURES_PERC = 10  # minutes an order's own mail may take before it is missi
 SZAMLA_TURES_ORA = 6  # hours a paid order may stay without an invoice before it is named (a warning)
 LISTA_LAPOK = 20  # pages of 100: the list's reading limit
 SHIPPED = ('out_for_delivery', 'closed')
-CARD_FAILED = ('FAILED', 'CANCELED', 'REQUIRES_ACTION')
+CARD_FAILED = ('FAILED', 'CANCELED')
+CARD_WAITING = 'REQUIRES_ACTION'  # a 3DS step the customer has to finish: transient, so it alerts only after the grace
+KARTYA_TURES_PERC = 30  # minutes a card payment may wait for the customer's 3DS step
 CLOSED_UNPAID = ('closed_unsuccessfully', 'canceled')  # a lost or canceled order: its payment ending is expected, no alert
 NOT_COVERED = 'NEM FEDI: rendeles nelkuli fizetes, CSP-jelentesek (nincs olvaso vegpont)'
 
@@ -202,6 +207,8 @@ def itelet(data, now, live):
             counts['authorized'] += 1
         if card and state in CARD_FAILED and status not in CLOSED_UNPAID:
             alerts.append(f'{tag}: a kartyas fizetes {state}')
+        if card and state == CARD_WAITING and status not in CLOSED_UNPAID and age_min > KARTYA_TURES_PERC:
+            alerts.append(f'{tag}: a kartyas fizetes {round(age_min)} perce var a vevo 3DS-lepesere')
         if status in SHIPPED and card and state != 'CAPTURED':
             alerts.append(f'{tag}: kartyas rendeles {status} allapotban, de a kartya NINCS terhelve ({state or "-"})')
         paid_at = None
@@ -236,7 +243,7 @@ def itelet(data, now, live):
         missing = [mid for mid in medusa_ids if mid not in os_ids]
         counts['medusa'] = len(medusa_ids)
         if missing:
-            alerts.append(f'{len(missing)} Medusa-rendeles nincs az OS-ben (nem ert at)')
+            alerts.append(f'a Medusa {len(missing)} rendelessel tobbet ad az ablakra, mint az OS listaja')
     return alerts, warnings, counts
 
 

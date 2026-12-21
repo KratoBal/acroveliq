@@ -86,6 +86,14 @@ describe('the verdict on sample data', () => {
     expect(run([order(3, { status: { code: 'closed_unsuccessfully' }, payment: { method: 'Stripe', state: 'CANCELED' } })]).code).toBe(0)
   })
 
+  it('a 3DS step the customer has to finish: inside 30 minutes it waits, after it alerts', () => {
+    const waiting = (minutes: number) => order(4, { createdAt: minutesBefore(minutes), payment: { method: 'Stripe', state: 'REQUIRES_ACTION' } }, { status: 'sent', at: minutesBefore(minutes) })
+    expect(run([waiting(20)]).code).toBe(0)
+    const late = run([waiting(45)])
+    expect(late.code).toBe(1)
+    expect(late.out).toMatch(/#4: a kartyas fizetes 45 perce var a vevo 3DS-lepesere/)
+  })
+
   it('a stuck mail, a cut list and the page limit alert', () => {
     expect(run([], { outbox: { count: 2 } }).out).toMatch(/^RIASZT .*elakadt level az OS-ben: 2/)
     expect(run([], { truncated: true }).code).toBe(1)
@@ -96,7 +104,7 @@ describe('the verdict on sample data', () => {
     const one = [order(1, { invoiceNumber: 'E-1' })]
     const missing = run(one, { medusaIds: ['order_1', 'order_9'] })
     expect(missing.code).toBe(1)
-    expect(missing.out).toMatch(/1 Medusa-rendeles nincs az OS-ben/)
+    expect(missing.out).toMatch(/a Medusa 1 rendelessel tobbet ad az ablakra, mint az OS listaja/)
     expect(run(one, { medusaIds: ['order_1'] }).out).toMatch(/^OK .*1 rendeles \(Medusa 1\)/)
   })
 
