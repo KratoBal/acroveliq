@@ -7,8 +7,13 @@ nem (product.controller.ts). Ezert az alapertelmezes a SZARAZ FUTAS: csak olvas 
 ni csak a --apply ir, termekenkent egy POST-tal, utana visszaolvas.
 
   python3 katalogus-gazda-atvetel.py ids.txt                    # szaraz futas az ELES OS-en: elotte-allapot es a vart eredmeny
-  python3 katalogus-gazda-atvetel.py ids.txt --apply            # az atvetel: soronkent elotte, POST, utana
+  python3 katalogus-gazda-atvetel.py ids.txt --apply --eles     # az atvetel ELESEN: soronkent elotte, POST, utana
   python3 katalogus-gazda-atvetel.py ids.txt --teszt [--apply]  # a teszt OS, a flotta smoke-fiokjaval
+
+  AZ IRAS KET KAPCSOLO (barracuda, #539): a --apply mellett a celt is ki kell mondani, --eles vagy --teszt. Nelkule a szkript 2-vel
+  kilep, es egyetlen POST-ot sem kuld: aki a teszten akart atvenni, es a --teszt-et elfelejti, ne az eles termekeket irja at.
+  ELESEN ADMIN-FIOK KELL: a flotta@ fioknak nincs products.catalog-authority.transfer joga, tehat az OS_FLOTTA_EMAIL es az
+  OS_FLOTTA_JELSZO egy admin-fiokra mutasson.
 
   ids.txt: soronkent egy OS termek-azonosito; az ures es a #-sal kezdodo sor nem szamit, egy azonosito egyszer.
   KORNYEZET (felulirja az alapot): OS_FLOTTA_BASE, OS_FLOTTA_EMAIL, OS_FLOTTA_JELSZO (a jelszo FAJLJA).
@@ -134,9 +139,14 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('lista')
     ap.add_argument('--apply', action='store_true')
-    ap.add_argument('--teszt', action='store_true')
+    cel = ap.add_mutually_exclusive_group()
+    cel.add_argument('--teszt', action='store_true')
+    cel.add_argument('--eles', action='store_true')
     a = ap.parse_args()
     cim = ('TESZT' if a.teszt else 'ELES') + (' APPLY' if a.apply else ' SZARAZ')
+    if a.apply and not (a.eles or a.teszt):
+        print(f'NEM MERHETO KATALOGUS-GAZDA {cim}: a --apply mellett a cel is kell (--eles vagy --teszt); nem irt semmit')
+        return 2
     alap = TESZT if a.teszt else ELES
     cfg = {'os': os.environ.get('OS_FLOTTA_BASE') or alap['os'], 'email': os.environ.get('OS_FLOTTA_EMAIL') or alap['email'],
            'jelszo': os.environ.get('OS_FLOTTA_JELSZO') or alap['jelszo']}

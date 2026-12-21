@@ -84,7 +84,7 @@ describe('the takeover over an id list', () => {
 
   it('--apply takes over the UNAS product, reads it back, and posts nothing for one that is already ACROPORA', async () => {
     products = { a: { authority: 'UNAS', sku: 'A-1' }, b: { authority: 'ACROPORA', sku: 'B-1' } }
-    const r = await run(['a', 'b'], ['--apply'])
+    const r = await run(['a', 'b'], ['--apply', '--eles'])
     expect(r.status, r.out).toBe(0)
     expect(r.line).toMatch(/^OK KATALOGUS-GAZDA ELES APPLY: 2 azonosito; atveve 1, mar ACROPORA 1/)
     expect(r.out).toMatch(/^ {2}a \| A-1 \| UNAS \| ACROPORA \| ATVEVE$/m)
@@ -97,7 +97,7 @@ describe('the takeover over an id list', () => {
       e: { authority: 'UNAS', sku: 'E-1', post: 500 },
       a: { authority: 'UNAS', sku: 'A-1' },
     }
-    const r = await run(['n', 'gone', 'e', 'a'], ['--apply'])
+    const r = await run(['n', 'gone', 'e', 'a'], ['--apply', '--eles'])
     expect(r.status).toBe(1)
     expect(r.line).toMatch(/^RIASZT KATALOGUS-GAZDA ELES APPLY: 4 azonosito; atveve 1, mar ACROPORA 0, UNRESOLVED 1, nincs 1, hiba 1/)
     expect(r.out).toMatch(/^ {2}n \| N-1 \| null \| null \| UNRESOLVED$/m)
@@ -108,11 +108,20 @@ describe('the takeover over an id list', () => {
 
   it('a 403 stops the run and says how many ids did not run', async () => {
     products = { a: { authority: 'UNAS', sku: 'A-1', post: 403 }, b: { authority: 'UNAS', sku: 'B-1' }, c: { authority: 'UNAS', sku: 'C-1' } }
-    const r = await run(['a', 'b', 'c'], ['--apply'])
+    const r = await run(['a', 'b', 'c'], ['--apply', '--eles'])
     expect(r.status).toBe(1)
     expect(r.line).toMatch(/MEGALLT a 403-nal: 2 azonosito nem futott/)
     expect(calls.filter((c) => c.startsWith('POST /products'))).toEqual(['POST /products/a/catalog-authority/acropora'])
     expect(products.b!.authority).toBe('UNAS')
+  })
+
+  it('--apply without a target (--eles or --teszt) is exit 2 and posts nothing; with --eles it writes (barracuda, #539)', async () => {
+    products = { a: { authority: 'UNAS', sku: 'A-1' } }
+    const r = await run(['a'], ['--apply'])
+    expect(r.status).toBe(2)
+    expect(r.line).toBe('NEM MERHETO KATALOGUS-GAZDA ELES APPLY: a --apply mellett a cel is kell (--eles vagy --teszt); nem irt semmit')
+    expect(calls).toEqual([])
+    expect(products.a!.authority).toBe('UNAS')
   })
 
   it('an unreadable list is exit 2, not a result', async () => {
