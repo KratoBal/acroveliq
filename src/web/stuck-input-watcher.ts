@@ -5,6 +5,7 @@ import { isAgentRunning, captureParkedInputViewAsync, sendEnterToSession, captur
 import { resolveAgentSession } from './channel-mcp-reconnect.js'
 import { MAIN_CHANNELS_SESSION } from './main-agent.js'
 import { recoverStuckInputForSession, sendAlert } from './channel-monitor.js'
+import { recordStuckInputDiag } from './delivery-diag.js'
 import {
   stuckInputSignature,
   parkedPasteSignature,
@@ -227,9 +228,22 @@ async function bareEnterRecovery(label: string, session: string, host: string | 
 // this flag), only the ghost-risky plain-text branch is closed. Local
 // sub-agents pass TRUE: the env-var strips their ghost at the source, so their
 // plain re-inject (an inter-agent message the TUI failed to submit) is safe.
+/**
+ * The spell's changes between two ticks, for the readable diagnostic file (card 5bae5fa7): a parked box first seen, each
+ * recovery attempt, the spell over. Pure: the tick's two states in, the events out.
+ */
+export function stuckInputSpellEvents(prev: StuckInputState, next: StuckInputState): Array<{ event: 'parked' | 'recover' | 'cleared'; attempts: number }> {
+  const events: Array<{ event: 'parked' | 'recover' | 'cleared'; attempts: number }> = []
+  if (prev.parkedSig === null && next.parkedSig !== null) events.push({ event: 'parked', attempts: next.attempts })
+  if (next.parkedSig !== null && next.attempts > prev.attempts) events.push({ event: 'recover', attempts: next.attempts })
+  if (prev.parkedSig !== null && next.parkedSig === null) events.push({ event: 'cleared', attempts: prev.attempts })
+  return events
+}
+
 async function checkLocalSession(label: string, session: string, alertOnGiveUp: boolean, allowPlainReinject: boolean): Promise<void> {
   const prev = watchState.get(session) ?? NO_STATE
   const next = await recoverStuckInputForSession(session, prev, LOCAL_FAST_THRESHOLDS, allowPlainReinject)
+  for (const e of stuckInputSpellEvents(prev, next)) recordStuckInputDiag({ agent: label, ...e })
 
   if (next.parkedSig === null) {
     watchState.delete(session)
@@ -251,11 +265,13 @@ async function checkLocalSession(label: string, session: string, alertOnGiveUp: 
         paneState,
       })) {
         alertedSpells.add(session)
+        recordStuckInputDiag({ agent: label, event: 'give-up', attempts: next.attempts, paneState })
         logger.warn({ label, session, paneState }, 'stuck-input-watcher: sub-agent input still parked after max recovery attempts at a non-busy pane, alerting for manual restart')
         sendAlert(`⚠️ A(z) ${label} agens bemenete beragadt és az auto-recovery (Enter + clear/re-inject) nem szabadította ki. Valószínűleg kézi restart kell: POST /api/agents/${label}/restart vagy a dashboardon.`)
       } else if (paneState === 'busy' && prev.attempts < LOCAL_FAST_THRESHOLDS.maxAttempts) {
         // Once per spell, at the crossing tick: say WHY no alert went out, so
         // a real wedge investigation finds the suppression instead of a hole.
+        recordStuckInputDiag({ agent: label, event: 'busy-deferred', attempts: next.attempts, paneState })
         logger.info({ label, session }, 'stuck-input-watcher: parked past max attempts but the pane is BUSY -- input is waiting out the turn, owner alert suppressed until an idle tick (RIASZTASZAJ819)')
       }
     }
