@@ -15,6 +15,7 @@ const SCRIPT = join(process.cwd(), 'scripts', 'katalogus-gazda-atvetel.py')
 type Product = { authority: 'UNAS' | 'ACROPORA' | null; sku: string; post?: number }
 let products: Record<string, Product> = {}
 const calls: string[] = []
+const auth: (string | undefined)[] = []
 let server: Server
 let base = ''
 let dir: string
@@ -24,10 +25,9 @@ beforeAll(async () => {
   server = createServer((req, res) => {
     calls.push(`${req.method} ${req.url}`)
     res.setHeader('Content-Type', 'application/json')
-    if (req.url === '/auth/login/password') {
-      res.setHeader('Set-Cookie', 'session=x; Path=/')
-      return res.end('{}')
-    }
+    // the mobile password login gives a Bearer token; the cookie session would be refused on every write by the CSRF check
+    if (req.url === '/auth/mobile/login/password') return res.end('{"token":"proba-token"}')
+    auth.push(req.headers.authorization)
     const m = /^\/products\/([^/]+)(\/catalog-authority\/acropora)?$/.exec(req.url ?? '')
     const p = m ? products[decodeURIComponent(m[1]!)] : undefined
     if (!m || !p) {
@@ -37,7 +37,13 @@ beforeAll(async () => {
     if (m[2] && req.method === 'POST') {
       if (p.post && p.post !== 201) {
         res.statusCode = p.post
-        return res.end(p.post === 409 ? '{"message":"PRODUCT_CATALOG_AUTHORITY_UNRESOLVED"}' : '{}')
+        return res.end(
+          p.post === 409
+            ? '{"message":"PRODUCT_CATALOG_AUTHORITY_UNRESOLVED"}'
+            : p.post === 403
+              ? '{"message":"CSRF-ellenőrzés sikertelen.","error":"Forbidden","statusCode":403}'
+              : '{}',
+        )
       }
       if (p.authority === 'UNAS') p.authority = 'ACROPORA'
       res.statusCode = 201
@@ -60,6 +66,7 @@ const run = (ids: string[], args: string[] = []) => {
   const pw = join(dir, 'jelszo')
   writeFileSync(pw, 'titok')
   calls.length = 0
+  auth.length = 0
   return new Promise<{ status: number | null; out: string; line: string }>((resolve) =>
     execFile(
       'python3',
@@ -78,7 +85,7 @@ describe('the takeover over an id list', () => {
     expect(r.status, r.out).toBe(0)
     expect(r.line).toBe('OK KATALOGUS-GAZDA ELES SZARAZ: 2 azonosito; atvenne 1, mar ACROPORA 1, UNRESOLVED 0, nincs 0, hiba 0 | szaraz futas: semmit nem irt')
     expect(r.out).toMatch(/^ {2}a \| A-1 \| UNAS \| - \| ATVENNE$/m)
-    expect(calls.filter((c) => !c.startsWith('GET ') && c !== 'POST /auth/login/password')).toEqual([])
+    expect(calls.filter((c) => !c.startsWith('GET ') && c !== 'POST /auth/mobile/login/password')).toEqual([])
     expect(products.a!.authority).toBe('UNAS')
   })
 
@@ -88,7 +95,10 @@ describe('the takeover over an id list', () => {
     expect(r.status, r.out).toBe(0)
     expect(r.line).toMatch(/^OK KATALOGUS-GAZDA ELES APPLY: 2 azonosito; atveve 1, mar ACROPORA 1/)
     expect(r.out).toMatch(/^ {2}a \| A-1 \| UNAS \| ACROPORA \| ATVEVE$/m)
-    expect(calls).toEqual(['POST /auth/login/password', 'GET /products/a', 'POST /products/a/catalog-authority/acropora', 'GET /products/a', 'GET /products/b'])
+    expect(calls).toEqual(['POST /auth/mobile/login/password', 'GET /products/a', 'POST /products/a/catalog-authority/acropora', 'GET /products/a', 'GET /products/b'])
+    // every call after the login carries the Bearer token (the cookie session is refused on writes)
+    expect(auth.length).toBe(4)
+    expect(auth.every((h) => h === 'Bearer proba-token')).toBe(true)
   })
 
   it('a null authority (409 UNRESOLVED), a missing product and another error are counted apart, and the run is not OK', async () => {
@@ -111,6 +121,8 @@ describe('the takeover over an id list', () => {
     const r = await run(['a', 'b', 'c'], ['--apply', '--eles'])
     expect(r.status).toBe(1)
     expect(r.line).toMatch(/MEGALLT a 403-nal: 2 azonosito nem futott/)
+    // the row says the server's own reason, not a guessed one
+    expect(r.out).toMatch(/^ {2}a \| A-1 \| UNAS \| UNAS \| HIBA \(POST HTTP 403: CSRF-ellenőrzés sikertelen\.\)$/m)
     expect(calls.filter((c) => c.startsWith('POST /products'))).toEqual(['POST /products/a/catalog-authority/acropora'])
     expect(products.b!.authority).toBe('UNAS')
   })
