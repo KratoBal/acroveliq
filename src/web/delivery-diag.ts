@@ -53,10 +53,39 @@ export function deliveryDiagLine(e: DeliveryDiagEntry, now: Date = new Date()): 
 }
 
 export function recordDeliveryDiag(e: DeliveryDiagEntry, now: Date = new Date(), maxBytes = DELIVERY_DIAG_MAX_BYTES): void {
+  appendCapped(deliveryDiagPath(), deliveryDiagLine(e, now), maxBytes, 'delivery-diag')
+}
+
+// THE STUCK-INPUT WATCHER'S DECISIONS (acrobot 76915, card 5bae5fa7). On 2026-12-17 three messages to barracuda sat in its
+// input box for ten minutes, and why the watcher did not release them could not be read: its lines went only to the
+// container's stdout. The same kind of file as busy-pane.log, next to it: one line per CHANGE of a spell (a parked box seen,
+// a recovery attempt, the spell over, the give-up alert, the alert held back for a busy pane), never the box's text.
+export interface StuckInputDiagEntry {
+  agent: string
+  event: 'parked' | 'recover' | 'cleared' | 'give-up' | 'busy-deferred'
+  attempts: number
+  paneState?: string | null
+}
+
+/** STUCK_INPUT_DIAG_LOG overrides the place (tests). */
+export function stuckInputDiagPath(): string {
+  return process.env.STUCK_INPUT_DIAG_LOG || join(PROJECT_ROOT, 'logs', 'delivery', 'stuck-input.log')
+}
+
+/** One JSON line from the named fields only. */
+export function stuckInputDiagLine(e: StuckInputDiagEntry, now: Date = new Date()): string {
+  const line: Record<string, string | number> = { ts: now.toISOString(), agent: e.agent, event: e.event, attempts: e.attempts }
+  if (e.paneState != null) line.paneState = e.paneState
+  return JSON.stringify(line) + '\n'
+}
+
+export function recordStuckInputDiag(e: StuckInputDiagEntry, now: Date = new Date(), maxBytes = DELIVERY_DIAG_MAX_BYTES): void {
+  appendCapped(stuckInputDiagPath(), stuckInputDiagLine(e, now), maxBytes, 'stuck-input-diag')
+}
+
+function appendCapped(file: string, line: string, maxBytes: number, label: string): void {
   try {
-    const file = deliveryDiagPath()
     mkdirSync(dirname(file), { recursive: true, mode: 0o2750 })
-    const line = deliveryDiagLine(e, now)
     let size = 0
     try {
       size = statSync(file).size
@@ -66,7 +95,7 @@ export function recordDeliveryDiag(e: DeliveryDiagEntry, now: Date = new Date(),
     if (size > 0 && size + Buffer.byteLength(line) > maxBytes) renameSync(file, `${file}.1`)
     appendFileSync(file, line, { mode: 0o640 })
   } catch (err) {
-    logger.debug({ err }, 'delivery-diag: write failed (delivery unaffected)')
+    logger.debug({ err }, `${label}: write failed (delivery unaffected)`)
   }
 }
 
