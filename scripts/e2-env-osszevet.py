@@ -126,6 +126,9 @@ HATTER = [
     *csoport('kap', ['GOOGLE_AUTH_CLIENT_ID', 'GOOGLE_AUTH_CLIENT_SECRET'], megj='a Google-belepeshez', ha=('ACROPORA_GOOGLE_LOGIN',)),
     r('GOOGLE_AUTH_CALLBACK_URL', 'kap'),
     r('FOGYASZTOBARAT_ENABLED', 'kot', 'nelkule a penztar minden rendelest visszautasit', ertek='true'),
+    # the storefront's name, read by THIS backend too (webshop-mail/legal-links.ts): without it the order confirmation carries no
+    # ASZF and privacy links (acrobot 77436, 77437)
+    r('NEXT_PUBLIC_FOGYASZTOBARAT_ENABLED', 'kot', 'nelkule a visszaigazolo levelben nincs ASZF- es adatkezelesi link', ertek='true, a kirakattal azonos'),
     r('FOGYASZTOBARAT_ID_HU', 'kap', ertek='a kirakat NEXT_PUBLIC_FOGYASZTOBARAT_ID ertekevel azonos'),
     r('FOGYASZTOBARAT_ID_EN', 'kot', 'uresen a penztar minden rendelest visszautasit', ertek='nem ures'),
     r('FOGYASZTOBARAT_REFERER', 'kap'),

@@ -28,7 +28,7 @@ const HATTER_KOT = [
   'ACROPORA_SO_GLS_HEAVY_HOME', 'ACROPORA_SO_GLS_HEAVY_POINT', 'ACROPORA_SO_FOXPOST', 'ACROPORA_STOREFRONT_URL', 'STOREFRONT_REVALIDATE_SECRET',
   'ORDER_VIEW_SECRET', 'ACROPORA_WEBSHOP_URL', 'ACROPORA_WEBSHOP_MAIL', 'GMAIL_WEBSHOP_CLIENT_ID', 'GMAIL_WEBSHOP_CLIENT_SECRET',
   'GMAIL_WEBSHOP_REFRESH_TOKEN', 'ACROPORA_SHOP_ENV', 'ACROPORA_WEBSHOP_MAIL_RENDERER', 'ACROPORA_OS_MAIL_RENDER_URL', 'ACROPORA_OS_MAIL_TOKEN',
-  'ACROPORA_PASSWORD_RESET_MAIL', 'FOGYASZTOBARAT_ENABLED', 'FOGYASZTOBARAT_ID_EN',
+  'ACROPORA_PASSWORD_RESET_MAIL', 'FOGYASZTOBARAT_ENABLED', 'FOGYASZTOBARAT_ID_EN', 'NEXT_PUBLIC_FOGYASZTOBARAT_ENABLED',
 ]
 const KIRAKAT_BUILD = ['NEXT_PUBLIC_MEDUSA_BACKEND_URL', 'NEXT_PUBLIC_MEDUSA_PUBLISHABLE_KEY', 'NEXT_PUBLIC_BASE_URL', 'NEXT_PUBLIC_STRIPE_KEY', 'NEXT_PUBLIC_FOGYASZTOBARAT_ENABLED']
 const KIRAKAT_FUTAS = ['KIRAKAT_VEDELEM', 'KIRAKAT_VEDELEM_HOZZAFERES', 'STOREFRONT_REVALIDATE_SECRET', 'ORDER_VIEW_SECRET', 'NODE_ENV']
@@ -57,7 +57,7 @@ describe('the verdict on sample data', () => {
   it('a complete set: OK, the counts per application, and what it cannot measure', () => {
     const r = run(full())
     expect(r.code, r.out + r.err).toBe(0)
-    expect(r.line).toMatch(/^OK E2-ENV ELES: hianyzik 0, tilos elesen 0, folosleges 0, nem merheto \d+ \| mert: hatter 35 nev, kirakat 10 nev, os 6 nev \| NEM MERT: worker/)
+    expect(r.line).toMatch(/^OK E2-ENV ELES: hianyzik 0, tilos elesen 0, folosleges 0, nem merheto \d+ \| mert: hatter 36 nev, kirakat 10 nev, os 6 nev \| NEM MERT: worker/)
     expect(r.line).toMatch(/erteket a Coolify env-lista nem ad; az OS-en folosleges-meres nincs/)
   })
 
@@ -69,6 +69,15 @@ describe('the verdict on sample data', () => {
     expect(missing.out).toMatch(/HIANYZIK\s+hatter\s+ACROPORA_WEBSHOP_MAIL\s+nelkule a bolt egyetlen levele sem megy ki/)
     d.hatter.push({ key: 'ACROPORA_WEBSHOP_MAIL', is_preview: true })
     expect(run(d).out).toMatch(/HIANYZIK\s+hatter\s+ACROPORA_WEBSHOP_MAIL\s+.*csak elonezeti sorkent all/)
+  })
+
+  it('the backend needs the storefront Fogyasztobarat switch too (the mail legal links)', () => {
+    const d = full()
+    d.hatter = without(d.hatter, 'NEXT_PUBLIC_FOGYASZTOBARAT_ENABLED')
+    const r = run(d)
+    expect(r.code).toBe(1)
+    expect(r.out).toMatch(/HIANYZIK\s+hatter\s+NEXT_PUBLIC_FOGYASZTOBARAT_ENABLED\s+nelkule a visszaigazolo levelben nincs ASZF/)
+    expect(r.out).not.toMatch(/FOLOSLEGES\s+hatter\s+NEXT_PUBLIC_FOGYASZTOBARAT_ENABLED/)
   })
 
   it('APP_GIT_SHA is met by SOURCE_COMMIT', () => {
