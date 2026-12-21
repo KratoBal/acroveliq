@@ -1,0 +1,195 @@
+// scripts/cutover-nap-ellenor.py (acrobot 77434): the measurable states of the switchover day in one line.
+// WHAT TURNS THIS RED: a switch state that differs from the expected one answered OK; the import off with an UNAS -> OS job still on
+// answered OK; an unreadable switch state answered OK; the projection off, failed, or older than two rounds answered OK (or a fresh
+// one answered RIASZT); fewer redirects than the minimum answered OK; a T10 alert hidden, or a T10 exit 2 answered OK; the Omnibus
+// switch claimed as measured; the live path not logging in first, reading anything else than its routes, writing, or sending no key.
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { execFile, spawnSync } from 'node:child_process'
+import { createServer, type Server } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+
+const SCRIPT = join(process.cwd(), 'scripts', 'cutover-nap-ellenor.py')
+const NOW = '2026-12-21T20:00:00.000Z'
+const minutesBefore = (m: number) => new Date(Date.parse(NOW) - m * 60_000).toISOString()
+
+const unas = (state: string, over: Record<string, boolean> = {}, stockPush = true) => ({
+  unasImport: state,
+  unasToOs: { orderSync: false, orderDeletionReconciliation: false, productSync: false, customerSync: false, customerPoints: false, relationRebuild: false, ...over },
+  osToUnas: { stockPush, storePointsOnUnas: false },
+})
+const projection = (over: Record<string, unknown> = {}, round: Record<string, unknown> | null = {}) => ({
+  enabled: true,
+  intervalMinutes: 30,
+  schedulerStartedAt: minutesBefore(300),
+  lastRound: round === null ? null : { startedAt: minutesBefore(12), finishedAt: minutesBefore(10), outcome: 'APPLIED', priceFailures: {}, ...round },
+  lastFailedRound: null,
+  ...over,
+})
+const sample = (over: Record<string, unknown> = {}) => ({
+  osHealth: { application: { commit: 'f701d732017ba834b2fb58510f211f2d37d1afc9' } },
+  unasImport: unas('off'),
+  projection: projection(),
+  redirects: 2354,
+  t10: { code: 0, line: 'OK T10 ELES 24 ora: 3 rendeles' },
+  ...over,
+})
+
+let dir: string
+beforeAll(() => {
+  dir = mkdtempSync(join(tmpdir(), 'cutover-'))
+})
+afterAll(() => rmSync(dir, { recursive: true, force: true }))
+
+const run = (data: Record<string, unknown>, args: string[] = []) => {
+  const file = join(dir, `minta-${Math.random().toString(36).slice(2)}.json`)
+  writeFileSync(file, JSON.stringify(data))
+  const r = spawnSync('python3', [SCRIPT, '--minta', file, '--most', NOW, ...args], { encoding: 'utf8' })
+  return { code: r.status, out: r.stdout, line: r.stdout.split('\n')[0] }
+}
+
+describe('the verdict on sample data', () => {
+  it('a clean day: OK, every state in the line, and the Omnibus switch named as not measurable', () => {
+    const r = run(sample(), ['--unas-import', 'off', '--keszlet-kuldes', 'on'])
+    expect(r.code, r.out).toBe(0)
+    expect(r.line).toBe(
+      'OK CUTOVER ELES: unas-import off (elvart off), keszlet-kuldes on (elvart on), vetites 10 perce APPLIED, atiranyitas 2354, T10 OK' +
+        ' | NEM MERHETO: MEDUSA_PROJECT_OMNIBUS (egyik health sem mutatja) | os f701d732',
+    )
+    expect(r.out).toMatch(/^ {2}T10 {7}OK T10 ELES 24 ora/m)
+  })
+
+  it('a switch state against the expected one: a difference alerts, no expectation only reports', () => {
+    expect(run(sample({ unasImport: unas('on') })).code).toBe(0)
+    const r = run(sample({ unasImport: unas('on') }), ['--unas-import', 'off'])
+    expect(r.code).toBe(1)
+    expect(r.out).toMatch(/RIASZT {4}az UNAS-import on, az elvart off/)
+    const stock = run(sample({ unasImport: unas('off', {}, false) }), ['--keszlet-kuldes', 'on'])
+    expect(stock.code).toBe(1)
+    expect(stock.out).toMatch(/a keszletkuldes off, az elvart on/)
+  })
+
+  it('the import off while an UNAS -> OS job is still on alerts by itself', () => {
+    const r = run(sample({ unasImport: unas('off', { relationRebuild: true }) }))
+    expect(r.code).toBe(1)
+    expect(r.out).toMatch(/az UNAS-import off, megis bekapcsoltnak latszik: relationRebuild/)
+    expect(run(sample({ unasImport: unas('on', { relationRebuild: true }) })).code).toBe(0)
+  })
+
+  it('an unreadable switch state alerts, it is not OK', () => {
+    const r = run(sample({ unasImport: { unasToOs: {} } }))
+    expect(r.code).toBe(1)
+    expect(r.line).toMatch(/unas-import \?, keszlet-kuldes \?/)
+  })
+
+  it('the projection: off, failed or older than two rounds alerts; a fresh round does not; no round yet is a warning', () => {
+    expect(run(sample({ projection: projection({ enabled: false }) })).out).toMatch(/RIASZT {4}a Medusa-vetites ki van kapcsolva/)
+    expect(run(sample({ projection: projection({}, { outcome: 'FAILED' }) })).out).toMatch(/a legutolso vetito kor FAILED/)
+    const old = run(sample({ projection: projection({}, { finishedAt: minutesBefore(71) }) }))
+    expect(old.code).toBe(1)
+    expect(old.out).toMatch(/a vetites 71 perce nem futott \(ket kor 60 perc\)/)
+    expect(run(sample({ projection: projection({}, { finishedAt: minutesBefore(69) }) })).code).toBe(0)
+    const none = run(sample({ projection: projection({}, null) }))
+    expect(none.code).toBe(0)
+    expect(none.out).toMatch(/FIGYELEM {2}a vetitesnek meg nincs kore/)
+  })
+
+  it('price failures of the round are a warning with the counts', () => {
+    const r = run(sample({ projection: projection({}, { priceFailures: { 'own-price-missing': 2 } }) }))
+    expect(r.code).toBe(0)
+    expect(r.out).toMatch(/FIGYELEM {2}arfutas hibai: own-price-missing 2/)
+  })
+
+  it('redirects: under the minimum alerts (an empty list by default); no key is said as not measured', () => {
+    expect(run(sample({ redirects: 0 })).code).toBe(1)
+    const r = run(sample({ redirects: 1500 }), ['--atiranyitas-min', '2000'])
+    expect(r.code).toBe(1)
+    expect(r.out).toMatch(/1500 atiranyitas a Store API-n, a minimum 2000/)
+    const noKey = run(sample({ redirects: null }))
+    expect(noKey.code).toBe(0)
+    expect(noKey.line).toMatch(/atiranyitas NEM MERT \(nincs bolt-kulcs\)/)
+  })
+
+  it('the T10: its alert alerts with its line; its exit 2 is exit 2, not OK', () => {
+    const alert = run(sample({ t10: { code: 1, line: 'RIASZT T10 ELES 24 ora: #5: a kartyas fizetes FAILED' } }))
+    expect(alert.code).toBe(1)
+    expect(alert.out).toMatch(/T10 {7}RIASZT T10 ELES 24 ora: #5/)
+    const blind = run(sample({ t10: { code: 2, line: 'NEM MERHETO T10 ELES: OS belepes: HTTP 401' } }))
+    expect(blind.code).toBe(2)
+    expect(blind.line).toMatch(/^NEM MERHETO CUTOVER ELES: .*T10 NEM MERHETO/)
+  })
+
+  it('an unreadable sample is exit 2', () => {
+    const r = spawnSync('python3', [SCRIPT, '--minta', join(dir, 'nincs.json')], { encoding: 'utf8' })
+    expect(r.status).toBe(2)
+    expect(r.stdout).toMatch(/^NEM MERHETO CUTOVER ELES: a minta nem olvashato/)
+  })
+})
+
+describe('the live path against a stand-in OS and store', () => {
+  let server: Server
+  let base = ''
+  const calls: string[] = []
+  const keys: (string | undefined)[] = []
+  let loginStatus = 200
+  beforeAll(async () => {
+    server = createServer((req, res) => {
+      calls.push(`${req.method} ${req.url}`)
+      res.setHeader('Content-Type', 'application/json')
+      if (req.url === '/auth/login/password') {
+        res.statusCode = loginStatus
+        res.setHeader('Set-Cookie', 'session=x; Path=/')
+        return res.end('{}')
+      }
+      if (req.url === '/health') return res.end(JSON.stringify(sample().osHealth))
+      if (req.url === '/health/unas-import') return res.end(JSON.stringify(unas('off')))
+      if (req.url === '/health/medusa-projection') return res.end(JSON.stringify(projection({}, { finishedAt: new Date().toISOString() })))
+      if (req.url === '/store/redirects') {
+        keys.push(req.headers['x-publishable-api-key'] as string | undefined)
+        return res.end(JSON.stringify({ hash: 'h', redirects: [['/a', '/b', 301], ['/c', '/d', 301]] }))
+      }
+      res.statusCode = 404
+      res.end('{}')
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+  })
+  afterAll(() => server.close())
+
+  // execFile, not spawnSync: a synchronous child would block this process, and the stand-in server could not answer it
+  const live = () => {
+    const pw = join(dir, 'jelszo')
+    const key = join(dir, 'kulcs')
+    writeFileSync(pw, 'titok')
+    writeFileSync(key, 'pk_proba\n')
+    return new Promise<{ status: number | null; stdout: string }>((resolve) =>
+      execFile(
+        'python3',
+        [SCRIPT, '--t10-nelkul'],
+        { env: { ...process.env, OS_FLOTTA_BASE: base, OS_FLOTTA_JELSZO: pw, OS_FLOTTA_EMAIL: 'flotta@example.test', MEDUSA_STORE_BASE: base, MEDUSA_STORE_KULCS: key } },
+        (error, stdout) => resolve({ status: error ? ((error as { code?: number }).code ?? 1) : 0, stdout }),
+      ),
+    )
+  }
+
+  it('logs in first, then only GETs its four routes with the store key, and writes nothing', async () => {
+    calls.length = 0
+    keys.length = 0
+    loginStatus = 200
+    const r = await live()
+    expect(r.status, r.stdout).toBe(0)
+    expect(calls[0]).toBe('POST /auth/login/password')
+    expect(calls.slice(1)).toEqual(['GET /health', 'GET /health/unas-import', 'GET /health/medusa-projection', 'GET /store/redirects'])
+    expect(keys).toEqual(['pk_proba'])
+    expect(r.stdout).toMatch(/^OK CUTOVER ELES: unas-import off, keszlet-kuldes on, vetites 0 perce APPLIED, atiranyitas 2, T10 nem futott/)
+  })
+
+  it('a refused login is exit 2', async () => {
+    loginStatus = 401
+    const r = await live()
+    expect(r.status).toBe(2)
+    expect(r.stdout).toMatch(/^NEM MERHETO CUTOVER ELES: OS belepes: HTTP 401/)
+  })
+})

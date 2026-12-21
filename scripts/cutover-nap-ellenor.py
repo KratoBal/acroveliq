@@ -1,0 +1,234 @@
+#!/usr/bin/env python3
+"""ANSWERS: Hol tart az atallas napja, amit merni lehet belole? Egy sor az atallasi terv T- es E-lepeseinek merheto allapotairol
+(acrobot 77434): az UNAS-import kapcsoloja, az OS -> UNAS keszletkuldes, a Medusa-vetites frissessege, az atiranyitasok szama a
+Store API-n, es a T10 figyelo (os-t10-elso-24-ora-ellenor.py) osszesito sora. Utana a reszletek, soronkent.
+
+CSAK OLVAS: egy bejelentkezes az OS-be (a flotta fiokjaval, mint a tobbi os-*-ellenor.py), harom GET (/health, /health/unas-import,
+/health/medusa-projection), egy GET a Medusa Store API-n (/store/redirects, a publikus kulccsal), es a T10 szkript futtatasa (az is
+csak olvas). Semmit nem ir.
+
+  python3 cutover-nap-ellenor.py                                    # az ELES OS es az eles bolt
+  python3 cutover-nap-ellenor.py --teszt                            # a teszt OS es a teszt bolt (a flotta smoke-fiokjaval)
+  python3 cutover-nap-ellenor.py --unas-import off --keszlet-kuldes on --atiranyitas-min 2000
+                                                                    # az atallas utan elvart allapot: elteres = RIASZT
+  python3 cutover-nap-ellenor.py --t10-nelkul                       # a T10 nelkul (gyors)
+  python3 cutover-nap-ellenor.py --minta adat.json --most 2026-12-21T20:00:00Z   # a halozat helyett egy fajlbol (kalibralas)
+
+  KORNYEZET (felulirja az alapot): OS_FLOTTA_BASE, OS_FLOTTA_EMAIL, OS_FLOTTA_JELSZO (a jelszo FAJLJA), MEDUSA_STORE_BASE es
+  MEDUSA_STORE_KULCS (egy fajl utja, benne a bolt publikus kulcsa, pk_...). Kulcs nelkul az atiranyitas-szam NEM MERHETO, es a sor
+  kimondja. A T10 ugyanezt az OS-t kapja.
+
+MIT MOND ES MIT NEM:
+  - Az UNAS-import es a keszletkuldes allapotat MERI (az OS maga mondja meg a hatasos allapotot). Elvart ertek nelkul csak kiirja;
+    a --unas-import es a --keszlet-kuldes adja meg, mi a helyes az adott lepesnel. Ha a kapcsolo off, de egy UNAS -> OS munka megis
+    bekapcsoltnak latszik, az onmagaban RIASZT (a kapcsolonak mindet le kell vinnie).
+  - A MEDUSA_PROJECT_OMNIBUS erteket egyik health sem mutatja: a sor mindig NEM MERHETO-kent nevezi meg.
+  - A vetites: ki van kapcsolva, a legutolso kor FAILED vagy ERROR, vagy ket kor idejenel (+10 perc) regebben futott -> RIASZT. Ha
+    meg nem futott kor (frissen indult), az FIGYELEM. Az arfutas hibai (priceFailures) FIGYELEM, darabszammal.
+  - Az atiranyitasok: a /store/redirects sorainak szama. A --atiranyitas-min alatt RIASZT (alap: 1, tehat az ures lista riaszt).
+
+KILEPES: 0 OK, 1 RIASZT, 2 nem olvashato (a bejelentkezes, egy health, a BEALLITOTT Store API, vagy a T10 maga 2-vel lepett ki).
+"""
+import argparse
+import http.cookiejar
+import json
+import os
+import subprocess
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+from datetime import datetime, timezone
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+T10 = os.path.join(HERE, 'os-t10-elso-24-ora-ellenor.py')
+ELES = {'os': 'https://api.acropora.hu', 'email': 'flotta@acropora.hu', 'jelszo': '/home/marveen/marveen/store/.os-flotta-jelszo',
+        'store': 'https://commerce.acropora.hu'}
+TESZT = {'os': 'https://api-staging.acropora.hu', 'email': 'flotta-smoke-admin@acropora.hu',
+         'jelszo': '/home/marveen/marveen/exchange/stage-smoke/admin-password', 'store': 'https://commerce-stage.acropora.hu'}
+VETITES_TURES_PERC = 10  # minutes over two round intervals before the projection counts as stale
+T10_IDOKORLAT_MP = 600
+OMNIBUS = 'MEDUSA_PROJECT_OMNIBUS (egyik health sem mutatja)'
+
+
+class Unreadable(Exception):
+    pass
+
+
+def _time(text):
+    if not isinstance(text, str):
+        return None
+    try:
+        return datetime.fromisoformat(text.replace('Z', '+00:00'))
+    except ValueError:
+        return None
+
+
+def _get(opener, url, headers=None):
+    try:
+        with opener.open(urllib.request.Request(url, headers={'Accept': 'application/json', **(headers or {})}), timeout=60) as r:
+            return json.loads(r.read().decode('utf-8'))
+    except urllib.error.HTTPError as error:
+        raise Unreadable(f'{urllib.parse.urlparse(url).path}: HTTP {error.code}') from None
+    except (urllib.error.URLError, TimeoutError, ValueError) as error:
+        raise Unreadable(f'{urllib.parse.urlparse(url).path}: {type(error).__name__}') from None
+
+
+def read_live(cfg, t10):
+    try:
+        password = open(cfg['jelszo'], encoding='utf-8').read().strip()
+    except OSError as error:
+        raise Unreadable(f'a jelszofajl nem olvashato ({type(error).__name__})') from None
+    opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+    login = urllib.request.Request(cfg['os'] + '/auth/login/password',
+                                   data=json.dumps({'email': cfg['email'], 'password': password}).encode(),
+                                   headers={'Content-Type': 'application/json'}, method='POST')
+    try:
+        opener.open(login, timeout=30).read()
+    except urllib.error.HTTPError as error:
+        raise Unreadable(f'OS belepes: HTTP {error.code}') from None
+    except (urllib.error.URLError, TimeoutError) as error:
+        raise Unreadable(f'OS belepes: {type(error).__name__}') from None
+    data = {
+        'osHealth': _get(opener, cfg['os'] + '/health'),
+        'unasImport': _get(opener, cfg['os'] + '/health/unas-import'),
+        'projection': _get(opener, cfg['os'] + '/health/medusa-projection'),
+        'redirects': None,
+    }
+    if cfg.get('kulcs'):
+        try:
+            key = open(cfg['kulcs'], encoding='utf-8').read().strip()
+        except OSError as error:
+            raise Unreadable(f'a bolt kulcsfajlja nem olvashato ({type(error).__name__})') from None
+        body = _get(urllib.request.build_opener(), cfg['store'] + '/store/redirects', {'x-publishable-api-key': key})
+        if not isinstance(body.get('redirects'), list):
+            raise Unreadable('/store/redirects: nincs redirects lista')
+        data['redirects'] = len(body['redirects'])
+    if t10:
+        env = {**os.environ, 'OS_FLOTTA_BASE': cfg['os'], 'OS_FLOTTA_EMAIL': cfg['email'], 'OS_FLOTTA_JELSZO': cfg['jelszo']}
+        try:
+            r = subprocess.run([sys.executable, T10], env=env, capture_output=True, text=True, timeout=T10_IDOKORLAT_MP)
+            data['t10'] = {'code': r.returncode, 'line': (r.stdout.strip().splitlines() or [''])[0]}
+        except subprocess.TimeoutExpired:
+            data['t10'] = {'code': 2, 'line': f'NEM MERHETO T10: {T10_IDOKORLAT_MP} mp alatt nem vegzett'}
+    return data
+
+
+def itelet(data, now, elvart):
+    """data: the health answers, the redirect count, the T10 result. Returns (alerts, warnings, parts of the line, t10 code)."""
+    alerts, warnings, parts = [], [], []
+
+    u = data.get('unasImport') or {}
+    state = u.get('unasImport')
+    to_os = u.get('unasToOs') or {}
+    stock = (u.get('osToUnas') or {}).get('stockPush')
+    parts.append(f'unas-import {state if state in ("on", "off") else "?"}' + (f' (elvart {elvart["unas"]})' if elvart.get('unas') else ''))
+    if state not in ('on', 'off'):
+        alerts.append('az UNAS-import allapota nem olvashato a /health/unas-import valaszabol')
+    elif elvart.get('unas') and state != elvart['unas']:
+        alerts.append(f'az UNAS-import {state}, az elvart {elvart["unas"]}')
+    if state == 'off':
+        on = sorted(k for k, v in to_os.items() if v is True)
+        if on:
+            alerts.append(f'az UNAS-import off, megis bekapcsoltnak latszik: {", ".join(on)}')
+    stock_txt = 'on' if stock is True else 'off' if stock is False else '?'
+    parts.append(f'keszlet-kuldes {stock_txt}' + (f' (elvart {elvart["keszlet"]})' if elvart.get('keszlet') else ''))
+    if stock_txt == '?':
+        alerts.append('az OS -> UNAS keszletkuldes allapota nem olvashato')
+    elif elvart.get('keszlet') and stock_txt != elvart['keszlet']:
+        alerts.append(f'a keszletkuldes {stock_txt}, az elvart {elvart["keszlet"]}')
+
+    p = data.get('projection') or {}
+    last = p.get('lastRound') or None
+    interval = p.get('intervalMinutes') if isinstance(p.get('intervalMinutes'), (int, float)) else 30
+    if p.get('enabled') is not True:
+        parts.append('vetites KI')
+        alerts.append('a Medusa-vetites ki van kapcsolva (enabled nem true)')
+    elif not last:
+        parts.append('vetites meg nem futott')
+        warnings.append(f'a vetitesnek meg nincs kore (indult: {p.get("schedulerStartedAt") or "?"})')
+    else:
+        finished = _time(last.get('finishedAt')) or _time(last.get('startedAt'))
+        age = round((now - finished).total_seconds() / 60) if finished else None
+        outcome = last.get('outcome')
+        parts.append(f'vetites {age if age is not None else "?"} perce {outcome or "?"}')
+        if outcome in ('FAILED', 'ERROR'):
+            alerts.append(f'a legutolso vetito kor {outcome}')
+        if age is None:
+            alerts.append('a legutolso vetito kor ideje nem olvashato')
+        elif age > 2 * interval + VETITES_TURES_PERC:
+            alerts.append(f'a vetites {age} perce nem futott (ket kor {2 * interval} perc)')
+        failures = last.get('priceFailures') or {}
+        if isinstance(failures, dict) and failures:
+            warnings.append('arfutas hibai: ' + ', '.join(f'{k} {v}' for k, v in sorted(failures.items())))
+
+    n = data.get('redirects')
+    if n is None:
+        parts.append('atiranyitas NEM MERT (nincs bolt-kulcs)')
+    else:
+        parts.append(f'atiranyitas {n}')
+        if n < elvart.get('atiranyitas_min', 1):
+            alerts.append(f'{n} atiranyitas a Store API-n, a minimum {elvart.get("atiranyitas_min", 1)}')
+
+    t10 = data.get('t10')
+    t10_code = None
+    if t10 is None:
+        parts.append('T10 nem futott')
+    else:
+        t10_code = t10.get('code')
+        parts.append({0: 'T10 OK', 1: 'T10 RIASZT', 2: 'T10 NEM MERHETO'}.get(t10_code, f'T10 kilepes {t10_code}'))
+        if t10_code == 1:
+            alerts.append('a T10 figyelo riaszt (a sora lent)')
+    return alerts, warnings, parts, t10_code
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--teszt', action='store_true')
+    ap.add_argument('--unas-import', choices=('on', 'off'))
+    ap.add_argument('--keszlet-kuldes', choices=('on', 'off'))
+    ap.add_argument('--atiranyitas-min', type=int, default=1)
+    ap.add_argument('--t10-nelkul', action='store_true')
+    ap.add_argument('--minta')
+    ap.add_argument('--most')
+    a = ap.parse_args()
+    cim = 'TESZT' if a.teszt else 'ELES'
+    alap = TESZT if a.teszt else ELES
+    cfg = {'os': os.environ.get('OS_FLOTTA_BASE') or alap['os'], 'email': os.environ.get('OS_FLOTTA_EMAIL') or alap['email'],
+           'jelszo': os.environ.get('OS_FLOTTA_JELSZO') or alap['jelszo'], 'store': os.environ.get('MEDUSA_STORE_BASE') or alap['store'],
+           'kulcs': os.environ.get('MEDUSA_STORE_KULCS') or ''}
+    now = _time(a.most) if a.most else datetime.now(timezone.utc)
+    if now is None:
+        print(f'NEM MERHETO CUTOVER {cim}: a --most nem ISO ido')
+        return 2
+    try:
+        if a.minta:
+            with open(a.minta, encoding='utf-8') as f:
+                data = json.load(f)
+        else:
+            data = read_live(cfg, not a.t10_nelkul)
+    except Unreadable as error:
+        print(f'NEM MERHETO CUTOVER {cim}: {error}')
+        return 2
+    except (OSError, ValueError) as error:
+        print(f'NEM MERHETO CUTOVER {cim}: a minta nem olvashato ({type(error).__name__})')
+        return 2
+
+    elvart = {'unas': a.unas_import, 'keszlet': a.keszlet_kuldes, 'atiranyitas_min': a.atiranyitas_min}
+    alerts, warnings, parts, t10_code = itelet(data, now, elvart)
+    commit = str(((data.get('osHealth') or {}).get('application') or {}).get('commit') or '?')[:8]
+    head = 'RIASZT' if alerts else 'NEM MERHETO' if t10_code == 2 else 'OK'
+    print(f'{head} CUTOVER {cim}: ' + ', '.join(parts) + f' | NEM MERHETO: {OMNIBUS} | os {commit}')
+    for x in alerts:
+        print(f'  RIASZT    {x}')
+    for x in warnings:
+        print(f'  FIGYELEM  {x}')
+    if data.get('t10'):
+        print(f'  T10       {data["t10"].get("line", "")}')
+    if alerts:
+        return 1
+    return 2 if t10_code == 2 else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
