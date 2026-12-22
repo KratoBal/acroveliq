@@ -143,6 +143,18 @@ describe('the K21 items from outside', () => {
     expect((await run({ ...good(), missingBody: 'Error\n    at render (/app/apps/storefront/src/x.ts:10:5)' })).out).toMatch(/HIBA {5}D3 +kirakat: nem letezo termek/)
   })
 
+  it('without a publishable key the product page and the image optimizer come from the home page links', async () => {
+    const s = { ...good(), homeBody: '<a href="/hu/products/link-termek">x</a><img src="/_next/image?url=%2Fa.webp&amp;w=64&amp;q=75">' }
+    setup = s
+    methods.length = 0
+    const r = await new Promise<{ code: number | null; out: string }>((resolve) =>
+      execFile('python3', [SCRIPT, '--kirakat', base], (error, stdout) => resolve({ code: error ? ((error as { code?: number }).code ?? 1) : 0, out: stdout })),
+    )
+    expect(r.code, r.out).toBe(0)
+    expect(r.out).toMatch(/^ {2}OK {7}D1 +kirakat termekoldal fejlecei/m)
+    expect(r.out).toMatch(/^ {2}OK {7}D1 +kirakat kepvago fejlecei/m)
+  })
+
   it('a protected storefront without access is NEM MERT, not OK; the access goes only to https, and is never printed', async () => {
     const r = await run({ ...good(), protectedStorefront: true })
     expect(r.code).toBe(0)

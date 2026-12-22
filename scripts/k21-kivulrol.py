@@ -148,14 +148,26 @@ def main():
 
         if a.kirakat:
             k = a.kirakat.rstrip('/')
+            # WITHOUT A PUBLISHABLE KEY the product page and the image optimizer come from the home page's own links (acrobot 77632:
+            # the key is not in the storefront's client bundles): the first /hu/products/<handle> link and the first /_next/image src
+            kep_ut = None
+            if not termek_ut:
+                st0, _, html = keres('GET', k + '/hu', kirakat_auth)
+                if st0 == 200:
+                    m = re.search(r'href="(/hu/products/[^"?#]+)"', html)
+                    termek_ut = m.group(1) if m else None
+                    m = re.search(r'src(?:set)?="(/_next/image\?[^" ]+)', html)
+                    kep_ut = m.group(1).replace('&amp;', '&') if m else None
             lapok = [('kezdolap', '/hu')]
             lapok.append(('termekoldal', termek_ut) if termek_ut else ('termekoldal', None))
             if kep:
                 lapok.append(('kepvago', '/_next/image?' + urllib.parse.urlencode({'url': kep, 'w': 64, 'q': 75})))
+            elif kep_ut:
+                lapok.append(('kepvago', kep_ut))
             csp_modok = set()
             for nev, ut in lapok:
                 if ut is None:
-                    sor('NEM MERT', 'D1', f'kirakat {nev}', 'nincs --publikus-kulcs, ezert termek sincs')
+                    sor('NEM MERT', 'D1', f'kirakat {nev}', 'sem publikus kulcs, sem termek-link a kezdolapon')
                     continue
                 st, h, body = keres('GET', k + ut, kirakat_auth)
                 if st == 401 and not kirakat_auth:
