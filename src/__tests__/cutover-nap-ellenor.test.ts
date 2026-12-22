@@ -28,6 +28,17 @@ const projection = (over: Record<string, unknown> = {}, round: Record<string, un
   lastFailedRound: null,
   ...over,
 })
+const legal = (over: Record<string, unknown> = {}) => ({
+  record_uses_os: true,
+  recorded_now: 'os-legal-7',
+  source: 'os',
+  fallback_version: 'fogyasztobarat-12',
+  os_complete: true,
+  os_locked: true,
+  read_at: minutesBefore(0.5),
+  problem: null,
+  ...over,
+})
 const sample = (over: Record<string, unknown> = {}) => ({
   osHealth: { application: { commit: 'f701d732017ba834b2fb58510f211f2d37d1afc9' } },
   unasImport: unas('off'),
@@ -36,6 +47,7 @@ const sample = (over: Record<string, unknown> = {}) => ({
   wallet: { loyaltyCard: true, walletEnabled: false, appleReady: false, googleReady: false },
   merokodok: null,
   jogiHelyorzo: 0,
+  jogiVerzio: legal(),
   t10: { code: 0, line: 'OK T10 ELES 24 ora: 3 rendeles' },
   ...over,
 })
@@ -59,7 +71,7 @@ describe('the verdict on sample data', () => {
     expect(r.code, r.out).toBe(0)
     expect(r.line).toBe(
       'OK CUTOVER ELES: unas-import off (elvart off), keszlet-kuldes on (elvart on), vetites 10 perce APPLIED, atiranyitas 2354, ' +
-        'wallet ki, merokodok NEM MERT (nincs kirakat-cim vagy hozzaferes), jogi helyorzo 0 (elvart 0), T10 OK' +
+        'wallet ki, merokodok NEM MERT (nincs kirakat-cim vagy hozzaferes), jogi helyorzo 0 (elvart 0), jogi verzio os-legal-7 (os), T10 OK' +
         ' | NEM MERHETO: MEDUSA_PROJECT_OMNIBUS (egyik health sem mutatja) | os f701d732',
     )
     expect(r.out).toMatch(/^ {2}T10 {7}OK T10 ELES 24 ora/m)
@@ -182,6 +194,36 @@ describe('the verdict on sample data', () => {
     expect(run(sample({ jogiHelyorzo: null }), ['--teszt', '--jogi-helyorzo', '0']).code).toBe(1)
   })
 
+  // barracuda 77902: with a wrong OS token the checkout records the fallback quietly, while the mail render sends another version's text
+  it('the legal version: live a fallback, an old os-stale, an incomplete OS version, no OS record or no answer alerts; on the test only warned', () => {
+    const fb = run(sample({ jogiVerzio: legal({ source: 'fallback', recorded_now: 'fogyasztobarat-12', read_at: null, problem: 'HTTP 401' }) }))
+    expect(fb.code).toBe(1)
+    expect(fb.line).toMatch(/jogi verzio fogyasztobarat-12 \(fallback\)/)
+    expect(fb.out).toMatch(/RIASZT {4}a kassza a tartalek jogi verziot rogziti \(fogyasztobarat-12\), az OS nem valaszolt: HTTP 401/)
+    const fresh = run(sample({ jogiVerzio: legal({ source: 'os-stale', read_at: minutesBefore(4) }) }))
+    expect(fresh.code, fresh.out).toBe(0)
+    expect(fresh.out).toMatch(/FIGYELEM {2}a jogi verzio az OS 4 perces valaszabol jon \(os-stale\)/)
+    const stale = run(sample({ jogiVerzio: legal({ source: 'os-stale', read_at: minutesBefore(11) }) }))
+    expect(stale.code).toBe(1)
+    expect(stale.out).toMatch(/a kassza jogi verzioja elavult OS-valaszbol jon \(11 perce\)/)
+    expect(run(sample({ jogiVerzio: legal({ source: 'os-stale', read_at: null }) })).out).toMatch(/elavult OS-valaszbol jon \(ido nelkul\)/)
+    const partial = run(sample({ jogiVerzio: legal({ os_complete: false }) }))
+    expect(partial.code).toBe(1)
+    expect(partial.out).toMatch(/az OS aktiv jogi verzioja nem teljes \(os_complete false\): os-legal-7/)
+    expect(run(sample({ jogiVerzio: legal({ os_complete: null }) })).code).toBe(0)
+    const notOs = run(sample({ jogiVerzio: { record_uses_os: false, mode: 'test', fogyasztobarat_enabled: true } }))
+    expect(notOs.code).toBe(1)
+    expect(notOs.line).toMatch(/jogi verzio nem az OS-bol \(mode test, fogyasztobarat be\)/)
+    const old = run(sample({ jogiVerzio: 'regi' }))
+    expect(old.code).toBe(1)
+    expect(old.out).toMatch(/a kassza jogi verzioja nem mert: a bolt meg nem mondja/)
+    expect(run(sample({ jogiVerzio: legal({ source: 'valami' }) })).code).toBe(1)
+    // on the test the same states are warnings, the exit stays 0
+    const test = run(sample({ jogiVerzio: legal({ source: 'fallback' }) }), ['--teszt'])
+    expect(test.code, test.out).toBe(0)
+    expect(test.out).toMatch(/FIGYELEM {2}a kassza a tartalek jogi verziot rogziti/)
+  })
+
   it('an unreadable sample is exit 2', () => {
     const r = spawnSync('python3', [SCRIPT, '--minta', join(dir, 'nincs.json')], { encoding: 'utf8' })
     expect(r.status).toBe(2)
@@ -196,6 +238,7 @@ describe('the live path against a stand-in OS and store', () => {
   const keys: (string | undefined)[] = []
   const basics: (string | undefined)[] = []
   let loginStatus = 200
+  let legalStatus = 200
   beforeAll(async () => {
     server = createServer((req, res) => {
       calls.push(`${req.method} ${req.url}`)
@@ -216,6 +259,10 @@ describe('the live path against a stand-in OS and store', () => {
       if (req.url === '/api/health/lablec-szovegek') {
         basics.push(req.headers.authorization)
         return res.end(JSON.stringify({ status: 'ok', count: 0, keys: [], legal_placeholder_count: 0, legal_placeholder_keys: [] }))
+      }
+      if (req.url === '/health/legal-version') {
+        res.statusCode = legalStatus
+        return res.end(legalStatus === 200 ? JSON.stringify({ status: 'ok', legal_version: legal() }) : '{}')
       }
       if (req.url === '/store/redirects') {
         keys.push(req.headers['x-publishable-api-key'] as string | undefined)
@@ -263,11 +310,12 @@ describe('the live path against a stand-in OS and store', () => {
       'GET /api/health/release',
       'GET /api/health/lablec-szovegek',
       'GET /store/redirects',
+      'GET /health/legal-version',
     ])
     expect(keys).toEqual(['pk_proba'])
     expect(basics).toEqual(Array(2).fill(`Basic ${Buffer.from('vevo:titkos-jelszo').toString('base64')}`))
     expect(r.stdout).toMatch(
-      /^OK CUTOVER ELES: unas-import off, keszlet-kuldes on, vetites 0 perce APPLIED, atiranyitas 2, wallet ki, merokodok ga4\+ads\+meta, jogi helyorzo 0 \(elvart 0\), T10 nem futott/,
+      /^OK CUTOVER ELES: unas-import off, keszlet-kuldes on, vetites 0 perce APPLIED, atiranyitas 2, wallet ki, merokodok ga4\+ads\+meta, jogi helyorzo 0 \(elvart 0\), jogi verzio os-legal-7 \(os\), T10 nem futott/,
     )
     expect(r.stdout).not.toMatch(/titkos-jelszo/)
   })
@@ -279,6 +327,19 @@ describe('the live path against a stand-in OS and store', () => {
     expect(r.status).toBe(2)
     expect(r.stdout).toMatch(/^NEM MERHETO CUTOVER ELES: a kirakat-cim nem https/)
     expect(basics).toEqual([])
+  })
+
+  it('an older shop without the legal-version route (404) is not measured and alerts live, not exit 2; another error is exit 2', async () => {
+    loginStatus = 200
+    legalStatus = 404
+    const old = await live()
+    expect(old.status, old.stdout).toBe(1)
+    expect(old.stdout).toMatch(/jogi verzio NEM MERT \(a bolt meg nem mondja\)/)
+    legalStatus = 500
+    const broken = await live()
+    expect(broken.status).toBe(2)
+    expect(broken.stdout).toMatch(/^NEM MERHETO CUTOVER ELES: \/health\/legal-version: HTTP 500/)
+    legalStatus = 200
   })
 
   it('a refused login is exit 2', async () => {
