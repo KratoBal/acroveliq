@@ -23,6 +23,11 @@ csak olvas). Semmit nem ir.
   nem 0, RIASZT (a valasz `status`-a ettol szandekosan nem valtozik); ELESEN a NEM MERT is riaszt (nincs kirakat-cim vagy
   hozzaferes, vagy a kirakat meg nem mondja): egy elfelejtett kirakat-valtozo ne adjon zoldet. A teszten csak kiirja, hacsak a
   --jogi-helyorzo N ki nem mondja az elvarast: akkor ott is.
+  JOGI VERZIO (barracuda 77902, acrobot 77903): a bolt GET /health/legal-version valasza (commerce #1200, hitelesites nelkul): melyik
+  jogi verziot rogziti most a kassza, es honnan. Rossz OS-token (401) mellett a kassza CSENDBEN a tartalek verziot rogziti, mikozben a
+  level-render masik verzio szoveget kuldi. ELESEN RIASZT: a forras `fallback`; `os-stale` 10 percnel regebbi (vagy ido nelkuli)
+  olvasassal; az OS aktiv verzioja nem teljes (`os_complete` false); a kassza nem az OS-bol rogzit (`record_uses_os` false); vagy a
+  valasz nem mert (regi bolt). A teszten ugyanezek FIGYELEM-kent allnak.
   KORNYEZET (felulirja az alapot): OS_FLOTTA_BASE, OS_FLOTTA_EMAIL, OS_FLOTTA_JELSZO (a jelszo FAJLJA), MEDUSA_STORE_BASE es
   MEDUSA_STORE_KULCS (egy fajl utja, benne a bolt publikus kulcsa, pk_...). Kulcs nelkul az atiranyitas-szam NEM MERHETO, es a sor
   kimondja. A T10 ugyanezt az OS-t kapja.
@@ -56,6 +61,7 @@ ELES = {'os': 'https://api.acropora.hu', 'email': 'flotta@acropora.hu', 'jelszo'
         'store': 'https://commerce.acropora.hu'}
 TESZT = {'os': 'https://api-staging.acropora.hu', 'email': 'flotta-smoke-admin@acropora.hu',
          'jelszo': '/home/marveen/marveen/exchange/stage-smoke/admin-password', 'store': 'https://commerce-stage.acropora.hu'}
+JOGI_VERZIO_ELAVULT_PERC = 10  # an os-stale legal version read older than this alerts (barracuda 77902)
 VETITES_TURES_PERC = 10  # minutes over two round intervals before the projection counts as stale
 T10_IDOKORLAT_MP = 600
 OMNIBUS = 'MEDUSA_PROJECT_OMNIBUS (egyik health sem mutatja)'
@@ -135,6 +141,14 @@ def read_live(cfg, t10):
         if not isinstance(body.get('redirects'), list):
             raise Unreadable('/store/redirects: nincs redirects lista')
         data['redirects'] = len(body['redirects'])
+    # the legal version the checkout records (commerce #1200; public, no key): an older shop answers 404 and is said as not measured
+    try:
+        body = _get(urllib.request.build_opener(), cfg['store'] + '/health/legal-version')
+        data['jogiVerzio'] = body.get('legal_version') if isinstance(body.get('legal_version'), dict) else 'regi'
+    except Unreadable as error:
+        if not str(error).endswith('HTTP 404'):
+            raise
+        data['jogiVerzio'] = 'regi'
     if t10:
         env = {**os.environ, 'OS_FLOTTA_BASE': cfg['os'], 'OS_FLOTTA_EMAIL': cfg['email'], 'OS_FLOTTA_JELSZO': cfg['jelszo']}
         try:
@@ -241,6 +255,35 @@ def itelet(data, now, elvart):
         parts.append(f'jogi helyorzo {j}' + (f' (elvart {jogi_elvart})' if jogi_elvart is not None else ''))
         if jogi_elvart is not None and j != jogi_elvart:
             alerts.append(f'{j} jogi szoveg kitoltetlen a kirakaton (legal_placeholder_count), az elvart {jogi_elvart}')
+
+    # the legal version the checkout records (barracuda 77902): live a problem alerts, on the test it is a warning
+    lv = data.get('jogiVerzio')
+    gond = []
+    if not isinstance(lv, dict):
+        why = 'a bolt meg nem mondja' if lv == 'regi' else 'nincs adat'
+        parts.append(f'jogi verzio NEM MERT ({why})')
+        gond.append(f'a kassza jogi verzioja nem mert: {why}')
+    elif not lv.get('record_uses_os'):
+        parts.append(f'jogi verzio nem az OS-bol (mode {lv.get("mode")}, fogyasztobarat {"be" if lv.get("fogyasztobarat_enabled") else "ki"})')
+        gond.append('a kassza nem az OS aktiv jogi verziojat rogziti (record_uses_os false)')
+    else:
+        src, ver = lv.get('source'), lv.get('recorded_now')
+        parts.append(f'jogi verzio {ver} ({src})')
+        ok = str(lv.get('problem') or '')[:160]
+        if src == 'fallback':
+            gond.append(f'a kassza a tartalek jogi verziot rogziti ({ver}), az OS nem valaszolt' + (f': {ok}' if ok else ''))
+        elif src == 'os-stale':
+            read = _time(lv.get('read_at'))
+            age = None if read is None else (now - read).total_seconds() / 60
+            if age is None or age > JOGI_VERZIO_ELAVULT_PERC:
+                gond.append('a kassza jogi verzioja elavult OS-valaszbol jon (' + ('ido nelkul' if age is None else f'{int(age)} perce') + ')')
+            else:
+                warnings.append(f'a jogi verzio az OS {int(age)} perces valaszabol jon (os-stale)')
+        elif src != 'os':
+            gond.append(f'a jogi verzio forrasa ismeretlen: {src}')
+        if lv.get('os_complete') is False:
+            gond.append(f'az OS aktiv jogi verzioja nem teljes (os_complete false): {ver}')
+    (alerts if elvart.get('eles') else warnings).extend(gond)
 
     t10 = data.get('t10')
     t10_code = None
