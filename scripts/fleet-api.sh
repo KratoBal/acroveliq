@@ -1474,7 +1474,8 @@ print("%d | %s -> %s | %s | %s" % (
     m["id"], m.get("from_agent"), m.get("to_agent"), m.get("status"),
     time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(m.get("created_at", 0)))))
 print("-" * 78)
-# B45: the server frames a web reader's or an unknown sender's text <untrusted>, and says so in `trust`
+# B45: the server frames the text of a web reader or an unknown sender <untrusted>, and says so in `trust`.
+# No apostrophe in this block: it is a single-quoted python program, and one ends it (measured 2026-12-22, empty body).
 print("BIZALOM: %s" % (m.get("trust") or "nincs megadva (regi szerver)"))
 print(m.get("content") or "(ures)")
 r = m.get("result")
