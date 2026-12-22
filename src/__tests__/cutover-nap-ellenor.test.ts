@@ -35,6 +35,7 @@ const sample = (over: Record<string, unknown> = {}) => ({
   redirects: 2354,
   wallet: { loyaltyCard: true, walletEnabled: false, appleReady: false, googleReady: false },
   merokodok: null,
+  jogiHelyorzo: null,
   t10: { code: 0, line: 'OK T10 ELES 24 ora: 3 rendeles' },
   ...over,
 })
@@ -58,7 +59,7 @@ describe('the verdict on sample data', () => {
     expect(r.code, r.out).toBe(0)
     expect(r.line).toBe(
       'OK CUTOVER ELES: unas-import off (elvart off), keszlet-kuldes on (elvart on), vetites 10 perce APPLIED, atiranyitas 2354, ' +
-        'wallet ki, merokodok NEM MERT (nincs kirakat-cim vagy hozzaferes), T10 OK' +
+        'wallet ki, merokodok NEM MERT (nincs kirakat-cim vagy hozzaferes), jogi helyorzo NEM MERT (nincs kirakat-cim vagy hozzaferes), T10 OK' +
         ' | NEM MERHETO: MEDUSA_PROJECT_OMNIBUS (egyik health sem mutatja) | os f701d732',
     )
     expect(r.out).toMatch(/^ {2}T10 {7}OK T10 ELES 24 ora/m)
@@ -158,6 +159,23 @@ describe('the verdict on sample data', () => {
     expect(run(sample({ merokodok: null })).code).toBe(0)
   })
 
+  it('E6: live, an unfilled legal text alerts without asking; on the test it is only said; a stated count alerts unmeasured too', () => {
+    const live = run(sample({ jogiHelyorzo: 3 }))
+    expect(live.code).toBe(1)
+    expect(live.line).toMatch(/jogi helyorzo 3 \(elvart 0\)/)
+    expect(live.out).toMatch(/RIASZT {4}3 jogi szoveg kitoltetlen a kirakaton \(legal_placeholder_count\), az elvart 0/)
+    expect(run(sample({ jogiHelyorzo: 0 })).code).toBe(0)
+    const test = run(sample({ jogiHelyorzo: 3 }), ['--teszt'])
+    expect(test.code, test.out).toBe(0)
+    expect(test.line).toMatch(/jogi helyorzo 3,/)
+    expect(run(sample({ jogiHelyorzo: 3 }), ['--teszt', '--jogi-helyorzo', '0']).code).toBe(1)
+    expect(run(sample({ jogiHelyorzo: 'regi' })).line).toMatch(/jogi helyorzo NEM MERT \(a kirakat meg nem mondja\)/)
+    expect(run(sample({ jogiHelyorzo: 'regi' })).code).toBe(0)
+    const stated = run(sample({ jogiHelyorzo: null }), ['--jogi-helyorzo', '0'])
+    expect(stated.code).toBe(1)
+    expect(stated.out).toMatch(/a jogi helyorzok elvart szama \(0\) nem mert: nincs kirakat-cim vagy hozzaferes/)
+  })
+
   it('an unreadable sample is exit 2', () => {
     const r = spawnSync('python3', [SCRIPT, '--minta', join(dir, 'nincs.json')], { encoding: 'utf8' })
     expect(r.status).toBe(2)
@@ -188,6 +206,10 @@ describe('the live path against a stand-in OS and store', () => {
       if (req.url === '/api/health/release') {
         basics.push(req.headers.authorization)
         return res.end(JSON.stringify({ status: 'ok', merokodok: { ga4: true, ads: true, meta: true } }))
+      }
+      if (req.url === '/api/health/lablec-szovegek') {
+        basics.push(req.headers.authorization)
+        return res.end(JSON.stringify({ status: 'ok', count: 0, keys: [], legal_placeholder_count: 0, legal_placeholder_keys: [] }))
       }
       if (req.url === '/store/redirects') {
         keys.push(req.headers['x-publishable-api-key'] as string | undefined)
@@ -233,12 +255,13 @@ describe('the live path against a stand-in OS and store', () => {
       'GET /health/medusa-projection',
       'GET /health/wallet',
       'GET /api/health/release',
+      'GET /api/health/lablec-szovegek',
       'GET /store/redirects',
     ])
     expect(keys).toEqual(['pk_proba'])
-    expect(basics).toEqual([`Basic ${Buffer.from('vevo:titkos-jelszo').toString('base64')}`])
+    expect(basics).toEqual(Array(2).fill(`Basic ${Buffer.from('vevo:titkos-jelszo').toString('base64')}`))
     expect(r.stdout).toMatch(
-      /^OK CUTOVER ELES: unas-import off, keszlet-kuldes on, vetites 0 perce APPLIED, atiranyitas 2, wallet ki, merokodok ga4\+ads\+meta, T10 nem futott/,
+      /^OK CUTOVER ELES: unas-import off, keszlet-kuldes on, vetites 0 perce APPLIED, atiranyitas 2, wallet ki, merokodok ga4\+ads\+meta, jogi helyorzo 0 \(elvart 0\), T10 nem futott/,
     )
     expect(r.stdout).not.toMatch(/titkos-jelszo/)
   })

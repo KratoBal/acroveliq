@@ -18,6 +18,10 @@ csak olvas). Semmit nem ir.
   /api/health/release `merokodok` mezojebol (commerce #1191), csak KIRAKAT_BASE es KIRAKAT_HOZZAFERES (a kirakat-vedelem
   `felhasznalo:jelszo` FAJLJA) mellett. Elvart ertek: --wallet on|off (on mellett az Apple es a Google is kesz kell legyen),
   --merokodok on|off (on: mind a harom). Elvart ertek nelkul csak kiirja.
+  E6 (acrobot 77759, barracuda 77756): a kitoltetlen jogi szovegek szama a kirakat /api/health/lablec-szovegek
+  `legal_placeholder_count` mezojebol (commerce #1195), ugyanazzal a kirakat-hozzaferessel. ELESEN az elvart ertek 0: ha mert es
+  nem 0, RIASZT (a valasz `status`-a ettol szandekosan nem valtozik). A --jogi-helyorzo 0 az elvarast kimondja: akkor a NEM MERT
+  is riaszt (egy elfelejtett kirakat-valtozo ne adjon zoldet), a teszten is.
   KORNYEZET (felulirja az alapot): OS_FLOTTA_BASE, OS_FLOTTA_EMAIL, OS_FLOTTA_JELSZO (a jelszo FAJLJA), MEDUSA_STORE_BASE es
   MEDUSA_STORE_KULCS (egy fajl utja, benne a bolt publikus kulcsa, pk_...). Kulcs nelkul az atiranyitas-szam NEM MERHETO, es a sor
   kimondja. A T10 ugyanezt az OS-t kapja.
@@ -116,6 +120,10 @@ def read_live(cfg, t10):
         auth = 'Basic ' + base64.b64encode(cred.encode('utf-8')).decode('ascii')
         body = _get(urllib.request.build_opener(), cfg['kirakat'] + '/api/health/release', {'Authorization': auth})
         data['merokodok'] = body.get('merokodok') if isinstance(body.get('merokodok'), dict) else 'regi'
+        # E6: the unfilled legal texts (commerce #1195); an older storefront does not say it
+        body = _get(urllib.request.build_opener(), cfg['kirakat'] + '/api/health/lablec-szovegek', {'Authorization': auth})
+        n = body.get('legal_placeholder_count')
+        data['jogiHelyorzo'] = n if isinstance(n, int) and not isinstance(n, bool) else 'regi'
 
     if cfg.get('kulcs'):
         try:
@@ -219,6 +227,19 @@ def itelet(data, now, elvart):
         if elvart.get('merokodok') == 'off' and set_:
             alerts.append(f'merokod all, pedig az elvart off: {", ".join(set_)}')
 
+    j = data.get('jogiHelyorzo')
+    # live, the expected count is 0 without asking (acrobot 77759); a stated --jogi-helyorzo also makes the unmeasured alert
+    jogi_elvart = elvart.get('jogi') if elvart.get('jogi') is not None else (0 if elvart.get('eles') else None)
+    if j is None or j == 'regi':
+        why = 'nincs kirakat-cim vagy hozzaferes' if j is None else 'a kirakat meg nem mondja'
+        parts.append(f'jogi helyorzo NEM MERT ({why})')
+        if elvart.get('jogi') is not None:
+            alerts.append(f'a jogi helyorzok elvart szama ({elvart["jogi"]}) nem mert: {why}')
+    else:
+        parts.append(f'jogi helyorzo {j}' + (f' (elvart {jogi_elvart})' if jogi_elvart is not None else ''))
+        if jogi_elvart is not None and j != jogi_elvart:
+            alerts.append(f'{j} jogi szoveg kitoltetlen a kirakaton (legal_placeholder_count), az elvart {jogi_elvart}')
+
     t10 = data.get('t10')
     t10_code = None
     if t10 is None:
@@ -240,6 +261,7 @@ def main():
     ap.add_argument('--t10-nelkul', action='store_true')
     ap.add_argument('--wallet', choices=('on', 'off'))
     ap.add_argument('--merokodok', choices=('on', 'off'))
+    ap.add_argument('--jogi-helyorzo', type=int, help='a kitoltetlen jogi szovegek elvart szama (elesen alapbol 0)')
     ap.add_argument('--minta')
     ap.add_argument('--most')
     a = ap.parse_args()
@@ -267,7 +289,7 @@ def main():
         return 2
 
     elvart = {'unas': a.unas_import, 'keszlet': a.keszlet_kuldes, 'atiranyitas_min': a.atiranyitas_min, 'wallet': a.wallet,
-              'merokodok': a.merokodok}
+              'merokodok': a.merokodok, 'jogi': a.jogi_helyorzo, 'eles': not a.teszt}
     alerts, warnings, parts, t10_code = itelet(data, now, elvart)
     commit = str(((data.get('osHealth') or {}).get('application') or {}).get('commit') or '?')[:8]
     head = 'RIASZT' if alerts else 'NEM MERHETO' if t10_code == 2 else 'OK'
