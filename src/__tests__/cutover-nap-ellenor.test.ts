@@ -33,6 +33,8 @@ const sample = (over: Record<string, unknown> = {}) => ({
   unasImport: unas('off'),
   projection: projection(),
   redirects: 2354,
+  wallet: { loyaltyCard: true, walletEnabled: false, appleReady: false, googleReady: false },
+  merokodok: null,
   t10: { code: 0, line: 'OK T10 ELES 24 ora: 3 rendeles' },
   ...over,
 })
@@ -55,7 +57,8 @@ describe('the verdict on sample data', () => {
     const r = run(sample(), ['--unas-import', 'off', '--keszlet-kuldes', 'on'])
     expect(r.code, r.out).toBe(0)
     expect(r.line).toBe(
-      'OK CUTOVER ELES: unas-import off (elvart off), keszlet-kuldes on (elvart on), vetites 10 perce APPLIED, atiranyitas 2354, T10 OK' +
+      'OK CUTOVER ELES: unas-import off (elvart off), keszlet-kuldes on (elvart on), vetites 10 perce APPLIED, atiranyitas 2354, ' +
+        'wallet ki, merokodok NEM MERT (nincs kirakat-cim vagy hozzaferes), T10 OK' +
         ' | NEM MERHETO: MEDUSA_PROJECT_OMNIBUS (egyik health sem mutatja) | os f701d732',
     )
     expect(r.out).toMatch(/^ {2}T10 {7}OK T10 ELES 24 ora/m)
@@ -121,6 +124,33 @@ describe('the verdict on sample data', () => {
     expect(blind.line).toMatch(/^NEM MERHETO CUTOVER ELES: .*T10 NEM MERHETO/)
   })
 
+  it('T9 / K24: the Wallet state against the expected one; on but not ready alerts by itself; unreadable alerts', () => {
+    const on = (apple: boolean, google: boolean) => ({ loyaltyCard: true, walletEnabled: true, appleReady: apple, googleReady: google })
+    expect(run(sample(), ['--wallet', 'off']).code).toBe(0)
+    const differs = run(sample(), ['--wallet', 'on'])
+    expect(differs.code).toBe(1)
+    expect(differs.out).toMatch(/RIASZT {4}a Wallet ki, az elvart on/)
+    expect(run(sample({ wallet: on(true, true) }), ['--wallet', 'on']).code).toBe(0)
+    const notReady = run(sample({ wallet: on(true, false) }))
+    expect(notReady.code).toBe(1)
+    expect(notReady.out).toMatch(/a Wallet be van kapcsolva, de nem kesz: appleReady true, googleReady false/)
+    const blind = run(sample({ wallet: null }))
+    expect(blind.code).toBe(1)
+    expect(blind.line).toMatch(/wallet \?/)
+  })
+
+  it('T9 / K13: the meter ids as the storefront says; on needs all three, off needs none; an old storefront is not measured', () => {
+    const r = run(sample({ merokodok: { ga4: true, ads: false, meta: true } }))
+    expect(r.code).toBe(0)
+    expect(r.line).toMatch(/merokodok ga4\+meta,/)
+    const partial = run(sample({ merokodok: { ga4: true, ads: false, meta: true } }), ['--merokodok', 'on'])
+    expect(partial.code).toBe(1)
+    expect(partial.out).toMatch(/a merokodok nincsenek mind beallitva \(ga4\/ads\/meta\), csak: ga4, meta/)
+    expect(run(sample({ merokodok: { ga4: false, ads: false, meta: false } }), ['--merokodok', 'off']).code).toBe(0)
+    expect(run(sample({ merokodok: { ga4: false, ads: true, meta: false } }), ['--merokodok', 'off']).code).toBe(1)
+    expect(run(sample({ merokodok: 'regi' })).line).toMatch(/merokodok NEM MERT \(a kirakat meg nem mondja\)/)
+  })
+
   it('an unreadable sample is exit 2', () => {
     const r = spawnSync('python3', [SCRIPT, '--minta', join(dir, 'nincs.json')], { encoding: 'utf8' })
     expect(r.status).toBe(2)
@@ -133,6 +163,7 @@ describe('the live path against a stand-in OS and store', () => {
   let base = ''
   const calls: string[] = []
   const keys: (string | undefined)[] = []
+  const basics: (string | undefined)[] = []
   let loginStatus = 200
   beforeAll(async () => {
     server = createServer((req, res) => {
@@ -146,6 +177,11 @@ describe('the live path against a stand-in OS and store', () => {
       if (req.url === '/health') return res.end(JSON.stringify(sample().osHealth))
       if (req.url === '/health/unas-import') return res.end(JSON.stringify(unas('off')))
       if (req.url === '/health/medusa-projection') return res.end(JSON.stringify(projection({}, { finishedAt: new Date().toISOString() })))
+      if (req.url === '/health/wallet') return res.end(JSON.stringify({ generatedAt: 'x', switches: sample().wallet }))
+      if (req.url === '/api/health/release') {
+        basics.push(req.headers.authorization)
+        return res.end(JSON.stringify({ status: 'ok', merokodok: { ga4: true, ads: true, meta: true } }))
+      }
       if (req.url === '/store/redirects') {
         keys.push(req.headers['x-publishable-api-key'] as string | undefined)
         return res.end(JSON.stringify({ hash: 'h', redirects: [['/a', '/b', 301], ['/c', '/d', 301]] }))
@@ -164,26 +200,40 @@ describe('the live path against a stand-in OS and store', () => {
     const key = join(dir, 'kulcs')
     writeFileSync(pw, 'titok')
     writeFileSync(key, 'pk_proba\n')
+    const access = join(dir, 'kirakat')
+    writeFileSync(access, 'vevo:titkos-jelszo\n')
     return new Promise<{ status: number | null; stdout: string }>((resolve) =>
       execFile(
         'python3',
         [SCRIPT, '--t10-nelkul'],
-        { env: { ...process.env, OS_FLOTTA_BASE: base, OS_FLOTTA_JELSZO: pw, OS_FLOTTA_EMAIL: 'flotta@example.test', MEDUSA_STORE_BASE: base, MEDUSA_STORE_KULCS: key } },
+        { env: { ...process.env, OS_FLOTTA_BASE: base, OS_FLOTTA_JELSZO: pw, OS_FLOTTA_EMAIL: 'flotta@example.test', MEDUSA_STORE_BASE: base, MEDUSA_STORE_KULCS: key, KIRAKAT_BASE: base, KIRAKAT_HOZZAFERES: access } },
         (error, stdout) => resolve({ status: error ? ((error as { code?: number }).code ?? 1) : 0, stdout }),
       ),
     )
   }
 
-  it('logs in first, then only GETs its four routes with the store key, and writes nothing', async () => {
+  it('logs in first, then only GETs its routes (the storefront with its access), and writes nothing', async () => {
     calls.length = 0
     keys.length = 0
+    basics.length = 0
     loginStatus = 200
     const r = await live()
     expect(r.status, r.stdout).toBe(0)
     expect(calls[0]).toBe('POST /auth/login/password')
-    expect(calls.slice(1)).toEqual(['GET /health', 'GET /health/unas-import', 'GET /health/medusa-projection', 'GET /store/redirects'])
+    expect(calls.slice(1)).toEqual([
+      'GET /health',
+      'GET /health/unas-import',
+      'GET /health/medusa-projection',
+      'GET /health/wallet',
+      'GET /api/health/release',
+      'GET /store/redirects',
+    ])
     expect(keys).toEqual(['pk_proba'])
-    expect(r.stdout).toMatch(/^OK CUTOVER ELES: unas-import off, keszlet-kuldes on, vetites 0 perce APPLIED, atiranyitas 2, T10 nem futott/)
+    expect(basics).toEqual([`Basic ${Buffer.from('vevo:titkos-jelszo').toString('base64')}`])
+    expect(r.stdout).toMatch(
+      /^OK CUTOVER ELES: unas-import off, keszlet-kuldes on, vetites 0 perce APPLIED, atiranyitas 2, wallet ki, merokodok ga4\+ads\+meta, T10 nem futott/,
+    )
+    expect(r.stdout).not.toMatch(/titkos-jelszo/)
   })
 
   it('a refused login is exit 2', async () => {
