@@ -15,11 +15,12 @@ cim nincs, tehat eles hoszt ellen csak az fut, aki oda iranyitja.
 
 TETELEK (a lista azonositoival):
   A1  a kirakat eles buildje: a HTML-ben nincs fejlesztoi build jele (development chunk, react-refresh, dev overlay)
-  B1  a Medusa admin felulet (/app) kivulrol: 401, 403 vagy 404 (nem 200)
+  B1  a Medusa admin felulet (/app) kivulrol: 401, 403 vagy 404 (nem 200); --admin nyitva, ha a dontes az, hogy elesen marad
   B2  az /admin/* API token nelkul: 401
-  B3  CORS: idegen es localhost Origin-re a /store, /admin es /auth elofeszitett kerese nem kap engedo ACAO-t
+  B3  CORS: idegen es localhost Origin-re a /store, /admin es /auth elofeszitett kerese, es egy egyszeru GET a /store-ra, nem
+      kap engedo ACAO-t
   B4  a hatter fejlecei: HSTS es nosniff
-  C   a sutik jelzoi a kirakat lapjain es a hatteren: Secure es SameSite mindegyiken (a HttpOnly hianya kulon sor)
+  C   a sutik jelzoi a kirakat lapjain es a hatteren: Secure es SameSite mindegyiken (a HttpOnly hianya kulon INFO sor, nem OK)
   D1  a kirakat fejlecei a kezdolapon, egy termekoldalon es a kepvagon: HSTS, nosniff, Referrer-Policy, Permissions-Policy, es
       keretezes-tiltas (frame-ancestors vagy X-Frame-Options); mindegyik pontosan EGYSZER
   D2  a CSP modja: kikenyszeritett vagy csak jelento (az elvart modhoz merve, ha meg van adva)
@@ -83,6 +84,7 @@ def main():
     ap.add_argument('--kirakat-hozzaferes')
     ap.add_argument('--publikus-kulcs')
     ap.add_argument('--csp', choices=('kikenyszerit', 'jelento'))
+    ap.add_argument('--admin', choices=('zarva', 'nyitva'), default='zarva')
     a = ap.parse_args()
     if not a.kirakat and not a.backend:
         print('NEM MERHETO K21: sem --kirakat, sem --backend')
@@ -118,8 +120,10 @@ def main():
         termek_ut, kep = None, None
         if a.backend:
             b = a.backend.rstrip('/')
+            # the expected state is a decision (E2: DISABLE_MEDUSA_ADMIN; barracuda, #542): closed by default, --admin nyitva when it stays
             st, _, _ = keres('GET', b + '/app')
-            sor('OK' if st in (401, 403, 404) else 'HIBA', 'B1', 'admin felulet /app', f'HTTP {st}')
+            zarva = st in (401, 403, 404)
+            sor('OK' if zarva == (a.admin == 'zarva') else 'HIBA', 'B1', f'admin felulet /app (elvart {a.admin})', f'HTTP {st}')
             st, _, _ = keres('GET', b + '/admin/customers')
             sor('OK' if st == 401 else 'HIBA', 'B2', '/admin/customers token nelkul', f'HTTP {st}')
             for ut, modszer in (('/store/products', 'GET'), ('/admin/users', 'GET'), ('/auth/customer/emailpass', 'POST')):
@@ -128,6 +132,12 @@ def main():
                     acao = fejlec(h, 'access-control-allow-origin')
                     rossz = any(v.strip() in ('*', origin) for v in acao)
                     sor('HIBA' if rossz else 'OK', 'B3', f'CORS {ut} <- {origin}', f'ACAO {acao or "nincs"}')
+            # a simple GET goes without a preflight in the browser: its own answer's ACAO counts too (barracuda, #542)
+            for origin in IDEGEN:
+                _, hg, _ = keres('GET', b + '/store/products?limit=1&fields=id', {**store_h, 'Origin': origin})
+                acao = fejlec(hg, 'access-control-allow-origin')
+                rossz = any(v.strip() in ('*', origin) for v in acao)
+                sor('HIBA' if rossz else 'OK', 'B3', f'CORS GET /store/products <- {origin}', f'ACAO {acao or "nincs"}')
             st, h, body = keres('GET', b + '/store/products?limit=1&fields=handle,thumbnail', store_h)
             hiany = [n for n in ('strict-transport-security', 'x-content-type-options') if not fejlec(h, n)]
             sor('HIBA' if hiany else 'OK', 'B4', 'hatter fejlecei', f'hianyzik: {", ".join(hiany)}' if hiany else f'HTTP {st}')
@@ -221,7 +231,7 @@ def main():
         sor('NEM MERT', tetel, 'kivulrol nem merheto', ok)
     hiba = sum(1 for s in sorok if s[0] == 'HIBA')
     print(f'{"RIASZT" if hiba else "OK"} K21 KIVULROL: OK {sum(1 for s in sorok if s[0] == "OK")}, HIBA {hiba}, NEM MERT '
-          f'{sum(1 for s in sorok if s[0] == "NEM MERT")} | kirakat {a.kirakat or "-"}, hatter {a.backend or "-"}')
+          f'{sum(1 for s in sorok if s[0] == "NEM MERT")}, INFO {sum(1 for s in sorok if s[0] == "INFO")} | kirakat {a.kirakat or "-"}, hatter {a.backend or "-"}')
     for allapot, tetel, mit, reszlet in sorok:
         print(f'  {allapot:<8} {tetel:<10} {mit}' + (f' | {reszlet}' if reszlet else ''))
     return 1 if hiba else 0
@@ -235,7 +245,7 @@ def sutik_ellenor(sor, hol, ertek):
         hianyzik.append('samesite')
     sor('HIBA' if hianyzik else 'OK', 'C', f'suti {nev} ({hol})', f'hianyzik: {", ".join(hianyzik)}' if hianyzik else '')
     if 'httponly' not in attr:
-        sor('OK', 'C', f'suti {nev} ({hol}) HttpOnly nelkul', 'kliensoldali suti lehet szandekos; a listaval vesd ossze')
+        sor('INFO', 'C', f'suti {nev} ({hol}) HttpOnly nelkul', 'kliensoldali suti lehet szandekos; a listaval vesd ossze')
 
 
 if __name__ == '__main__':
