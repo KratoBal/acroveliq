@@ -60,8 +60,9 @@ const SEED: readonly Project[] = [
  * The repos the wide project covers besides the ones the others name. The fleet repo was renamed
  * KratoBal/marveen -> KratoBal/acroveliq on 2026-10-15 (Balázs, so Actions run): both stay, because
  * task records and review refs written before the rename name the old one.
+ * acropora-live is Acropora's own live-show studio (Balázs 2026-12-22, card c58fe883): its tasks run under the wide project.
  */
-const FLEET_REPOS = ['KratoBal/acroveliq', 'KratoBal/marveen', 'KratoBal/acropora-ai-agent', 'KratoBal/Acrobot']
+const FLEET_REPOS = ['KratoBal/acroveliq', 'KratoBal/marveen', 'KratoBal/acropora-ai-agent', 'KratoBal/Acrobot', 'KratoBal/acropora-live']
 
 /**
  * Customer projects: their repos are NOT part of the wide project. A fleet or Acropora task that
