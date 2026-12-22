@@ -24,7 +24,8 @@ TETELEK (a lista azonositoival):
   D1  a kirakat fejlecei a kezdolapon, egy termekoldalon es a kepvagon: HSTS, nosniff, Referrer-Policy, Permissions-Policy, es
       keretezes-tiltas (frame-ancestors vagy X-Frame-Options); mindegyik pontosan EGYSZER
   D2  a CSP modja: kikenyszeritett vagy csak jelento (az elvart modhoz merve, ha meg van adva)
-  D3  a hibaoldal nem arul el belsot: egy nem letezo termek a kirakaton es a hatteren, stack trace, belso ut, fajlnev nelkul
+  D3  a hibaoldal nem arul el belsot: egy nem letezo termek a kirakaton es a hatteren, stack trace, belso ut, fajlnev nelkul;
+      a kirakaton CSAK a 404 OK (/hu/termek/..., a lap utja), egy atiranyitas NEM MERT
 
 KIVULROL NEM MERHETO, ES A SOR KIMONDJA, MIERT: A2-A7 (titkok es env-ertekek: a kontenerben), D4 (az X-Real-IP: csak korlatozott,
 iro vagy kulso szolgaltatast hivo vegpontokon hat, a naplo dont), A4 webhook (a Medusa a /hooks/payment-re aláírás nelkul is 200-at
@@ -144,7 +145,8 @@ def main():
             if pk and st == 200:
                 try:
                     p = (json.loads(body).get('products') or [None])[0] or {}
-                    termek_ut, kep = (f'/hu/products/{p["handle"]}' if p.get('handle') else None), p.get('thumbnail')
+                    # the product page is /hu/termek/{handle} (commerce SEO P0 7d); the old /products/ path only answers a 301
+                    termek_ut, kep = (f'/hu/termek/{p["handle"]}' if p.get('handle') else None), p.get('thumbnail')
                 except ValueError:
                     pass
             for n, v in h:
@@ -159,12 +161,12 @@ def main():
         if a.kirakat:
             k = a.kirakat.rstrip('/')
             # WITHOUT A PUBLISHABLE KEY the product page and the image optimizer come from the home page's own links (acrobot 77632:
-            # the key is not in the storefront's client bundles): the first /hu/products/<handle> link and the first /_next/image src
+            # the key is not in the storefront's client bundles): the first /hu/termek/<handle> link and the first /_next/image src
             kep_ut = None
             if not termek_ut:
                 st0, _, html = keres('GET', k + '/hu', kirakat_auth)
                 if st0 == 200:
-                    m = re.search(r'href="(/hu/products/[^"?#]+)"', html)
+                    m = re.search(r'href="(/hu/termek/[^"?#]+)"', html)
                     termek_ut = m.group(1) if m else None
                     m = re.search(r'src(?:set)?="(/_next/image\?[^" ]+)', html)
                     kep_ut = m.group(1).replace('&amp;', '&') if m else None
@@ -182,6 +184,10 @@ def main():
                 st, h, body = keres('GET', k + ut, kirakat_auth)
                 if st == 401 and not kirakat_auth:
                     sor('NEM MERT', 'D1', f'kirakat {nev}', 'HTTP 401: a kirakat-vedelem mogott all, kell a --kirakat-hozzaferes')
+                    continue
+                if 300 <= st < 400:
+                    # a redirect is not the page: its headers say nothing about the page's (barracuda 77684)
+                    sor('NEM MERT', 'D1', f'kirakat {nev}', f'HTTP {st} -> {(fejlec(h, "location") or ["?"])[0]}: atiranyitas, nem a lapot merte')
                     continue
                 problemak = []
                 for n in KIRAKAT_FEJLECEK:
@@ -212,12 +218,15 @@ def main():
                     sor('OK', 'D2', 'CSP mod', mod + ('' if a.csp else ' (elvart mod nelkul csak kiiras)'))
             elif any(s[1] == 'D1' and s[0] != 'NEM MERT' for s in sorok):
                 sor('HIBA', 'D2', 'CSP mod', 'se kikenyszeritett, se jelento CSP nincs')
-            st, _, body = keres('GET', k + '/hu/products/k21-nincs-ilyen-termek', kirakat_auth)
+            st, h, body = keres('GET', k + '/hu/termek/k21-nincs-ilyen-termek', kirakat_auth)
             if st == 401 and not kirakat_auth:
                 sor('NEM MERT', 'D3', 'kirakat: nem letezo termek', 'HTTP 401: kirakat-vedelem')
+            elif 300 <= st < 400:
+                # the notFound page was not reached (barracuda 77684): a redirect is not a 404
+                sor('NEM MERT', 'D3', 'kirakat: nem letezo termek', f'HTTP {st} -> {(fejlec(h, "location") or ["?"])[0]}: atiranyitas, a hibaoldalt nem latta')
             else:
                 belso = [r.pattern for r in BELSO_JELEK if r.search(body)]
-                sor('HIBA' if belso or st == 200 else 'OK', 'D3', 'kirakat: nem letezo termek', f'HTTP {st}' + (f', belso jel: {belso}' if belso else ''))
+                sor('HIBA' if belso or st != 404 else 'OK', 'D3', 'kirakat: nem letezo termek', f'HTTP {st}' + ('' if st == 404 else ', az elvart 404') + (f', belso jel: {belso}' if belso else ''))
         else:
             sor('NEM MERT', 'A1,D1-D3', 'a kirakat', 'nincs --kirakat')
     except Elerhetetlen as e:
