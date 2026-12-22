@@ -35,7 +35,7 @@ const sample = (over: Record<string, unknown> = {}) => ({
   redirects: 2354,
   wallet: { loyaltyCard: true, walletEnabled: false, appleReady: false, googleReady: false },
   merokodok: null,
-  jogiHelyorzo: null,
+  jogiHelyorzo: 0,
   t10: { code: 0, line: 'OK T10 ELES 24 ora: 3 rendeles' },
   ...over,
 })
@@ -59,7 +59,7 @@ describe('the verdict on sample data', () => {
     expect(r.code, r.out).toBe(0)
     expect(r.line).toBe(
       'OK CUTOVER ELES: unas-import off (elvart off), keszlet-kuldes on (elvart on), vetites 10 perce APPLIED, atiranyitas 2354, ' +
-        'wallet ki, merokodok NEM MERT (nincs kirakat-cim vagy hozzaferes), jogi helyorzo NEM MERT (nincs kirakat-cim vagy hozzaferes), T10 OK' +
+        'wallet ki, merokodok NEM MERT (nincs kirakat-cim vagy hozzaferes), jogi helyorzo 0 (elvart 0), T10 OK' +
         ' | NEM MERHETO: MEDUSA_PROJECT_OMNIBUS (egyik health sem mutatja) | os f701d732',
     )
     expect(r.out).toMatch(/^ {2}T10 {7}OK T10 ELES 24 ora/m)
@@ -159,7 +159,7 @@ describe('the verdict on sample data', () => {
     expect(run(sample({ merokodok: null })).code).toBe(0)
   })
 
-  it('E6: live, an unfilled legal text alerts without asking; on the test it is only said; a stated count alerts unmeasured too', () => {
+  it('E6: live, an unfilled or unmeasured legal text count alerts without asking; on the test it is only said unless stated', () => {
     const live = run(sample({ jogiHelyorzo: 3 }))
     expect(live.code).toBe(1)
     expect(live.line).toMatch(/jogi helyorzo 3 \(elvart 0\)/)
@@ -169,11 +169,17 @@ describe('the verdict on sample data', () => {
     expect(test.code, test.out).toBe(0)
     expect(test.line).toMatch(/jogi helyorzo 3,/)
     expect(run(sample({ jogiHelyorzo: 3 }), ['--teszt', '--jogi-helyorzo', '0']).code).toBe(1)
-    expect(run(sample({ jogiHelyorzo: 'regi' })).line).toMatch(/jogi helyorzo NEM MERT \(a kirakat meg nem mondja\)/)
-    expect(run(sample({ jogiHelyorzo: 'regi' })).code).toBe(0)
-    const stated = run(sample({ jogiHelyorzo: null }), ['--jogi-helyorzo', '0'])
-    expect(stated.code).toBe(1)
-    expect(stated.out).toMatch(/a jogi helyorzok elvart szama \(0\) nem mert: nincs kirakat-cim vagy hozzaferes/)
+    // live, unmeasured alerts WITHOUT the switch (barracuda, #546): a missing storefront variable or an old storefront is not green
+    const old = run(sample({ jogiHelyorzo: 'regi' }))
+    expect(old.line).toMatch(/jogi helyorzo NEM MERT \(a kirakat meg nem mondja\)/)
+    expect(old.code).toBe(1)
+    expect(old.out).toMatch(/a jogi helyorzok elvart szama \(0\) nem mert: a kirakat meg nem mondja/)
+    const none = run(sample({ jogiHelyorzo: null }))
+    expect(none.code).toBe(1)
+    expect(none.out).toMatch(/a jogi helyorzok elvart szama \(0\) nem mert: nincs kirakat-cim vagy hozzaferes/)
+    // on the test only said, unless stated
+    expect(run(sample({ jogiHelyorzo: null }), ['--teszt']).code).toBe(0)
+    expect(run(sample({ jogiHelyorzo: null }), ['--teszt', '--jogi-helyorzo', '0']).code).toBe(1)
   })
 
   it('an unreadable sample is exit 2', () => {

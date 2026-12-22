@@ -20,8 +20,9 @@ csak olvas). Semmit nem ir.
   --merokodok on|off (on: mind a harom). Elvart ertek nelkul csak kiirja.
   E6 (acrobot 77759, barracuda 77756): a kitoltetlen jogi szovegek szama a kirakat /api/health/lablec-szovegek
   `legal_placeholder_count` mezojebol (commerce #1195), ugyanazzal a kirakat-hozzaferessel. ELESEN az elvart ertek 0: ha mert es
-  nem 0, RIASZT (a valasz `status`-a ettol szandekosan nem valtozik). A --jogi-helyorzo 0 az elvarast kimondja: akkor a NEM MERT
-  is riaszt (egy elfelejtett kirakat-valtozo ne adjon zoldet), a teszten is.
+  nem 0, RIASZT (a valasz `status`-a ettol szandekosan nem valtozik); ELESEN a NEM MERT is riaszt (nincs kirakat-cim vagy
+  hozzaferes, vagy a kirakat meg nem mondja): egy elfelejtett kirakat-valtozo ne adjon zoldet. A teszten csak kiirja, hacsak a
+  --jogi-helyorzo N ki nem mondja az elvarast: akkor ott is.
   KORNYEZET (felulirja az alapot): OS_FLOTTA_BASE, OS_FLOTTA_EMAIL, OS_FLOTTA_JELSZO (a jelszo FAJLJA), MEDUSA_STORE_BASE es
   MEDUSA_STORE_KULCS (egy fajl utja, benne a bolt publikus kulcsa, pk_...). Kulcs nelkul az atiranyitas-szam NEM MERHETO, es a sor
   kimondja. A T10 ugyanezt az OS-t kapja.
@@ -233,8 +234,9 @@ def itelet(data, now, elvart):
     if j is None or j == 'regi':
         why = 'nincs kirakat-cim vagy hozzaferes' if j is None else 'a kirakat meg nem mondja'
         parts.append(f'jogi helyorzo NEM MERT ({why})')
-        if elvart.get('jogi') is not None:
-            alerts.append(f'a jogi helyorzok elvart szama ({elvart["jogi"]}) nem mert: {why}')
+        # live the expectation is always there (0), so live an unmeasured count alerts without the switch (barracuda, #546)
+        if jogi_elvart is not None:
+            alerts.append(f'a jogi helyorzok elvart szama ({jogi_elvart}) nem mert: {why}')
     else:
         parts.append(f'jogi helyorzo {j}' + (f' (elvart {jogi_elvart})' if jogi_elvart is not None else ''))
         if jogi_elvart is not None and j != jogi_elvart:
