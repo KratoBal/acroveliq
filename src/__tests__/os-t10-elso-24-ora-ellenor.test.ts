@@ -143,6 +143,15 @@ describe('the verdict on sample data', () => {
     expect(alerting.out).toMatch(/^RIASZT .*#5: a rendeles-visszaigazolo level NEM ment ki .* \| NEM MERT: elakadt levelek/)
   })
 
+  it('--elakadt-nelkul on sample data: a stuck count is not judged, an alert still alerts (1), a clean window is OK (0)', () => {
+    const quiet = run([order(5)], { outbox: { count: 3 } }, ['--elakadt-nelkul'])
+    expect(quiet.code, quiet.out).toBe(0)
+    expect(quiet.out).toMatch(/KIHAGYVA: elakadt levelek \(--elakadt-nelkul\)/)
+    const alerting = run([order(5, {}, { status: 'failed', at: minutesBefore(60) })], {}, ['--elakadt-nelkul'])
+    expect(alerting.code).toBe(1)
+    expect(alerting.out).toMatch(/^RIASZT .*#5: a rendeles-visszaigazolo level NEM ment ki .*KIHAGYVA: elakadt levelek/)
+  })
+
   it('an unreadable sample is exit 2, not OK or RIASZT', () => {
     const r = spawnSync('python3', [SCRIPT, '--minta', join(dir, 'nincs.json')], { encoding: 'utf8' })
     expect(r.status).toBe(2)
@@ -180,13 +189,13 @@ describe('the live path against a stand-in OS', () => {
   afterAll(() => server.close())
 
   // execFile, not spawnSync: a synchronous child would block this process, and the stand-in server here could not answer it
-  const live = () => {
+  const live = (extra: string[] = []) => {
     const pw = join(dir, 'jelszo')
     writeFileSync(pw, 'titok')
     return new Promise<{ status: number | null; stdout: string; stderr: string }>((resolve) =>
       execFile(
         'python3',
-        [SCRIPT],
+        [SCRIPT, ...extra],
         { env: { ...process.env, OS_FLOTTA_BASE: base, OS_FLOTTA_JELSZO: pw, OS_FLOTTA_EMAIL: 'flotta@example.test' } },
         (error, stdout, stderr) => resolve({ status: error ? ((error as { code?: number }).code ?? 1) : 0, stdout, stderr }),
       ),
@@ -210,6 +219,18 @@ describe('the live path against a stand-in OS', () => {
     outboxStatus = 200
     expect(r.status, r.stdout + r.stderr).toBe(2)
     expect(r.stdout).toMatch(/^NEM MERHETO T10 ELES 24 ora \(reszben\): 1 rendeles .* NEM MERT: elakadt levelek \(\/webshop-mail-outbox: HTTP 403\)/)
+  })
+
+  it('--elakadt-nelkul: the stuck-mail list is not even asked, the line says it was skipped, and the exit is 0 or 1, never 2 for it', async () => {
+    calls.length = 0
+    loginStatus = 200
+    outboxStatus = 403
+    const r = await live(['--elakadt-nelkul'])
+    outboxStatus = 200
+    expect(r.status, r.stdout + r.stderr).toBe(0)
+    expect(calls.map((c) => c.split('?')[0])).not.toContain('GET /webshop-mail-outbox')
+    expect(r.stdout).toMatch(/^OK T10 ELES 24 ora: .*elakadt - \| KIHAGYVA: elakadt levelek \(--elakadt-nelkul\)/)
+    expect(r.stdout).not.toMatch(/NEM MERT/)
   })
 
   it('a refused login is exit 2', async () => {
