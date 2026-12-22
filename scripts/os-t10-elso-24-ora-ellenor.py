@@ -16,12 +16,17 @@ heartbeat-alakban: kilepesi kod es egy osszesito sor.
   A Medusa-oldali egyeztetes OPCIONALIS: MEDUSA_ADMIN_BASE (pl. https://commerce.acropora.hu) es MEDUSA_ADMIN_KULCS (egy fajl utja, benne
   a Medusa titkos admin kulcsa). Nelkule a sor kimondja, hogy nem mert. A kulcs a fajlban marad, a sorba sosem kerul.
 
-KILEPES: 0 OK, 1 RIASZT, 2 nem olvashato (a bejelentkezes, a rendeleslista, a reszletek, az elakadt levelek vagy a BEALLITOTT Medusa-
-egyeztetes nem olvashato). A 2 nem riasztas: egy figyelo ne mondjon OK-t arra, amit nem tudott elolvasni.
+KILEPES: 0 OK, 1 RIASZT, 2 nem olvashato (a bejelentkezes, a rendeleslista, a reszletek vagy a BEALLITOTT Medusa-egyeztetes nem
+olvashato). A 2 nem riasztas: egy figyelo ne mondjon OK-t arra, amit nem tudott elolvasni.
+AZ ELAKADT LEVELEK (GET /webshop-mail-outbox) SETTINGS_MANAGE jogot kernek, ami a flotta fiokjanak elesen nincs (acrobot 77731: a
+ket SETTINGS_MANAGE vegpont 403). Ha nem olvashato, a sor kimondja (NEM MERT: elakadt levelek), a tobbi itelet ATTOL MEG LEFUT: egy
+riasztas ezert nem vesz el egy 403 mogott. Riasztassal 1, anelkul 2 (nem 0: egy reszt nem mertunk).
 
 RIASZT:
   1. A rendeles-visszaigazolo level failed, vagy 10 perc (LEVEL_TURES_PERC) utan sincs kint. ELESEN a "collected" (gyujtobe ment) is
-     hiba: az eles bolt nem gyujthet, a vevo nem kapta meg.
+     hiba: az eles bolt nem gyujthet, a vevo nem kapta meg. NEM kerdezi ket rendelesnel, amelynek nincs sajat visszaigazolasa: a vegyes
+     kosar bolti felenel (a kosar egy visszaigazolasa a kiszallitott felen all) es egy masikbol szetbontott rendelesnel (a szetbontas
+     sajat levelet kuld). A teszten merve 2026-12-22: #303, #296 bolti fel, #291 a #290-bol szetbontva.
   2. Egy allapot-level failed, ELESEN collected, vagy 10 percnel tovabb pending.
   3. Kartyas rendeles Kiszallitas vagy Lezart allapotban, de a kartya nincs terhelve (a payment.state nem CAPTURED).
   4. Kartyas rendeles, amelynek a fizetese elbukott vagy megszunt (FAILED, CANCELED), es a rendeles NINCS lezarva sikertelenkent vagy
@@ -132,7 +137,11 @@ def read_live(since):
         if page == LISTA_LAPOK:
             page_limit_hit = True
     details = {item['id']: _get(opener, f'{BASE}/webshop-orders/{urllib.parse.quote(item["id"])}') for item in items}
-    outbox = _get(opener, f'{BASE}/webshop-mail-outbox')
+    try:
+        outbox = _get(opener, f'{BASE}/webshop-mail-outbox')
+    except Unreadable as error:
+        # SETTINGS_MANAGE: the fleet account lacks it live; the rest of the verdict must not be lost behind it
+        outbox = {'unreadable': str(error)}
     return {'items': items, 'details': details, 'outbox': outbox, 'truncated': truncated, 'pageLimitHit': page_limit_hit,
             'medusaIds': read_medusa(since) if MEDUSA_BASE else None}
 
@@ -175,7 +184,11 @@ def itelet(data, now, live):
         age_min = (now - created_at).total_seconds() / 60 if created_at else 0
         first = (history[0] if history else {}) or {}
         mail = first.get('mail') or None
-        if not mail or mail.get('status') not in delivered:
+        # no confirmation of its own (commerce prepare.ts `pickup_half`, the split's own mail): the pickup half of a mixed cart (its
+        # related order is the parent) and an order split off another (measured on the test 2026-12-22: #303, #296, #291)
+        related = item.get('relatedOrder') or d.get('relatedOrder') or {}
+        own_confirmation = related.get('role') != 'parent' and not (d.get('split') or {}).get('from')
+        if own_confirmation and (not mail or mail.get('status') not in delivered):
             if mail and mail.get('status') == 'failed':
                 alerts.append(f'{tag}: a rendeles-visszaigazolo level NEM ment ki (failed)')
                 counts['mailProblems'] += 1
@@ -233,8 +246,12 @@ def itelet(data, now, live):
             warnings.append(f'{tag}: a dijbekero hianyzik')
         if item.get('proformaExpired'):
             warnings.append(f'{tag}: a dijbekero lejart')
-    stuck = int((data.get('outbox') or {}).get('count') or 0)
-    counts['stuck'] = stuck
+    outbox = data.get('outbox') or {}
+    counts['notMeasured'] = []
+    if outbox.get('unreadable'):
+        counts['notMeasured'].append(f'elakadt levelek ({outbox["unreadable"]})')
+    stuck = int(outbox.get('count') or 0)
+    counts['stuck'] = stuck if not outbox.get('unreadable') else '?'
     if stuck > 0:
         alerts.append(f'elakadt level az OS-ben: {stuck} (Elakadt levelek, kezzel ujraprobalni)')
     medusa_ids = data.get('medusaIds')
@@ -254,7 +271,10 @@ def line(alerts, warnings, counts, hours, live):
              f'fizetett {counts["paid"]}, szamlazott {counts["invoiced"]}; levelgond {counts["mailProblems"]}; elakadt {counts["stuck"]}')
     head = f'RIASZT T10 {where} {hours} ora: ' + '; '.join(alerts) + ' | ' if alerts else f'OK T10 {where} {hours} ora: '
     tail = f' | FIGYELEM: {"; ".join(warnings)}' if warnings else ''
-    return f'{head}{facts}{tail} | {NOT_COVERED}'
+    unmeasured = f' | NEM MERT: {"; ".join(counts["notMeasured"])}' if counts.get('notMeasured') else ''
+    if not alerts and unmeasured:
+        head = f'NEM MERHETO T10 {where} {hours} ora (reszben): '
+    return f'{head}{facts}{tail}{unmeasured} | {NOT_COVERED}'
 
 
 def rows(data):
@@ -294,7 +314,7 @@ def main(argv=None):
     print(line(alerts, warnings, counts, hours, live))
     if args.reszletes:
         print('\n'.join(rows(data)))
-    return 1 if alerts else 0
+    return 1 if alerts else 2 if counts.get('notMeasured') else 0
 
 
 if __name__ == '__main__':

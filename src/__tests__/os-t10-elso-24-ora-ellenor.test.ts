@@ -1,6 +1,7 @@
 // scripts/os-t10-elso-24-ora-ellenor.py (switchover plan T10, acrobot 77337): the first hours after the switchover in one line.
 // WHAT TURNS THIS RED: an order whose own mail failed, or is missing after 10 minutes, answered OK (or one still inside the 10 minutes
-// answered RIASZT); a mail that went to the collector answered OK on the live shop (or RIASZT on the test shop, where collecting is the
+// answered RIASZT); the pickup half of a mixed cart or a split-off order asked for a confirmation of its own (they have none by design);
+// an unreadable stuck-mail list hiding the rest of the verdict, or answered OK; a mail that went to the collector answered OK on the live shop (or RIASZT on the test shop, where collecting is the
 // rule); a shipped card order that was not charged, or a failed card payment on an open order, answered OK (or a canceled payment of an
 // order closed as unsuccessful answered RIASZT); a stuck mail, a cut list or a Medusa order the OS never got answered OK; a paid order
 // without an invoice answered RIASZT instead of a warning; an unreadable source answered OK or RIASZT instead of exit 2; a name or an
@@ -119,6 +120,29 @@ describe('the verdict on sample data', () => {
     expect(r.out).not.toMatch(/Teszt Elek|elek@example\.test/)
   })
 
+  it('no confirmation of its own: the pickup half of a mixed cart and a split-off order are not asked; the shipped half still is', () => {
+    const pickupHalf = order(7, { relatedOrder: { id: 'order_8', role: 'parent' } }, null)
+    expect(run([pickupHalf]).out).toMatch(/^OK T10/)
+    const shippedHalf = order(8, { relatedOrder: { id: 'order_7', role: 'pickup' } }, null)
+    expect(run([shippedHalf]).out).toMatch(/^RIASZT .*#8: a rendeles-visszaigazolo level nincs 60 perc utan/)
+    const splitOff = order(9, {}, null)
+    splitOff.detail = { ...splitOff.detail, split: { from: { id: 'order_6', displayId: 6 }, into: [] } } as never
+    expect(run([splitOff]).out).toMatch(/^OK T10/)
+    const splitParent = order(6, {}, null)
+    splitParent.detail = { ...splitParent.detail, split: { from: null, into: [{ id: 'order_9', displayId: 9 }] } } as never
+    expect(run([splitParent]).out).toMatch(/^RIASZT .*#6: a rendeles-visszaigazolo level nincs/)
+  })
+
+  it('an unreadable stuck-mail list is named, and the rest of the verdict still runs: exit 2 without an alert, 1 with one', () => {
+    const outbox = { outbox: { unreadable: '/webshop-mail-outbox: HTTP 403' } }
+    const quiet = run([order(5)], outbox)
+    expect(quiet.code).toBe(2)
+    expect(quiet.out).toMatch(/^NEM MERHETO T10 TESZT 24 ora \(reszben\): .*elakadt \?.* \| NEM MERT: elakadt levelek \(\/webshop-mail-outbox: HTTP 403\)/)
+    const alerting = run([order(5, {}, { status: 'failed', at: minutesBefore(60) })], outbox)
+    expect(alerting.code).toBe(1)
+    expect(alerting.out).toMatch(/^RIASZT .*#5: a rendeles-visszaigazolo level NEM ment ki .* \| NEM MERT: elakadt levelek/)
+  })
+
   it('an unreadable sample is exit 2, not OK or RIASZT', () => {
     const r = spawnSync('python3', [SCRIPT, '--minta', join(dir, 'nincs.json')], { encoding: 'utf8' })
     expect(r.status).toBe(2)
@@ -131,6 +155,7 @@ describe('the live path against a stand-in OS', () => {
   let base = ''
   const calls: string[] = []
   let loginStatus = 200
+  let outboxStatus = 200
   beforeAll(async () => {
     server = createServer((req, res) => {
       calls.push(`${req.method} ${req.url}`)
@@ -142,7 +167,10 @@ describe('the live path against a stand-in OS', () => {
       }
       if (req.url?.startsWith('/webshop-orders?')) return res.end(JSON.stringify({ items: [order(5).item] }))
       if (req.url === '/webshop-orders/order_5') return res.end(JSON.stringify(order(5).detail))
-      if (req.url === '/webshop-mail-outbox') return res.end(JSON.stringify({ count: 0 }))
+      if (req.url === '/webshop-mail-outbox') {
+        res.statusCode = outboxStatus
+        return res.end(JSON.stringify(outboxStatus === 200 ? { count: 0 } : { message: 'Forbidden' }))
+      }
       res.statusCode = 404
       res.end('{}')
     })
@@ -173,6 +201,15 @@ describe('the live path against a stand-in OS', () => {
     expect(calls[0]).toBe('POST /auth/login/password')
     expect(calls.slice(1).every((c) => c.startsWith('GET '))).toBe(true)
     expect(calls.slice(1).map((c) => c.split('?')[0])).toEqual(['GET /webshop-orders', 'GET /webshop-orders/order_5', 'GET /webshop-mail-outbox'])
+  })
+
+  it('a stuck-mail list the account may not read (403) does not stop the verdict: exit 2, the line says what was not measured', async () => {
+    loginStatus = 200
+    outboxStatus = 403
+    const r = await live()
+    outboxStatus = 200
+    expect(r.status, r.stdout + r.stderr).toBe(2)
+    expect(r.stdout).toMatch(/^NEM MERHETO T10 ELES 24 ora \(reszben\): 1 rendeles .* NEM MERT: elakadt levelek \(\/webshop-mail-outbox: HTTP 403\)/)
   })
 
   it('a refused login is exit 2', async () => {
