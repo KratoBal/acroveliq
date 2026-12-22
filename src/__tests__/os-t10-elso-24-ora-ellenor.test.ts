@@ -165,6 +165,8 @@ describe('the live path against a stand-in OS', () => {
   const calls: string[] = []
   let loginStatus = 200
   let outboxStatus = 200
+  // the live path measures its window from the REAL clock: an order dated from the fixed NOW falls out of it a day later
+  const liveOrder = () => order(5, { createdAt: new Date(Date.now() - 60 * 60_000).toISOString() })
   beforeAll(async () => {
     server = createServer((req, res) => {
       calls.push(`${req.method} ${req.url}`)
@@ -174,8 +176,8 @@ describe('the live path against a stand-in OS', () => {
         res.setHeader('Set-Cookie', 'session=x; Path=/')
         return res.end('{}')
       }
-      if (req.url?.startsWith('/webshop-orders?')) return res.end(JSON.stringify({ items: [order(5).item] }))
-      if (req.url === '/webshop-orders/order_5') return res.end(JSON.stringify(order(5).detail))
+      if (req.url?.startsWith('/webshop-orders?')) return res.end(JSON.stringify({ items: [liveOrder().item] }))
+      if (req.url === '/webshop-orders/order_5') return res.end(JSON.stringify(liveOrder().detail))
       if (req.url === '/webshop-mail-outbox') {
         res.statusCode = outboxStatus
         return res.end(JSON.stringify(outboxStatus === 200 ? { count: 0 } : { message: 'Forbidden' }))
