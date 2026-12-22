@@ -14,6 +14,10 @@ csak olvas). Semmit nem ir.
   python3 cutover-nap-ellenor.py --t10-nelkul                       # a T10 nelkul (gyors)
   python3 cutover-nap-ellenor.py --minta adat.json --most 2026-12-21T20:00:00Z   # a halozat helyett egy fajlbol (kalibralas)
 
+  T9 (acrobot 77508): a Wallet kapcsoloi (K24) az OS GET /health/wallet `switches` mezojebol; a merokodok (K13) a kirakat
+  /api/health/release `merokodok` mezojebol (commerce #1191), csak KIRAKAT_BASE es KIRAKAT_HOZZAFERES (a kirakat-vedelem
+  `felhasznalo:jelszo` FAJLJA) mellett. Elvart ertek: --wallet on|off (on mellett az Apple es a Google is kesz kell legyen),
+  --merokodok on|off (on: mind a harom). Elvart ertek nelkul csak kiirja.
   KORNYEZET (felulirja az alapot): OS_FLOTTA_BASE, OS_FLOTTA_EMAIL, OS_FLOTTA_JELSZO (a jelszo FAJLJA), MEDUSA_STORE_BASE es
   MEDUSA_STORE_KULCS (egy fajl utja, benne a bolt publikus kulcsa, pk_...). Kulcs nelkul az atiranyitas-szam NEM MERHETO, es a sor
   kimondja. A T10 ugyanezt az OS-t kapja.
@@ -30,6 +34,7 @@ MIT MOND ES MIT NEM:
 KILEPES: 0 OK, 1 RIASZT, 2 nem olvashato (a bejelentkezes, egy health, a BEALLITOTT Store API, vagy a T10 maga 2-vel lepett ki).
 """
 import argparse
+import base64
 import http.cookiejar
 import json
 import os
@@ -93,8 +98,25 @@ def read_live(cfg, t10):
         'osHealth': _get(opener, cfg['os'] + '/health'),
         'unasImport': _get(opener, cfg['os'] + '/health/unas-import'),
         'projection': _get(opener, cfg['os'] + '/health/medusa-projection'),
+        # T9 / K24: the Wallet switches as the OS reads them (GET /health/wallet `switches`; no customer data in the answer)
+        'wallet': (_get(opener, cfg['os'] + '/health/wallet') or {}).get('switches'),
         'redirects': None,
+        'merokodok': None,
     }
+    # T9 / K13: the storefront's own answer (commerce #1191), only with an address and the storefront protection's access file
+    if cfg.get('kirakat') and cfg.get('kirakat_hozzaferes'):
+        try:
+            cred = open(cfg['kirakat_hozzaferes'], encoding='utf-8').read().strip()
+        except OSError as error:
+            raise Unreadable(f'a kirakat hozzaferes-fajlja nem olvashato ({type(error).__name__})') from None
+        # the password travels in the header: https only (plain http only to this machine, for the tests' stand-in)
+        cim = urllib.parse.urlparse(cfg['kirakat'])
+        if cim.scheme != 'https' and cim.hostname not in ('127.0.0.1', 'localhost'):
+            raise Unreadable('a kirakat-cim nem https: a hozzaferest nyilt csatornan nem kuldom')
+        auth = 'Basic ' + base64.b64encode(cred.encode('utf-8')).decode('ascii')
+        body = _get(urllib.request.build_opener(), cfg['kirakat'] + '/api/health/release', {'Authorization': auth})
+        data['merokodok'] = body.get('merokodok') if isinstance(body.get('merokodok'), dict) else 'regi'
+
     if cfg.get('kulcs'):
         try:
             key = open(cfg['kulcs'], encoding='utf-8').read().strip()
@@ -170,6 +192,33 @@ def itelet(data, now, elvart):
         if n < elvart.get('atiranyitas_min', 1):
             alerts.append(f'{n} atiranyitas a Store API-n, a minimum {elvart.get("atiranyitas_min", 1)}')
 
+    w = data.get('wallet')
+    if not isinstance(w, dict):
+        parts.append('wallet ?')
+        alerts.append('a Wallet kapcsoloi nem olvashatok a /health/wallet valaszabol')
+    else:
+        on = w.get('walletEnabled') is True
+        parts.append(f'wallet {"be" if on else "ki"}' + (f' (elvart {elvart["wallet"]})' if elvart.get('wallet') else ''))
+        if elvart.get('wallet') and ('on' if on else 'off') != elvart['wallet']:
+            alerts.append(f'a Wallet {"be" if on else "ki"}, az elvart {elvart["wallet"]}')
+        if on and not (w.get('appleReady') is True and w.get('googleReady') is True):
+            alerts.append(f'a Wallet be van kapcsolva, de nem kesz: appleReady {json.dumps(w.get("appleReady"))}, googleReady {json.dumps(w.get("googleReady"))}')
+
+    m = data.get('merokodok')
+    if m is None or m == 'regi':
+        why = 'nincs kirakat-cim vagy hozzaferes' if m is None else 'a kirakat meg nem mondja'
+        parts.append(f'merokodok NEM MERT ({why})')
+        # A STATED EXPECTATION CANNOT PASS UNMEASURED (barracuda, #541): a forgotten env variable would turn the T9 check green
+        if elvart.get('merokodok'):
+            alerts.append(f'a merokodok elvart allapota ({elvart["merokodok"]}) nem mert: {why}')
+    else:
+        set_ = [k for k in ('ga4', 'ads', 'meta') if m.get(k) is True]
+        parts.append(f'merokodok {"+".join(set_) if set_ else "egyik sem"}' + (f' (elvart {elvart["merokodok"]})' if elvart.get('merokodok') else ''))
+        if elvart.get('merokodok') == 'on' and len(set_) < 3:
+            alerts.append(f'a merokodok nincsenek mind beallitva (ga4/ads/meta), csak: {", ".join(set_) or "egyik sem"}')
+        if elvart.get('merokodok') == 'off' and set_:
+            alerts.append(f'merokod all, pedig az elvart off: {", ".join(set_)}')
+
     t10 = data.get('t10')
     t10_code = None
     if t10 is None:
@@ -189,6 +238,8 @@ def main():
     ap.add_argument('--keszlet-kuldes', choices=('on', 'off'))
     ap.add_argument('--atiranyitas-min', type=int, default=1)
     ap.add_argument('--t10-nelkul', action='store_true')
+    ap.add_argument('--wallet', choices=('on', 'off'))
+    ap.add_argument('--merokodok', choices=('on', 'off'))
     ap.add_argument('--minta')
     ap.add_argument('--most')
     a = ap.parse_args()
@@ -196,7 +247,8 @@ def main():
     alap = TESZT if a.teszt else ELES
     cfg = {'os': os.environ.get('OS_FLOTTA_BASE') or alap['os'], 'email': os.environ.get('OS_FLOTTA_EMAIL') or alap['email'],
            'jelszo': os.environ.get('OS_FLOTTA_JELSZO') or alap['jelszo'], 'store': os.environ.get('MEDUSA_STORE_BASE') or alap['store'],
-           'kulcs': os.environ.get('MEDUSA_STORE_KULCS') or ''}
+           'kulcs': os.environ.get('MEDUSA_STORE_KULCS') or '', 'kirakat': os.environ.get('KIRAKAT_BASE') or '',
+           'kirakat_hozzaferes': os.environ.get('KIRAKAT_HOZZAFERES') or ''}
     now = _time(a.most) if a.most else datetime.now(timezone.utc)
     if now is None:
         print(f'NEM MERHETO CUTOVER {cim}: a --most nem ISO ido')
@@ -214,7 +266,8 @@ def main():
         print(f'NEM MERHETO CUTOVER {cim}: a minta nem olvashato ({type(error).__name__})')
         return 2
 
-    elvart = {'unas': a.unas_import, 'keszlet': a.keszlet_kuldes, 'atiranyitas_min': a.atiranyitas_min}
+    elvart = {'unas': a.unas_import, 'keszlet': a.keszlet_kuldes, 'atiranyitas_min': a.atiranyitas_min, 'wallet': a.wallet,
+              'merokodok': a.merokodok}
     alerts, warnings, parts, t10_code = itelet(data, now, elvart)
     commit = str(((data.get('osHealth') or {}).get('application') or {}).get('commit') or '?')[:8]
     head = 'RIASZT' if alerts else 'NEM MERHETO' if t10_code == 2 else 'OK'
