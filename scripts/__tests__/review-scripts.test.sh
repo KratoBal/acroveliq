@@ -238,6 +238,15 @@ mkdir "$Z/pr-cap4"; printf 'cap PR 4 \npr: KratoBal/acropora-commerce#4\ntask_id
 check 'a cap packet whose README pr: names another repo -> 1' 1 "$(ell cap4 tsk-a APPROVE)"
 check 'one event, from the good cap packet only' "$((n + 1))" "$(events)"
 
+echo 'the live-show studio packet (barracuda 78192): pr-live<N> is KratoBal/acropora-live#N'
+mkdir "$Z/pr-live1"
+printf 'KratoBal/acropora-live#1 feat: csomag\ntask_id: tsk-a\nfej: 4444444444444444444444444444444444444444\n' > "$Z/pr-live1/README"
+cp "$Z/pr-marveen70/diff.patch" "$Z/pr-live1/diff.patch"
+check 'olvas: a live packet -> 0' 0 "$(olv live1)"
+check 'ellenoriz: a live packet -> 0' 0 "$(ell live1 tsk-a APPROVE)"
+check 'ellenoriz: a live packet names its own repo' \
+  "task-event tsk-a verdict $ACTOR  APPROVE KratoBal/acropora-live#1 pr-live1 fej 4444444444444444444444444444444444444444" "$(tail -n1 "$EV")"
+
 echo 'Barka (acrobot 60141): pr-barka<N> is KratoBal/Barka#N, b<N> is nothing'
 n="$(events)"
 mkdir "$Z/pr-barka1"
