@@ -24,6 +24,8 @@ type Setup = {
   homeBody: string
   missingBody: string
   missingStatus: number
+  /** the status of the product page /hu/termek/proba-termek (a 3xx is a redirect to elsewhere) */
+  productStatus: number
   protectedStorefront: boolean
 }
 const good = (): Setup => ({
@@ -43,6 +45,7 @@ const good = (): Setup => ({
   homeBody: '<html><script src="/_next/static/chunks/main.js"></script></html>',
   missingBody: '<html>Nem talalhato</html>',
   missingStatus: 404,
+  productStatus: 200,
   protectedStorefront: false,
 })
 let setup = good()
@@ -75,7 +78,13 @@ const handler = (req: IncomingMessage, res: ServerResponse) => {
   // the storefront side
   auths.push(req.headers.authorization)
   if (setup.protectedStorefront && !req.headers.authorization) return res.writeHead(401).end('vedett')
-  if (url === '/hu/products/k21-nincs-ilyen-termek') return res.writeHead(setup.missingStatus, setup.pageHeaders as never).end(setup.missingBody)
+  // as the storefront does (commerce next.config.js redirects, SEO P0 7d): the old /products/ path is a 301 to /termek/
+  if (url.startsWith('/hu/products/')) return res.writeHead(301, { location: url.replace('/hu/products/', '/hu/termek/') }).end()
+  if (url === '/hu/termek/k21-nincs-ilyen-termek') {
+    const h = setup.missingStatus >= 300 && setup.missingStatus < 400 ? { location: '/hu' } : setup.pageHeaders
+    return res.writeHead(setup.missingStatus, h as never).end(setup.missingBody)
+  }
+  if (url === '/hu/termek/proba-termek' && setup.productStatus !== 200) return res.writeHead(setup.productStatus, { location: '/hu' }).end()
   const h: [string, string][] = []
   for (const [k, v] of Object.entries(setup.pageHeaders)) for (const x of [v].flat()) h.push([k, x])
   for (const c of setup.cookies) h.push(['set-cookie', c])
@@ -166,7 +175,7 @@ describe('the K21 items from outside', () => {
   })
 
   it('without a publishable key the product page and the image optimizer come from the home page links', async () => {
-    const s = { ...good(), homeBody: '<a href="/hu/products/link-termek">x</a><img src="/_next/image?url=%2Fa.webp&amp;w=64&amp;q=75">' }
+    const s = { ...good(), homeBody: '<a href="/hu/termek/link-termek">x</a><img src="/_next/image?url=%2Fa.webp&amp;w=64&amp;q=75">' }
     setup = s
     methods.length = 0
     const r = await new Promise<{ code: number | null; out: string }>((resolve) =>
@@ -175,6 +184,23 @@ describe('the K21 items from outside', () => {
     expect(r.code, r.out).toBe(0)
     expect(r.out).toMatch(/^ {2}OK {7}D1 +kirakat termekoldal fejlecei/m)
     expect(r.out).toMatch(/^ {2}OK {7}D1 +kirakat kepvago fejlecei/m)
+  })
+
+  it('a redirect is not the page: a 3xx product page is D1 NEM MERT, a 3xx or non-404 missing product is not D3 OK (barracuda 77684)', async () => {
+    const product = await run({ ...good(), productStatus: 301 })
+    expect(product.out).toMatch(/NEM MERT D1 +kirakat termekoldal \| HTTP 301 -> \/hu: atiranyitas, nem a lapot merte/)
+    expect(product.out).not.toMatch(/OK {7}D1 +kirakat termekoldal/)
+    const missing = await run({ ...good(), missingStatus: 301 })
+    expect(missing.out).toMatch(/NEM MERT D3 +kirakat: nem letezo termek \| HTTP 301 -> \/hu: atiranyitas/)
+    expect((await run({ ...good(), missingStatus: 500 })).out).toMatch(/HIBA {5}D3 +kirakat: nem letezo termek \| HTTP 500, az elvart 404/)
+  })
+
+  it('a home page that links only the old /hu/products/ path gives no product page to measure', async () => {
+    setup = { ...good(), homeBody: '<a href="/hu/products/link-termek">x</a>' }
+    const r = await new Promise<{ code: number | null; out: string }>((resolve) =>
+      execFile('python3', [SCRIPT, '--kirakat', base], (error, stdout) => resolve({ code: error ? ((error as { code?: number }).code ?? 1) : 0, out: stdout })),
+    )
+    expect(r.out).toMatch(/NEM MERT D1 +kirakat termekoldal \| sem publikus kulcs, sem termek-link a kezdolapon/)
   })
 
   it('a protected storefront without access is NEM MERT, not OK; the access goes only to https, and is never printed', async () => {
