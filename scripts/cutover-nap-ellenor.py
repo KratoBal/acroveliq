@@ -109,6 +109,10 @@ def read_live(cfg, t10):
             cred = open(cfg['kirakat_hozzaferes'], encoding='utf-8').read().strip()
         except OSError as error:
             raise Unreadable(f'a kirakat hozzaferes-fajlja nem olvashato ({type(error).__name__})') from None
+        # the password travels in the header: https only (plain http only to this machine, for the tests' stand-in)
+        cim = urllib.parse.urlparse(cfg['kirakat'])
+        if cim.scheme != 'https' and cim.hostname not in ('127.0.0.1', 'localhost'):
+            raise Unreadable('a kirakat-cim nem https: a hozzaferest nyilt csatornan nem kuldom')
         auth = 'Basic ' + base64.b64encode(cred.encode('utf-8')).decode('ascii')
         body = _get(urllib.request.build_opener(), cfg['kirakat'] + '/api/health/release', {'Authorization': auth})
         data['merokodok'] = body.get('merokodok') if isinstance(body.get('merokodok'), dict) else 'regi'
@@ -201,10 +205,12 @@ def itelet(data, now, elvart):
             alerts.append(f'a Wallet be van kapcsolva, de nem kesz: appleReady {json.dumps(w.get("appleReady"))}, googleReady {json.dumps(w.get("googleReady"))}')
 
     m = data.get('merokodok')
-    if m is None:
-        parts.append('merokodok NEM MERT (nincs kirakat-cim vagy hozzaferes)')
-    elif m == 'regi':
-        parts.append('merokodok NEM MERT (a kirakat meg nem mondja)')
+    if m is None or m == 'regi':
+        why = 'nincs kirakat-cim vagy hozzaferes' if m is None else 'a kirakat meg nem mondja'
+        parts.append(f'merokodok NEM MERT ({why})')
+        # A STATED EXPECTATION CANNOT PASS UNMEASURED (barracuda, #541): a forgotten env variable would turn the T9 check green
+        if elvart.get('merokodok'):
+            alerts.append(f'a merokodok elvart allapota ({elvart["merokodok"]}) nem mert: {why}')
     else:
         set_ = [k for k in ('ga4', 'ads', 'meta') if m.get(k) is True]
         parts.append(f'merokodok {"+".join(set_) if set_ else "egyik sem"}' + (f' (elvart {elvart["merokodok"]})' if elvart.get('merokodok') else ''))

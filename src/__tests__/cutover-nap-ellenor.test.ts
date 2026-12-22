@@ -149,6 +149,13 @@ describe('the verdict on sample data', () => {
     expect(run(sample({ merokodok: { ga4: false, ads: false, meta: false } }), ['--merokodok', 'off']).code).toBe(0)
     expect(run(sample({ merokodok: { ga4: false, ads: true, meta: false } }), ['--merokodok', 'off']).code).toBe(1)
     expect(run(sample({ merokodok: 'regi' })).line).toMatch(/merokodok NEM MERT \(a kirakat meg nem mondja\)/)
+    // a stated expectation cannot pass unmeasured (barracuda, #541): no storefront, or an old one, alerts
+    const noStore = run(sample({ merokodok: null }), ['--merokodok', 'on'])
+    expect(noStore.code).toBe(1)
+    expect(noStore.out).toMatch(/a merokodok elvart allapota \(on\) nem mert: nincs kirakat-cim vagy hozzaferes/)
+    expect(run(sample({ merokodok: 'regi' }), ['--merokodok', 'on']).code).toBe(1)
+    expect(run(sample({ merokodok: null }), ['--merokodok', 'off']).code).toBe(1)
+    expect(run(sample({ merokodok: null })).code).toBe(0)
   })
 
   it('an unreadable sample is exit 2', () => {
@@ -195,7 +202,7 @@ describe('the live path against a stand-in OS and store', () => {
   afterAll(() => server.close())
 
   // execFile, not spawnSync: a synchronous child would block this process, and the stand-in server could not answer it
-  const live = () => {
+  const live = (kirakat?: string) => {
     const pw = join(dir, 'jelszo')
     const key = join(dir, 'kulcs')
     writeFileSync(pw, 'titok')
@@ -206,7 +213,7 @@ describe('the live path against a stand-in OS and store', () => {
       execFile(
         'python3',
         [SCRIPT, '--t10-nelkul'],
-        { env: { ...process.env, OS_FLOTTA_BASE: base, OS_FLOTTA_JELSZO: pw, OS_FLOTTA_EMAIL: 'flotta@example.test', MEDUSA_STORE_BASE: base, MEDUSA_STORE_KULCS: key, KIRAKAT_BASE: base, KIRAKAT_HOZZAFERES: access } },
+        { env: { ...process.env, OS_FLOTTA_BASE: base, OS_FLOTTA_JELSZO: pw, OS_FLOTTA_EMAIL: 'flotta@example.test', MEDUSA_STORE_BASE: base, MEDUSA_STORE_KULCS: key, KIRAKAT_BASE: kirakat ?? base, KIRAKAT_HOZZAFERES: access } },
         (error, stdout) => resolve({ status: error ? ((error as { code?: number }).code ?? 1) : 0, stdout }),
       ),
     )
@@ -234,6 +241,15 @@ describe('the live path against a stand-in OS and store', () => {
       /^OK CUTOVER ELES: unas-import off, keszlet-kuldes on, vetites 0 perce APPLIED, atiranyitas 2, wallet ki, merokodok ga4\+ads\+meta, T10 nem futott/,
     )
     expect(r.stdout).not.toMatch(/titkos-jelszo/)
+  })
+
+  it('the storefront access goes only to https (plain http only to this machine): a remote http address is exit 2, nothing sent', async () => {
+    loginStatus = 200
+    basics.length = 0
+    const r = await live('http://kirakat.example.test')
+    expect(r.status).toBe(2)
+    expect(r.stdout).toMatch(/^NEM MERHETO CUTOVER ELES: a kirakat-cim nem https/)
+    expect(basics).toEqual([])
   })
 
   it('a refused login is exit 2', async () => {
