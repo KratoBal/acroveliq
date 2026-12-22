@@ -17,6 +17,7 @@ const SCRIPT = join(process.cwd(), 'scripts', 'k21-kivulrol.py')
 type Setup = {
   adminStatus: number
   corsEcho: string[]
+  corsGetEcho: string[]
   backendHeaders: Record<string, string>
   pageHeaders: Record<string, string | string[]>
   cookies: string[]
@@ -28,6 +29,7 @@ type Setup = {
 const good = (): Setup => ({
   adminStatus: 404,
   corsEcho: [],
+  corsGetEcho: [],
   backendHeaders: { 'strict-transport-security': 'max-age=31536000', 'x-content-type-options': 'nosniff' },
   pageHeaders: {
     'strict-transport-security': 'max-age=31536000',
@@ -63,8 +65,10 @@ const handler = (req: IncomingMessage, res: ServerResponse) => {
     return res.writeHead(204, h).end()
   }
   if (url.startsWith('/store/products?')) {
+    const origin = req.headers.origin ? String(req.headers.origin) : ''
+    const acao: Record<string, string> = setup.corsGetEcho.includes(origin) ? { 'access-control-allow-origin': origin } : {}
     return res
-      .writeHead(200, { ...setup.backendHeaders, 'content-type': 'application/json' })
+      .writeHead(200, { ...setup.backendHeaders, ...acao, 'content-type': 'application/json' })
       .end(JSON.stringify({ products: [{ handle: 'proba-termek', thumbnail: 'https://kep.example/a.webp' }] }))
   }
   if (url.startsWith('/store/products/')) return res.writeHead(404, setup.backendHeaders).end('{"message":"not found"}')
@@ -108,18 +112,36 @@ describe('the K21 items from outside', () => {
   it('a clean pair: OK, every measured item listed, the not-measurable ones named, only GET, HEAD and OPTIONS sent', async () => {
     const r = await run(good())
     expect(r.code, r.out).toBe(0)
-    expect(r.line).toMatch(/^OK K21 KIVULROL: OK \d+, HIBA 0, NEM MERT 5 \|/)
+    expect(r.line).toMatch(/^OK K21 KIVULROL: OK \d+, HIBA 0, NEM MERT 5, INFO 0 \|/)
     for (const t of ['B1', 'B2', 'B3', 'B4', 'D1', 'D2', 'D3', 'A1', 'C']) expect(r.out).toMatch(new RegExp(`^ {2}OK {7}${t} `, 'm'))
     expect(r.out).toMatch(/NEM MERT A4 webhook kivulrol nem merheto \| a Medusa a \/hooks\/payment-re alairas nelkul is 200-at ad/)
     expect(new Set(methods)).toEqual(new Set(['GET', 'OPTIONS']))
   })
 
   it('B1 and B3: an open admin UI and an echoed foreign or localhost Origin (or *) alert', async () => {
-    expect((await run({ ...good(), adminStatus: 200 })).out).toMatch(/HIBA {5}B1 +admin felulet \/app \| HTTP 200/)
+    expect((await run({ ...good(), adminStatus: 200 })).out).toMatch(/HIBA {5}B1 +admin felulet \/app \(elvart zarva\) \| HTTP 200/)
     const localhost = await run({ ...good(), corsEcho: ['http://localhost:8000'] })
     expect(localhost.code).toBe(1)
     expect(localhost.out).toMatch(/HIBA {5}B3 +CORS \/store\/products <- http:\/\/localhost:8000/)
     expect((await run({ ...good(), corsEcho: ['*'] })).out).toMatch(/HIBA {5}B3 +CORS \/store\/products <- https:\/\/idegen\.example \| ACAO \['\*'\]/)
+  })
+
+  it('B3 also on a plain GET (no preflight); B1 against the stated decision (--admin nyitva)', async () => {
+    const getOnly = await run({ ...good(), corsGetEcho: ['http://localhost:8000'] })
+    expect(getOnly.code).toBe(1)
+    expect(getOnly.out).toMatch(/HIBA {5}B3 +CORS GET \/store\/products <- http:\/\/localhost:8000/)
+    expect(getOnly.out).toMatch(/OK {7}B3 +CORS \/store\/products <- http:\/\/localhost:8000/)
+    expect((await run({ ...good(), adminStatus: 200 }, ['--admin', 'nyitva'])).out).toMatch(/OK {7}B1 +admin felulet \/app \(elvart nyitva\) \| HTTP 200/)
+    expect((await run(good(), ['--admin', 'nyitva'])).out).toMatch(/HIBA {5}B1 +admin felulet \/app \(elvart nyitva\) \| HTTP 404/)
+  })
+
+  it('a cookie without HttpOnly is an INFO line, not counted as OK', async () => {
+    const withFlag = await run(good())
+    const without = await run({ ...good(), cookies: ['_cache_id=x; Path=/; Secure; SameSite=Lax'] })
+    const ok = (line: string) => Number(/OK (\d+),/.exec(line)![1])
+    expect(without.out).toMatch(/^ {2}INFO {5}C +suti _cache_id \(kirakat kezdolap\) HttpOnly nelkul/m)
+    expect(ok(without.line)).toBe(ok(withFlag.line))
+    expect(without.line).toMatch(/INFO [1-9]/)
   })
 
   it('B4 and D1: a missing or doubled security header, and no frame protection, alert', async () => {
