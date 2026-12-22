@@ -21,6 +21,9 @@ olvashato). A 2 nem riasztas: egy figyelo ne mondjon OK-t arra, amit nem tudott 
 AZ ELAKADT LEVELEK (GET /webshop-mail-outbox) SETTINGS_MANAGE jogot kernek, ami a flotta fiokjanak elesen nincs (acrobot 77731: a
 ket SETTINGS_MANAGE vegpont 403). Ha nem olvashato, a sor kimondja (NEM MERT: elakadt levelek), a tobbi itelet ATTOL MEG LEFUT: egy
 riasztas ezert nem vesz el egy 403 mogott. Riasztassal 1, anelkul 2 (nem 0: egy reszt nem mertunk).
+--elakadt-nelkul (acrobot 77770, B dontes): az elakadt leveleket TUDATOSAN nem olvassa (a GET el sem megy), a sor kimondja
+(KIHAGYVA: elakadt levelek), es a kilepes 0 vagy 1. Igy egy orankenti figyelo nem szokja meg a mindig szolo 2-t, es egy valodi
+olvashatatlansag (belepes, rendeleslista) tovabbra is 2. Ha a flotta fiokja olvasasi jogot kap, a kapcsolot nem kell hasznalni.
 
 RIASZT:
   1. A rendeles-visszaigazolo level failed, vagy 10 perc (LEVEL_TURES_PERC) utan sincs kint. ELESEN a "collected" (gyujtobe ment) is
@@ -105,7 +108,7 @@ def _get(opener, url, headers=None):
         raise Unreadable(f'{urllib.parse.urlparse(url).path}: {type(error).__name__}') from None
 
 
-def read_live(since):
+def read_live(since, with_outbox=True):
     """The orders of the window from the OS, their details, the stuck mails; and the Medusa order ids when the Medusa side is set."""
     try:
         password = open(PASSWORD_FILE, encoding='utf-8').read().strip()
@@ -138,7 +141,8 @@ def read_live(since):
             page_limit_hit = True
     details = {item['id']: _get(opener, f'{BASE}/webshop-orders/{urllib.parse.quote(item["id"])}') for item in items}
     try:
-        outbox = _get(opener, f'{BASE}/webshop-mail-outbox')
+        # --elakadt-nelkul: knowingly not read (no request at all), named in the line
+        outbox = _get(opener, f'{BASE}/webshop-mail-outbox') if with_outbox else {'skipped': True}
     except Unreadable as error:
         # SETTINGS_MANAGE: the fleet account lacks it live; the rest of the verdict must not be lost behind it
         outbox = {'unreadable': str(error)}
@@ -248,10 +252,11 @@ def itelet(data, now, live):
             warnings.append(f'{tag}: a dijbekero lejart')
     outbox = data.get('outbox') or {}
     counts['notMeasured'] = []
+    counts['skipped'] = ['elakadt levelek (--elakadt-nelkul)'] if outbox.get('skipped') else []
     if outbox.get('unreadable'):
         counts['notMeasured'].append(f'elakadt levelek ({outbox["unreadable"]})')
     stuck = int(outbox.get('count') or 0)
-    counts['stuck'] = stuck if not outbox.get('unreadable') else '?'
+    counts['stuck'] = '?' if outbox.get('unreadable') else '-' if outbox.get('skipped') else stuck
     if stuck > 0:
         alerts.append(f'elakadt level az OS-ben: {stuck} (Elakadt levelek, kezzel ujraprobalni)')
     medusa_ids = data.get('medusaIds')
@@ -272,9 +277,10 @@ def line(alerts, warnings, counts, hours, live):
     head = f'RIASZT T10 {where} {hours} ora: ' + '; '.join(alerts) + ' | ' if alerts else f'OK T10 {where} {hours} ora: '
     tail = f' | FIGYELEM: {"; ".join(warnings)}' if warnings else ''
     unmeasured = f' | NEM MERT: {"; ".join(counts["notMeasured"])}' if counts.get('notMeasured') else ''
+    skipped = f' | KIHAGYVA: {"; ".join(counts["skipped"])}' if counts.get('skipped') else ''
     if not alerts and unmeasured:
         head = f'NEM MERHETO T10 {where} {hours} ora (reszben): '
-    return f'{head}{facts}{tail}{unmeasured} | {NOT_COVERED}'
+    return f'{head}{facts}{tail}{unmeasured}{skipped} | {NOT_COVERED}'
 
 
 def rows(data):
@@ -293,6 +299,8 @@ def main(argv=None):
     parser.add_argument('--most', help='a "most" ISO idoponttal (csak a mintahoz)')
     parser.add_argument('--eles', action='store_true', help='eles szabalyok (a collected level hiba); alapbol a cim donti el')
     parser.add_argument('--reszletes', action='store_true')
+    parser.add_argument('--elakadt-nelkul', action='store_true',
+                        help='az elakadt leveleket tudatosan nem olvassa (a flotta fiokjanak nincs hozza joga); a sor kimondja')
     args = parser.parse_args(argv)
     now = _time(args.most) if args.most else dt.datetime.now(dt.timezone.utc)
     since = now - dt.timedelta(hours=args.orak)
@@ -302,8 +310,10 @@ def main(argv=None):
         if args.minta:
             data = json.load(open(args.minta, encoding='utf-8'))
             data['items'] = [o for o in data.get('items') or [] if (_time(o.get('createdAt')) or since) >= since]
+            if args.elakadt_nelkul:
+                data['outbox'] = {'skipped': True}
         else:
-            data = read_live(since)
+            data = read_live(since, with_outbox=not args.elakadt_nelkul)
     except Unreadable as error:
         print(f'NEM MERHETO T10 {hours} ora: {error}')
         return 2
