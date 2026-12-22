@@ -87,6 +87,9 @@ check 'ai with a clone of another repo -> refuse' 1 "$(g "$T/repo" ai 117 >/dev/
 echo 'the first customer project (acrobot 32393): pr-cap<N> is KratoBal/caparium-napplo#N'
 git init -q "$T/caprepo"; git -C "$T/caprepo" remote add origin https://github.com/KratoBal/caparium-napplo.git
 check 'cap -> KratoBal/caparium-napplo#N in pr-cap<N>' 1 "$(g "$T/caprepo" cap 3 | grep -c 'pr-cap3 pr: KratoBal/caparium-napplo#3 umask=')"
+echo 'the live-show studio (barracuda 78192): pr-live<N> is KratoBal/acropora-live#N'
+git init -q "$T/liverepo"; git -C "$T/liverepo" remote add origin https://github.com/KratoBal/acropora-live.git
+check 'live -> KratoBal/acropora-live#N in pr-live<N>' 1 "$(g "$T/liverepo" live 1 | grep -c 'pr-live1 pr: KratoBal/acropora-live#1 umask=')"
 check 'cap with a clone of another repo -> refuse' 1 "$(g "$T/repo" cap 4 >/dev/null; echo $?)"
 
 echo 'Barka (acrobot 60141): pr-barka<N> is KratoBal/Barka#N'
