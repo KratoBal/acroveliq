@@ -20,6 +20,8 @@ heartbeat-alakban: kilepesi kod es egy osszesito sor.
   A CSP-JELENTESEK szama a kirakattol jon (GET /api/csp-jelentes, commerce #1215): KIRAKAT_BASE es KIRAKAT_HOZZAFERES (a
   kirakat-vedelem `felhasznalo:jelszo` FAJLJA) mellett, ugyanazok a valtozok, mint a cutover-nap-ellenor.py-nal.
 
+  A KET TITOK (Medusa-kulcs, kirakat-hozzaferes) csak https-en megy, es atiranyitast nem kovet: egy 3xx valasz NEM MERT.
+
 KILEPES: 0 OK, 1 RIASZT, 2 nem olvashato (a bejelentkezes, a rendeleslista, a reszletek vagy a BEALLITOTT Medusa-egyeztetes nem
 olvashato). A 2 nem riasztas: egy figyelo ne mondjon OK-t arra, amit nem tudott elolvasni.
 AZ ELAKADT LEVELEK SZAMA a GET /health/webshop-mail-outbox `stuck` mezoje (acropora-os #3645), a flotta fiokjanak jogaval. Regebbi
@@ -69,6 +71,7 @@ import http.cookiejar
 import json
 import math
 import os
+import re
 import sys
 import urllib.error
 import urllib.parse
@@ -90,6 +93,10 @@ KARTYA_TURES_PERC = 30  # minutes a card payment may wait for the customer's 3DS
 CLOSED_UNPAID = ('closed_unsuccessfully', 'canceled')  # a lost or canceled order: its payment ending is expected, no alert
 FIZETES_TURES_PERC = 30  # minutes a checkout may take between the held card and its order
 FIZETES_ORAK_MAX = 168  # the shop's own limit for the window of the payments without an order
+FIZETES_A_SORBAN = 5  # so many payments are written out one by one, the rest is a number
+CSP_DIRECTIVES = frozenset((
+    'default-src script-src script-src-elem script-src-attr style-src style-src-elem style-src-attr img-src font-src connect-src '
+    'media-src object-src frame-src child-src worker-src manifest-src form-action frame-ancestors base-uri').split())
 KIRAKAT_BASE = os.environ.get('KIRAKAT_BASE') or ''
 KIRAKAT_ACCESS_FILE = os.environ.get('KIRAKAT_HOZZAFERES') or ''
 
@@ -100,6 +107,14 @@ class Unreadable(Exception):
     def __init__(self, message, status=None):
         super().__init__(message)
         self.status = status
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A request that carries a secret follows no redirect: urllib would take the Authorization header to the new address, whatever it
+    is (measured by barracuda, #552). A 3xx becomes an HTTP error, so the answer counts as unreadable."""
+
+    def redirect_request(self, *args, **kwargs):
+        return None
 
 
 def _time(text):
@@ -162,9 +177,30 @@ def read_live(since, hours, with_outbox=True):
     # --elakadt-nelkul: knowingly not read (no request at all), named in the line
     outbox = read_outbox(opener) if with_outbox else {'skipped': True}
     return {'items': items, 'details': details, 'outbox': outbox, 'truncated': truncated, 'pageLimitHit': page_limit_hit,
-            'medusaIds': read_medusa(since) if MEDUSA_BASE else None,
+            'hours': hours, 'medusaIds': read_medusa(since) if MEDUSA_BASE else None,
             'unmatched': read_unmatched(hours) if MEDUSA_BASE else None,
             'csp': read_csp() if KIRAKAT_BASE and KIRAKAT_ACCESS_FILE else None}
+
+
+def _minute(text):
+    """A time from an answer, as this script writes it: what is not a time never reaches the line."""
+    at = _time(text)
+    return at.astimezone(dt.timezone.utc).strftime('%Y-%m-%dT%H:%MZ') if at else 'ismeretlen idopont'
+
+
+def _directives(names):
+    """The blocked directives for the line, from the closed list only. Anybody can send a CSP report and an agent reads the line, so a
+    name that is not a real directive is never printed: it is counted as egyeb (barracuda, #552)."""
+    known = sorted(k for k in names if k in CSP_DIRECTIVES)
+    other = sum(_count(n) or 0 for k, n in names.items() if k not in CSP_DIRECTIVES)
+    return ', '.join(known + ([f'egyeb nev alatt {other}'] if other else [])) or '?'
+
+
+def _money(payment):
+    amount, currency = payment.get('amount'), str(payment.get('currency') or '').upper()
+    if isinstance(amount, bool) or not isinstance(amount, (int, float)):
+        return 'ismeretlen osszeg'
+    return f'{amount} {currency if re.fullmatch("[A-Z]{3}", currency) else "?"}'
 
 
 def _count(value):
@@ -190,6 +226,14 @@ def read_outbox(opener):
     return {'unreadable': f'{path}: nincs {field} a valaszban'} if n is None else {'count': n}
 
 
+def _get_with_secret(base, path, auth):
+    """A GET with a secret in its header: https only (plain http only to this machine, for the tests' stand-in), and no redirect."""
+    where = urllib.parse.urlparse(base)
+    if where.scheme != 'https' and where.hostname not in ('127.0.0.1', 'localhost'):
+        raise Unreadable(f'{urllib.parse.urlparse(path).path}: a cim nem https, a titkot nyilt csatornan nem kuldom')
+    return _get(urllib.request.build_opener(NoRedirect), base + path, auth)
+
+
 def _medusa_auth():
     """The secret key goes as the Basic user, never printed."""
     try:
@@ -205,11 +249,11 @@ def read_unmatched(hours):
     query = urllib.parse.urlencode({'hours': window, 'grace_minutes': FIZETES_TURES_PERC})
     path = '/admin/stripe-settlement/unmatched-payments'
     try:
-        body = _get(urllib.request.build_opener(), f'{MEDUSA_BASE}{path}?{query}', _medusa_auth())
+        body = _get_with_secret(MEDUSA_BASE, f'{path}?{query}', _medusa_auth())
     except Unreadable as error:
         return {'old': True} if error.status == 404 else {'unreadable': str(error)}
     found, unread = body.get('unmatched') if isinstance(body, dict) else None, _count(body.get('unread')) if isinstance(body, dict) else None
-    if not isinstance(found, list) or unread is None or not isinstance(body.get('truncated'), bool):
+    if not isinstance(found, list) or not all(isinstance(p, dict) for p in found) or unread is None or not isinstance(body.get('truncated'), bool):
         return {'unreadable': f'{path}: a valasz alakja ismeretlen'}
     return {'found': [{'status': p.get('status'), 'at': p.get('session_created_at'), 'amount': p.get('amount'), 'currency': p.get('currency')} for p in found],
             'unread': unread, 'truncated': body['truncated']}
@@ -217,17 +261,13 @@ def read_unmatched(hours):
 
 def read_csp():
     """How many CSP reports the storefront received since it started (commerce #1215). An older storefront only accepts them (405)."""
-    where = urllib.parse.urlparse(KIRAKAT_BASE)
-    # the password travels in the header: https only (plain http only to this machine, for the tests' stand-in)
-    if where.scheme != 'https' and where.hostname not in ('127.0.0.1', 'localhost'):
-        return {'unreadable': 'a kirakat-cim nem https'}
     try:
         cred = open(KIRAKAT_ACCESS_FILE, encoding='utf-8').read().strip()
     except OSError as error:
         return {'unreadable': f'a kirakat hozzaferes-fajlja nem olvashato ({type(error).__name__})'}
     auth = {'Authorization': 'Basic ' + base64.b64encode(cred.encode('utf-8')).decode('ascii')}
     try:
-        body = _get(urllib.request.build_opener(), KIRAKAT_BASE + '/api/csp-jelentes', auth)
+        body = _get_with_secret(KIRAKAT_BASE, '/api/csp-jelentes', auth)
     except Unreadable as error:
         return {'old': True} if error.status in (404, 405) else {'unreadable': str(error)}
     side = {k: body.get(k) if isinstance(body, dict) and isinstance(body.get(k), dict) else {} for k in ('enforced', 'report_only')}
@@ -235,17 +275,16 @@ def read_csp():
     if enforced is None or report_only is None:
         return {'unreadable': '/api/csp-jelentes: a valasz alakja ismeretlen'}
     names = side['enforced'].get('by_directive')
-    return {'enforced': enforced, 'reportOnly': report_only, 'since': body.get('since'), 'enforcedBy': sorted(names) if isinstance(names, dict) else []}
+    return {'enforced': enforced, 'reportOnly': report_only, 'since': body.get('since'), 'enforcedBy': names if isinstance(names, dict) else {}}
 
 
 def read_medusa(since):
     """The ids of the Medusa orders created in the window (the shop's own count)."""
     auth = _medusa_auth()
-    opener = urllib.request.build_opener()
     ids, offset = [], 0
     while True:
         query = urllib.parse.urlencode({'created_at[$gte]': since.isoformat(), 'fields': 'id', 'limit': 100, 'offset': offset})
-        body = _get(opener, f'{MEDUSA_BASE}/admin/orders?{query}', auth)
+        body = _get_with_secret(MEDUSA_BASE, f'/admin/orders?{query}', auth)
         orders = body.get('orders') or []
         ids.extend(o.get('id') for o in orders if o.get('id'))
         offset += len(orders)
@@ -351,10 +390,12 @@ def itelet(data, now, live):
         counts['notMeasured'].append(f'rendeles nelkuli fizetes ({unmatched["unreadable"]})')
     else:
         found = unmatched['found']
-        counts['unmatched'] = len(found)
-        for p in found:
-            alerts.append(f'rendeles nelkuli fizetes: {p.get("amount")} {str(p.get("currency") or "").upper()} '
-                          f'{"terhelve" if p.get("status") == "succeeded" else "zarolva"}, a kosar fizetese {str(p.get("at"))[:16]}Z-kor indult (a Stripe-ban keresni)')
+        counts['unmatched'] = f'{len(found)}' + (f' (csak az utolso {FIZETES_ORAK_MAX} ora)' if data.get('hours', 0) > FIZETES_ORAK_MAX else '')
+        for p in found[:FIZETES_A_SORBAN]:
+            alerts.append(f'rendeles nelkuli fizetes: {_money(p)} '
+                          f'{"terhelve" if p.get("status") == "succeeded" else "zarolva"}, a kosar fizetesenek kezdete {_minute(p.get("at"))} (a Stripe-ban keresni)')
+        if len(found) > FIZETES_A_SORBAN:
+            alerts.append(f'es meg {len(found) - FIZETES_A_SORBAN} rendeles nelkuli fizetes')
         if unmatched['unread'] or unmatched['truncated']:
             why = ([f'{unmatched["unread"]} fizetesre nem jott valasz'] if unmatched['unread'] else []) + (['a lista korlatba utkozott'] if unmatched['truncated'] else [])
             counts['notMeasured'].append(f'rendeles nelkuli fizetes egy resze ({", ".join(why)})')
@@ -364,9 +405,9 @@ def itelet(data, now, live):
     elif csp.get('unreadable'):
         counts['notMeasured'].append(f'CSP-jelentesek ({csp["unreadable"]})')
     else:
-        counts['csp'] = f'CSP-jelentes {csp["enforced"]} letiltott, {csp["reportOnly"]} csak jelentett ({str(csp.get("since"))[:16]}Z ota)'
+        counts['csp'] = f'CSP-jelentes {csp["enforced"]} letiltott, {csp["reportOnly"]} csak jelentett ({_minute(csp.get("since"))} ota)'
         if csp['enforced']:
-            warnings.append(f'a kirakat CSP-szabalya letiltott valamit ({", ".join(csp.get("enforcedBy") or []) or "?"}): a reszlet a kirakat naplojaban')
+            warnings.append(f'a kirakat CSP-szabalya letiltott valamit ({_directives(csp.get("enforcedBy") or {})}): a reszlet a kirakat naplojaban')
     medusa_ids = data.get('medusaIds')
     if medusa_ids is not None:
         os_ids = {item.get('id') for item in data.get('items') or []}
@@ -423,6 +464,7 @@ def main(argv=None):
         if args.minta:
             data = json.load(open(args.minta, encoding='utf-8'))
             data['items'] = [o for o in data.get('items') or [] if (_time(o.get('createdAt')) or since) >= since]
+            data['hours'] = args.orak
             if args.elakadt_nelkul:
                 data['outbox'] = {'skipped': True}
         else:

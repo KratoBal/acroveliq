@@ -71,6 +71,14 @@ class Unreadable(Exception):
     pass
 
 
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A request that carries a secret follows no redirect: urllib would take the Authorization header to the new address, whatever it
+    is (measured by barracuda, #552). A 3xx becomes an HTTP error, so the answer counts as unreadable."""
+
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
 def _time(text):
     if not isinstance(text, str):
         return None
@@ -125,10 +133,10 @@ def read_live(cfg, t10):
         if cim.scheme != 'https' and cim.hostname not in ('127.0.0.1', 'localhost'):
             raise Unreadable('a kirakat-cim nem https: a hozzaferest nyilt csatornan nem kuldom')
         auth = 'Basic ' + base64.b64encode(cred.encode('utf-8')).decode('ascii')
-        body = _get(urllib.request.build_opener(), cfg['kirakat'] + '/api/health/release', {'Authorization': auth})
+        body = _get(urllib.request.build_opener(NoRedirect), cfg['kirakat'] + '/api/health/release', {'Authorization': auth})
         data['merokodok'] = body.get('merokodok') if isinstance(body.get('merokodok'), dict) else 'regi'
         # E6: the unfilled legal texts (commerce #1195); an older storefront does not say it
-        body = _get(urllib.request.build_opener(), cfg['kirakat'] + '/api/health/lablec-szovegek', {'Authorization': auth})
+        body = _get(urllib.request.build_opener(NoRedirect), cfg['kirakat'] + '/api/health/lablec-szovegek', {'Authorization': auth})
         n = body.get('legal_placeholder_count')
         data['jogiHelyorzo'] = n if isinstance(n, int) and not isinstance(n, bool) else 'regi'
 
