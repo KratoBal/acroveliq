@@ -5,7 +5,8 @@
 // start before 10 continuous minutes above 2.5 GB, or of an agent it did not stop; a start that is fresh; the token on
 // a command line; a dry run that calls the API or changes the list; a failed start of an agent somebody else started
 // blocking the others; a container at its own limit on a host with free memory seen as "plenty"; its file cache counted
-// as used; a second run working beside the first.
+// as used; a second run working beside the first; an agent
+// lost from the list because its stop, or the diary, did not answer in time; a silent panel that ends the run.
 import { describe, it, expect, afterAll } from 'vitest'
 import { spawn, spawnSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -33,8 +34,8 @@ function tree(panes: Record<string, string>) {
     writeFileSync(join(dir, 'scripts', name), body)
     chmodSync(join(dir, 'scripts', name), 0o755)
   }
-  put('agent-pane.sh', `#!/usr/bin/env bash\n[ -f '${dir}/panes/'"$1" ] || exit 1\ncat '${dir}/panes/'"$1"\n`)
-  put('daily-log.sh', `#!/usr/bin/env bash\nprintf '%s|%s|%s\\n' "$1" "$2" "$3" >> '${dir}/daily.txt'\n`)
+  put('agent-pane.sh', `#!/usr/bin/env bash\n[ "$FAKE_SLOW" = "pane:$1" ] && exec sleep 5\n[ -f '${dir}/panes/'"$1" ] || exit 1\ncat '${dir}/panes/'"$1"\n`)
+  put('daily-log.sh', `#!/usr/bin/env bash\n[ "$FAKE_SLOW" = daily ] && exec sleep 5\nprintf '%s|%s|%s\\n' "$1" "$2" "$3" >> '${dir}/daily.txt'\n`)
   // the fake API: records the call (argv and the header read from stdin); a stop takes the agent's panel away, a start
   // brings back an idle one; FAKE_CODE overrides the answer
   put(
@@ -42,9 +43,9 @@ function tree(panes: Record<string, string>) {
     `#!/usr/bin/env bash\nurl="\${@: -1}"\nhdr=$(cat)\nprintf '%s ## %s\\n' "$*" "$hdr" >> '${dir}/calls.txt'\n` +
       `agent=$(basename "$(dirname "$url")"); verb=$(basename "$url")\n` +
       `code="\${FAKE_CODE:-200}"\nif [ "$code" = 200 ]; then [ "$verb" = stop ] && rm -f '${dir}/panes/'"$agent"; [ "$verb" = start ] && printf '%s' '${IDLE}' > '${dir}/panes/'"$agent"; fi\n` +
-      `printf '%s' "$code"\n`,
+      `[ "$FAKE_SLOW" = curl ] && exec sleep 5\nprintf '%s' "$code"\n`,
   )
-  const run = (o: { availMb: number; now: number; pswpin?: number; dry?: boolean; code?: string; cgroup?: { max: string; currentMb: number; fileMb: number } }) => {
+  const run = (o: { availMb: number; now: number; pswpin?: number; dry?: boolean; code?: string; cgroup?: { max: string; currentMb: number; fileMb: number }; slow?: 'pane:korall' | 'curl' | 'daily' }) => {
     const cg = join(dir, 'cgroup')
     rmSync(cg, { recursive: true, force: true })
     if (o.cgroup) {
@@ -65,6 +66,9 @@ function tree(panes: Record<string, string>) {
         MEMORIA_OR_NOW: String(o.now),
         MEMORIA_OR_CURL: join(dir, 'scripts', 'curl'),
         MEMORIA_OR_DRY_RUN: o.dry ? 'on' : '',
+        MEMORIA_OR_PANE_WAIT_S: '0.7',
+        MEMORIA_OR_API_WAIT_S: '0.7',
+        FAKE_SLOW: o.slow ?? '',
         FAKE_CODE: o.code ?? '200',
       },
       encoding: 'utf-8',
@@ -196,6 +200,35 @@ describe('memoria-or', () => {
       code: 0,
       verbs: [],
       state: false,
+    })
+  })
+
+  it('MEMORIA-OR-SILENT-PANEL: a panel that does not answer is skipped and the next idle agent is stopped', () => {
+    const t = tree({ korall: IDLE, polip: IDLE })
+    const out = t.run({ availMb: 500, now: T0, slow: 'pane:korall' })
+    expect({ code: out.status, verbs: t.verbs(), stopped: t.stopped() }, 'MEMORIA-OR-SILENT-PANEL').toEqual({
+      code: 0,
+      verbs: ['polip/stop'],
+      stopped: ['polip'],
+    })
+  })
+
+  it('MEMORIA-OR-LATE-STOP: a stop that happens but answers too late is on the list, and the agent comes back', () => {
+    const t = tree({ korall: IDLE })
+    const out = t.run({ availMb: 500, now: T0, slow: 'curl' })
+    expect({ code: out.status, stopped: t.stopped() }, 'MEMORIA-OR-LATE-STOP').toEqual({ code: 0, stopped: ['korall'] })
+    t.run({ availMb: 3000, now: T0 + 60 })
+    t.run({ availMb: 3000, now: T0 + 660 })
+    expect({ verbs: t.verbs(), stopped: t.stopped() }, 'MEMORIA-OR-LATE-STOP-BACK').toEqual({ verbs: ['korall/stop', 'korall/start'], stopped: [] })
+  })
+
+  it('MEMORIA-OR-SILENT-DIARY: a diary that does not answer does not lose who was stopped', () => {
+    const t = tree({ korall: IDLE })
+    const out = t.run({ availMb: 500, now: T0, slow: 'daily' })
+    expect({ code: out.status, verbs: t.verbs(), stopped: t.stopped() }, 'MEMORIA-OR-SILENT-DIARY').toEqual({
+      code: 0,
+      verbs: ['korall/stop'],
+      stopped: ['korall'],
     })
   })
 })
