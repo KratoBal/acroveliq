@@ -9,13 +9,18 @@ egy futtaton kivul inditott 3 GB-os tsc hat claude munkamenet mellett. 2026-10-2
 A futtat zarja csak sorba allit, a memoriat nem vedi.
 
 WHAT IT DOES, one step per run (a step changes the memory, the next run measures again):
-  PRESSURE = MemAvailable < 1 GB, or the swap-in rate above 2500 pages/s on two runs in a row (sustained).
+  PRESSURE = available memory < 1 GB, or the swap-in rate above 2500 pages/s on two runs in a row (sustained).
+    AVAILABLE is the smaller of the host's MemAvailable and the container's own room (cgroup memory.max minus what is
+    used and cannot be given back). Measured 2026-12-23 23:39-23:48: the container stood still at its 8 GB limit, the
+    external watcher mailed Balazs, and this guard saw a host with gigabytes free: /proc/meminfo is the HOST's.
+    A run that finds the previous one still working leaves at once, and a panel that does not answer in 30 s is
+    skipped: that night the runs piled up and died on korall's panel, so nobody was stopped.
     Under pressure it stops ONE idle agent, lowest priority first (korall, polip, picasso, barracuda, murena,
     nautilus; never acrobot), through the dashboard (POST /api/agents/<name>/stop, acrobot's token: the access
     matrix's agent-lifecycle group already grants the main agent this). IDLE is what the panel says: the idle footer
     and no busy marker (a turn, a token counter, a still-running shell). A panel without the footer is a modal (a
     permission prompt): never stopped. An agent it cannot reach is skipped.
-  RECOVERED = MemAvailable > 2.5 GB, continuously for 10 minutes. Then it starts back ONE agent IT stopped
+  RECOVERED = available > 2.5 GB, continuously for 10 minutes. Then it starts back ONE agent IT stopped
     (POST /start, not fresh: the agent continues its conversation), the highest priority first, and only those; and
     the clock starts again: the next start needs another 10 measured minutes (barracuda 44438: a resumed session loads
     its whole conversation, so one start a minute would bring the peak back and stop somebody again).
@@ -24,11 +29,12 @@ message: a message would wake a language-model turn under memory pressure). Idem
 by it is not stopped again; one it did not stop is never started.
 MEMORIA_OR_DRY_RUN=on: it measures and says what it would do, and touches neither an agent nor the state's list.
 
-The test hands in a fake tree and a fake /proc (MEMORIA_OR_ROOT, MEMORIA_OR_MEMINFO, MEMORIA_OR_VMSTAT,
+The test hands in a fake tree and a fake /proc (MEMORIA_OR_ROOT, MEMORIA_OR_MEMINFO, MEMORIA_OR_VMSTAT, MEMORIA_OR_CGROUP,
 MEMORIA_OR_NOW, MEMORIA_OR_CURL); in production all are empty.
 """
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import re
@@ -39,6 +45,7 @@ import time
 ROOT = os.environ.get("MEMORIA_OR_ROOT") or "/home/marveen/marveen"
 MEMINFO = os.environ.get("MEMORIA_OR_MEMINFO") or "/proc/meminfo"
 VMSTAT = os.environ.get("MEMORIA_OR_VMSTAT") or "/proc/vmstat"
+CGROUP = os.environ.get("MEMORIA_OR_CGROUP") or "/sys/fs/cgroup"
 CURL = os.environ.get("MEMORIA_OR_CURL") or "curl"
 API = os.environ.get("MEMORIA_OR_API") or "http://localhost:3420"
 STATE = os.path.join(ROOT, "store", "memoria-or.state")
@@ -74,6 +81,23 @@ def read_kv(path: str, sep: str) -> dict[str, int]:
     return out
 
 
+def container_available_kb() -> int | None:
+    """What the container can still take before its own limit, in kB; None without a cgroup v2 limit. File cache and
+    reclaimable slab are given back under pressure, so they count as room; shared memory is in "file" but is not."""
+    try:
+        with open(os.path.join(CGROUP, "memory.max"), encoding="utf-8") as fh:
+            limit = fh.read().strip()
+        with open(os.path.join(CGROUP, "memory.current"), encoding="utf-8") as fh:
+            current = int(fh.read())
+        stat = read_kv(os.path.join(CGROUP, "memory.stat"), " ")
+    except (OSError, ValueError):
+        return None
+    if not limit.isdigit():
+        return None  # "max": no limit
+    reclaimable = stat.get("file", 0) - stat.get("shmem", 0) + stat.get("slab_reclaimable", 0)
+    return max(0, int(limit) - current + reclaimable) // 1024
+
+
 def load_state() -> dict:
     try:
         with open(STATE, encoding="utf-8") as fh:
@@ -92,8 +116,11 @@ def save_state(state: dict) -> None:
 
 def pane_state(agent: str) -> str:
     """idle | busy | modal | unreachable, from the agent's panel as agent-pane.sh reads it."""
-    result = subprocess.run(["bash", os.path.join(ROOT, "scripts", "agent-pane.sh"), agent],
-                            capture_output=True, text=True, timeout=30)
+    try:
+        result = subprocess.run(["bash", os.path.join(ROOT, "scripts", "agent-pane.sh"), agent],
+                                capture_output=True, text=True, timeout=30)
+    except subprocess.TimeoutExpired:
+        return "unreachable"
     if result.returncode != 0:
         return "unreachable"
     pane = "\n".join(result.stdout.splitlines()[-25:])
@@ -115,10 +142,14 @@ def lifecycle(agent: str, action: str) -> bool:
     except OSError:
         print(f"FAIL: no readable token ({TOKEN})")
         return False
-    result = subprocess.run(
-        [CURL, "-s", "-o", "/dev/null", "-w", "%{http_code}", "-X", "POST", "-H", "@-",
-         "-H", "Content-Type: application/json", "--data", "{}", f"{API}/api/agents/{agent}/{action}"],
-        input=f"Authorization: Bearer {token}\n", capture_output=True, text=True, timeout=60)
+    try:
+        result = subprocess.run(
+            [CURL, "-s", "-o", "/dev/null", "-w", "%{http_code}", "-X", "POST", "-H", "@-",
+             "-H", "Content-Type: application/json", "--data", "{}", f"{API}/api/agents/{agent}/{action}"],
+            input=f"Authorization: Bearer {token}\n", capture_output=True, text=True, timeout=60)
+    except subprocess.TimeoutExpired:
+        print(f"FAIL: {action} {agent} did not answer in 60 s")
+        return False
     code = result.stdout.strip()
     ok = result.returncode == 0 and code.startswith("2")
     if not ok:
@@ -132,12 +163,23 @@ def daily_line(text: str) -> None:
 
 
 def main() -> int:
+    # one run at a time: under pressure a run can outlive its minute, and two runs overwrite each other's state
+    lock = open(STATE + ".lock", "w", encoding="utf-8")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        print("az elozo kor meg fut, ez a kor kilep")
+        return 0
     t = now()
     mem = read_kv(MEMINFO, ":")
     available = mem.get("MemAvailable")
     if available is None:
         print("FAIL: no MemAvailable in", MEMINFO)
         return 1
+    source = "MemAvailable"
+    container = container_available_kb()
+    if container is not None and container < available:
+        available, source = container, "a kontener szabad memoriaja"
     swapin = read_kv(VMSTAT, " ").get("pswpin")
     state = load_state()
     stopped: list[str] = [a for a in state.get("stopped", []) if a in PRIORITY]
@@ -152,7 +194,7 @@ def main() -> int:
         state["swap"] = {"pswpin": swapin, "t": t, "hot": hot}
 
     mb = available // 1024
-    measured = f"MemAvailable {mb} MB" + (f", swap-in {rate:.0f} lap/s" if rate is not None else "")
+    measured = f"{source} {mb} MB" + (f", swap-in {rate:.0f} lap/s" if rate is not None else "")
     pressure = available < LOW_KB or hot >= 2
     action = None
 

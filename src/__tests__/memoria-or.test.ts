@@ -4,9 +4,10 @@
 // of memory, or none under pressure (low MemAvailable, or a swap-in rate sustained over two runs, not one spike); a
 // start before 10 continuous minutes above 2.5 GB, or of an agent it did not stop; a start that is fresh; the token on
 // a command line; a dry run that calls the API or changes the list; a failed start of an agent somebody else started
-// blocking the others.
+// blocking the others; a container at its own limit on a host with free memory seen as "plenty"; its file cache counted
+// as used; a second run working beside the first.
 import { describe, it, expect, afterAll } from 'vitest'
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -43,7 +44,15 @@ function tree(panes: Record<string, string>) {
       `code="\${FAKE_CODE:-200}"\nif [ "$code" = 200 ]; then [ "$verb" = stop ] && rm -f '${dir}/panes/'"$agent"; [ "$verb" = start ] && printf '%s' '${IDLE}' > '${dir}/panes/'"$agent"; fi\n` +
       `printf '%s' "$code"\n`,
   )
-  const run = (o: { availMb: number; now: number; pswpin?: number; dry?: boolean; code?: string }) => {
+  const run = (o: { availMb: number; now: number; pswpin?: number; dry?: boolean; code?: string; cgroup?: { max: string; currentMb: number; fileMb: number } }) => {
+    const cg = join(dir, 'cgroup')
+    rmSync(cg, { recursive: true, force: true })
+    if (o.cgroup) {
+      mkdirSync(cg)
+      writeFileSync(join(cg, 'memory.max'), `${o.cgroup.max}\n`)
+      writeFileSync(join(cg, 'memory.current'), `${o.cgroup.currentMb * 1048576}\n`)
+      writeFileSync(join(cg, 'memory.stat'), `anon 1\nfile ${o.cgroup.fileMb * 1048576}\nshmem 0\nslab_reclaimable 0\n`)
+    }
     writeFileSync(join(dir, 'proc/meminfo'), `MemTotal:        8000000 kB\nMemAvailable:    ${o.availMb * 1024} kB\n`)
     writeFileSync(join(dir, 'proc/vmstat'), `pgpgin 1\npswpin ${o.pswpin ?? 0}\npswpout 0\n`)
     return spawnSync('python3', [SCRIPT], {
@@ -52,6 +61,7 @@ function tree(panes: Record<string, string>) {
         MEMORIA_OR_ROOT: dir,
         MEMORIA_OR_MEMINFO: join(dir, 'proc/meminfo'),
         MEMORIA_OR_VMSTAT: join(dir, 'proc/vmstat'),
+        MEMORIA_OR_CGROUP: cg,
         MEMORIA_OR_NOW: String(o.now),
         MEMORIA_OR_CURL: join(dir, 'scripts', 'curl'),
         MEMORIA_OR_DRY_RUN: o.dry ? 'on' : '',
@@ -66,7 +76,7 @@ function tree(panes: Record<string, string>) {
   const daily = () => (existsSync(join(dir, 'daily.txt')) ? readFileSync(join(dir, 'daily.txt'), 'utf-8').trim().split('\n') : [])
   const stopped = () => JSON.parse(readFileSync(join(dir, 'store/memoria-or.state'), 'utf-8')).stopped
   const setPane = (agent: string, pane: string) => writeFileSync(join(dir, 'panes', agent), pane)
-  return { run, calls, verbs, daily, stopped, setPane }
+  return { dir, run, calls, verbs, daily, stopped, setPane }
 }
 
 const T0 = 1_793_960_000
@@ -159,5 +169,33 @@ describe('memoria-or', () => {
       { starts: t.verbs().filter((v) => v.endsWith('/start')).length, stopped: t.stopped(), said: t.daily().filter((l) => l.includes('otodszor')).length },
       'MEMORIA-OR-START-FAILING',
     ).toEqual({ starts: 6, stopped: ['korall'], said: 1 })
+  })
+
+  it('MEMORIA-OR-CONTAINER: the container at its own limit is pressure although the host has memory; its file cache is room, "max" is no limit', () => {
+    const GB8 = String(8 * 1024 ** 3)
+    const t = tree({ korall: IDLE })
+    // full of file cache: given back when needed, not pressure
+    t.run({ availMb: 9500, now: T0, cgroup: { max: GB8, currentMb: 8100, fileMb: 5000 } })
+    t.run({ availMb: 9500, now: T0 + 60, cgroup: { max: 'max', currentMb: 8100, fileMb: 100 } })
+    expect(t.verbs(), 'MEMORIA-OR-CONTAINER-CACHE').toEqual([])
+    const out = t.run({ availMb: 9500, now: T0 + 120, cgroup: { max: GB8, currentMb: 8100, fileMb: 100 } })
+    expect({ verbs: t.verbs(), said: out.stdout.includes('a kontener szabad memoriaja 192 MB') }, 'MEMORIA-OR-CONTAINER').toEqual({
+      verbs: ['korall/stop'],
+      said: true,
+    })
+  })
+
+  it('MEMORIA-OR-ONE-RUN: a run beside a run that still works leaves without touching anything', async () => {
+    const t = tree({ korall: IDLE })
+    const lock = join(t.dir, 'store/memoria-or.state.lock')
+    const holder = spawn('python3', ['-c', `import fcntl,time\nf=open(${JSON.stringify(lock)},"w")\nfcntl.flock(f,fcntl.LOCK_EX)\nprint("held",flush=True)\ntime.sleep(60)`])
+    await new Promise((done) => holder.stdout.once('data', done))
+    const out = t.run({ availMb: 500, now: T0 })
+    holder.kill()
+    expect({ code: out.status, verbs: t.verbs(), state: existsSync(join(t.dir, 'store/memoria-or.state')) }, 'MEMORIA-OR-ONE-RUN').toEqual({
+      code: 0,
+      verbs: [],
+      state: false,
+    })
   })
 })
