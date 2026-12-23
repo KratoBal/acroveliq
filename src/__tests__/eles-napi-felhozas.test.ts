@@ -207,7 +207,7 @@ describe('eles-napi-felhozas.sh', () => {
     if (w.accepted) writeFileSync(join(allapot, 'kapcsolo-elfogadva.txt'), w.accepted.map((l) => `${l}\n`).join(''))
     if (w.reviewed) writeFileSync(join(allapot, 'migracio-atnezve.txt'), w.reviewed.map((l) => `${l}\n`).join(''))
     const savedMedusa = w.savedMedusa === undefined ? '1|2026-09-04T16:02:00.000' : w.savedMedusa
-    if (savedMedusa) writeFileSync(join(allapot, 'medusa-ref.txt'), `${savedMedusa}\n`)
+    if (savedMedusa !== null) writeFileSync(join(allapot, 'medusa-ref.txt'), `${savedMedusa}\n`)
     if (w.projection !== undefined) writeFileSync(join(allapot, 'vetites-elfogadva.txt'), w.projection)
 
     const bin = join(dir, 'bin')
@@ -424,7 +424,7 @@ exit 0
 
   it('ELES-FELHOZAS-MEDUSA: more MEDUSA rows or a later lastSyncedAt in production stops; the same or fewer passes and is saved', () => {
     const was = '1|2026-09-04T16:02:00.000'
-    const how = ' (folyamatos vetites elfogadasa: a dontes sora uzenet-azonositoval a store/eles-felhozas/vetites-elfogadva.txt fajlba)'
+    const how = " (folyamatos vetites elfogadasa: 'VETITES <dontes, az uzenet azonositojaval>' sor a store/eles-felhozas/vetites-elfogadva.txt fajlba; visszavonni a sor torlesevel vagy # jellel az elejen lehet)"
     const fewer = run({ medusa: '0|-' })
     const first = run({ savedMedusa: null })
     expect(
@@ -458,17 +458,20 @@ exit 0
   // AN ACCEPTED, CONTINUOUS PROJECTION (2026-12-23, task t-20261223-kiadas-kapu-vetites): the live OS projects into the new shop on a
   // schedule, so the rows grow every night; store/eles-felhozas/vetites-elfogadva.txt holds the decision. WHAT TURNS IT RED: an
   // accepted growth stopping, or passing without saving the new state or without naming the decision in the log; an empty or blank
-  // file, or a line with no message id, passing (or saving the new state); the acceptance covering a missing saved state; the
-  // accepted-projection line logged when nothing grew.
-  it('ELES-FELHOZAS-VETITES-ELFOGADVA: an accepted projection passes, saves and is logged; no decision with a message id stops as before', () => {
+  // file, a line with no message id, a commented-out line, a revoking note or another first word passing (or saving the new state);
+  // the acceptance covering a missing saved state; the accepted-projection line logged when nothing grew.
+  it('ELES-FELHOZAS-VETITES-ELFOGADVA: an accepted projection passes, saves and is logged; anything but a VETITES line with a message id stops', () => {
     const was = '1|2026-09-04T16:02:00.000'
     const grown = '700|2026-12-24T04:00:00.000'
-    const line = 'Balazs, az uj bolt vetitese mehet, msg 1584977123465240718'
+    const decision = 'Balazs, az uj bolt vetitese mehet, msg 1584977123465240718'
+    const line = `VETITES\t${decision}`
     const saved = (r: ReturnType<typeof run>) => readFileSync(join(r.allapot, 'medusa-ref.txt'), 'utf-8')
     const logged = (r: ReturnType<typeof run>) => r.log.includes(`vetites elfogadva: ExternalReference MEDUSA ${was} -> `)
     const shape = (r: ReturnType<typeof run>) => ({ code: r.code, saved: saved(r), logged: logged(r) })
     const live = run({ live: true, projection: `${line}\n`, medusa: grown })
-    const noId = run({ projection: 'Balazs mondta, 1584\n', medusa: grown })
+    const noId = run({ projection: 'VETITES Balazs mondta, 1584\n', medusa: grown })
+    const refusedFor = (text: string) => shape(run({ projection: `${text}\n`, medusa: grown }))
+    const refused = { code: 1, saved: `${was}\n`, logged: false }
     expect(
       {
         accepted: shape(run({ projection: `${line}\n`, medusa: grown })),
@@ -477,7 +480,12 @@ exit 0
         laterSyncOnly: shape(run({ projection: `${line}\n`, medusa: '1|2026-12-24T04:00:00.000' })),
         empty: shape(run({ projection: '', medusa: grown })),
         blank: shape(run({ projection: '\n  \n', medusa: grown })),
-        noId: { ...shape(noId), said: noId.log.includes('vetites-elfogadva.txt uzenet-azonosito nelkul, nem elfogadas') },
+        noId: { ...shape(noId), said: noId.log.includes('nincs elfogado sor (VETITES <dontes uzenet-azonositoval>), nem elfogadas') },
+        commentedOut: refusedFor(`# ${line}`),
+        revokingNoteAlone: refusedFor(`VISSZAVONVA, ${decision}`),
+        noKeyword: refusedFor(decision),
+        otherWord: refusedFor(`VETITESX ${decision}`),
+        underAComment: refusedFor(`# 2026-12-24\n${line}`).code,
         noSavedState: run({ projection: `${line}\n`, savedMedusa: null }).code,
         fewer: shape(run({ projection: `${line}\n`, medusa: '0|-' })),
       },
@@ -490,8 +498,38 @@ exit 0
       empty: { code: 1, saved: `${was}\n`, logged: false },
       blank: { code: 1, saved: `${was}\n`, logged: false },
       noId: { code: 1, saved: `${was}\n`, logged: false, said: true },
+      commentedOut: refused,
+      revokingNoteAlone: refused,
+      noKeyword: refused,
+      otherWord: refused,
+      underAComment: 0,
       noSavedState: 1,
       fewer: { code: 0, saved: '0|-\n', logged: false },
+    })
+  })
+
+  // THE TWO STATES MUST HAVE THEIR SHAPE (barracuda on #551): a mistyped, empty or cut medusa-ref.txt made the comparison crash
+  // or compare garbage, and the gate passed and saved the good value over it. WHAT TURNS IT RED: such a saved state or such a
+  // database answer passing, with or without an accepted projection; the stop rewriting the file or not naming the right shape.
+  it('ELES-FELHOZAS-MEDUSA-ALAK: an unreadable saved or measured state stops, leaves the file alone and names the shape', () => {
+    const now = '700|2026-12-24T04:00:00.000'
+    const line = 'VETITES Balazs, msg 1584977123465240718\n'
+    const named = 'egy sor: <sorok>|<EEEE-HH-NNTOO:PP:MM.ezred> vagy <sorok>|-'
+    const file = (r: ReturnType<typeof run>) => join(r.allapot, 'medusa-ref.txt')
+    const saved = { empty: '', typo: 'elirt', oneField: '1', cutTime: '700|2026-12-24T04', badTime: '700|elirt', badCount: 'sok|-' }
+    const got = Object.fromEntries(
+      Object.entries(saved).map(([k, v]) => {
+        const r = run({ savedMedusa: v, medusa: now, projection: line })
+        return [k, { code: r.code, kept: readFileSync(file(r), 'utf-8') === `${v}\n`, named: r.last.includes(named) && r.last.includes(`a most mert ertek: ${now}`) }]
+      }),
+    )
+    const badAnswer = run({ medusa: 'ERROR|relation', savedMedusa: null })
+    expect(
+      { ...got, badAnswer: { code: badAnswer.code, savedNothing: !existsSync(file(badAnswer)), named: badAnswer.last.includes(named) } },
+      'ELES-FELHOZAS-MEDUSA-ALAK',
+    ).toEqual({
+      ...Object.fromEntries(Object.keys(saved).map((k) => [k, { code: 1, kept: true, named: true }])),
+      badAnswer: { code: 1, savedNothing: true, named: true },
     })
   })
 
