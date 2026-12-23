@@ -164,8 +164,11 @@ describe('the verdict on sample data', () => {
     expect(r.code).toBe(1)
     expect(r.out).toMatch(/^RIASZT .*rendeles nelkuli fizetes: 4700 HUF zarolva, a kosar fizetesenek kezdete 2026-12-21T15:00Z/)
     expect(r.out).toMatch(/rendeles nelkuli fizetes: 1000 HUF terhelve/)
+    // the two harmless reasons stand next to the alert, once
+    expect(r.out.match(/lehet egy epp most fizeto vevo is, egyetlen riasztasnal a kovetkezo futast is nezd meg; a Stripe-ban kezzel visszateritett fizetes az ablak vegeig riaszt/g)).toHaveLength(1)
     const quiet = run([], { unmatched: none })
     expect(quiet.code).toBe(0)
+    expect(quiet.out).not.toMatch(/epp most fizeto/)
     expect(quiet.out).toMatch(/; rendeles nelkuli fizetes 0 \(az utolso 72 oraban megnyitott fizetesekbol\) \| NEM FEDI: CSP-jelentesek/)
   })
 

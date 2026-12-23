@@ -405,6 +405,10 @@ def itelet(data, now, live):
                           f'{"terhelve" if p.get("status") == "succeeded" else "zarolva"}, a kosar fizetesenek kezdete {_minute(p.get("at"))} (a Stripe-ban keresni)')
         if len(found) > FIZETES_A_SORBAN:
             alerts.append(f'es meg {len(found) - FIZETES_A_SORBAN} rendeles nelkuli fizetes')
+        if found:
+            # the two harmless reasons, next to the alert: whoever reads the line has to know them (barracuda 78809, acrobot 78812)
+            warnings.append('a rendeles nelkuli fizetes lehet egy epp most fizeto vevo is, egyetlen riasztasnal a kovetkezo futast is nezd meg; '
+                            'a Stripe-ban kezzel visszateritett fizetes az ablak vegeig riaszt')
         if unmatched['unread'] or unmatched['truncated']:
             why = ([f'{unmatched["unread"]} fizetesre nem jott valasz'] if unmatched['unread'] else []) + (['a lista korlatba utkozott'] if unmatched['truncated'] else [])
             counts['notMeasured'].append(f'rendeles nelkuli fizetes egy resze ({", ".join(why)})')
