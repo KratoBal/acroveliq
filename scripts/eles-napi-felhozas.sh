@@ -43,6 +43,13 @@
 #         (store/eles-felhozas/env-kulcsok.txt; csak a NEV kerul bele, az ertek soha);
 #      c) az eles adatbazisban az ExternalReference MEDUSA sorainak szama vagy max(lastSyncedAt)-je nott a
 #         legutobbi meres ota (store/eles-felhozas/medusa-ref.txt): az eles vetites elindult, Balazs szava kell.
+#         KIVEVE az elfogadott, folyamatos vetitest (2026-12-23, task t-20261223-kiadas-kapu-vetites; Balazs, msg 1584977123465240718:
+#         az uj bolton minden mehet, ami a regi webshopot nem erinti): ha a store/eles-felhozas/vetites-elfogadva.txt-ben all egy
+#         "VETITES <dontes, az uzenet azonositojaval (15+ szamjegy)>" alaku sor (a VETITES a sor legelejen), a novekedes a naploba
+#         kerul, az uj allapot mentodik, es a kiadas tovabbmegy. VISSZAVONNI a sor torlesevel vagy # jellel az elejen lehet; egy
+#         ala irt megjegyzes nem vonja vissza. Minden mas tartalom mellett a novekedes tovabbra is megallas. Az elfogadas a
+#         novekedesre szol: az olvashatatlan adatbazis, a mentett allapot hianya es az ertelmezhetetlen mentett vagy mert
+#         allapot (nem "<sorok>|<idopont>" vagy "<sorok>|-") vele egyutt is megallas.
 #      Az elfogado lepes a megallas szovegeben all. Ha nincs meg mentett allapot, a szkript most menti, es
 #      ezen az egyetlen futason megall (egy --nez futas is menti: az csak helyi fajl, nem telepites).
 #   6. (A KIADAS UTAN, nem kapu) AZ ELES MEDIATAR UTO-ELLENORZESE (acrobot, task mediatar-eles-utoellenorzes, 2026-12-07): a deploy utan
@@ -247,16 +254,34 @@ printf '%s\n' "SELECT 'medusa_ref|' || count(*) || '|' || coalesce(to_char(max(\
 ssh -i "$SSH_KEY" "${SSH_PIN[@]}" "$ELES_GEP" psql-ro "$ELES_DB" acropora tuples-pipe < "$WORK/medusa.sql" > "$WORK/medusa.txt" 2>&1
 MREF=$(grep -m1 '^medusa_ref|' "$WORK/medusa.txt" | cut -d'|' -f2-)
 [ -n "$MREF" ] || stop "az eles ExternalReference MEDUSA nem olvashato (psql-ro): $(head -c 200 "$WORK/medusa.txt")"
+# BOTH STATES MUST HAVE THE SHAPE the query writes (barracuda on #551): on a mistyped or cut line the comparison below
+# crashed or compared garbage, the gate passed and saved the good value over it, leaving no trace
+ALAK='^[0-9]+\|(-|[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3})$'
+ALAKJA="egy sor: <sorok>|<EEEE-HH-NNTOO:PP:MM.ezred> vagy <sorok>|-"
+[[ $MREF =~ $ALAK ]] || stop "az eles ExternalReference MEDUSA valasza nem ertelmezheto: '${MREF:0:60}' (a helyes alak $ALAKJA)"
 if [ ! -f "$ALLAPOT/medusa-ref.txt" ]; then
   echo "$MREF" > "$ALLAPOT/medusa-ref.txt"
   stop "nem volt mentett eles Medusa-vetites allapot; most mentve ($MREF: sorok|max lastSyncedAt), a kovetkezo futas ehhez mer"
 fi
 read -r MREF0 < "$ALLAPOT/medusa-ref.txt"
+[[ $MREF0 =~ $ALAK ]] || stop "a mentett eles Medusa-allapot nem ertelmezheto (store/eles-felhozas/medusa-ref.txt: '${MREF0:0:60}'). A helyes alak $ALAKJA; a most mert ertek: $MREF"
 # the ISO times compare as text; '-' (no row synced) is below any time
 NOTT=$(python3 -c "import sys
 a,b=sys.argv[1].split('|'),sys.argv[2].split('|')
-print('igen' if int(b[0])>int(a[0]) or (b[1]!='-' and (a[1]=='-' or b[1]>a[1])) else '')" "$MREF0" "$MREF")
-[ -z "$NOTT" ] || stop "az eles OS vetit a Medusaba: ExternalReference MEDUSA $MREF0 -> $MREF (sorok|max lastSyncedAt). Balazs szava kell; ha jovahagyta, a store/eles-felhozas/medusa-ref.txt tartalma legyen: $MREF"
+print('igen' if int(b[0])>int(a[0]) or (b[1]!='-' and (a[1]=='-' or b[1]>a[1])) else '')" "$MREF0" "$MREF") \
+  || stop "a mentett ($MREF0) es a mert ($MREF) Medusa-allapot nem hasonlithato ossze"
+if [ -n "$NOTT" ]; then
+  VEF="$ALLAPOT/vetites-elfogadva.txt"
+  # like kapcsolo-elfogadva.txt above: a decision that names no message id is no acceptance
+  # bound to the first word, so a commented-out line or a note that revokes is no acceptance (barracuda on #551)
+  dontes="$(grep -m1 -E '^VETITES[[:space:]].*[0-9]{15,}' "$VEF" 2>/dev/null)"
+  if [ -n "$dontes" ]; then
+    say "vetites elfogadva: ExternalReference MEDUSA $MREF0 -> $MREF (sorok|max lastSyncedAt) ($dontes)"
+  else
+    [ ! -s "$VEF" ] || say "vetites-elfogadva.txt-ben nincs elfogado sor (VETITES <dontes uzenet-azonositoval>), nem elfogadas"
+    stop "az eles OS vetit a Medusaba: ExternalReference MEDUSA $MREF0 -> $MREF (sorok|max lastSyncedAt). Balazs szava kell; ha jovahagyta, a store/eles-felhozas/medusa-ref.txt tartalma legyen: $MREF (folyamatos vetites elfogadasa: 'VETITES <dontes, az uzenet azonositojaval>' sor a store/eles-felhozas/vetites-elfogadva.txt fajlba; visszavonni a sor torlesevel vagy # jellel az elejen lehet)"
+  fi
+fi
 echo "$MREF" > "$ALLAPOT/medusa-ref.txt"
 
 say "kapuk rendben: $AHEAD commit, $NFILES fajl, $NMIG migracio (mind bovito), CI zold, a fo agon; nincs uj eles kapcsolo, Medusa $MREF"
