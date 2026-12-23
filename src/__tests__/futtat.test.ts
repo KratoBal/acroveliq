@@ -474,4 +474,16 @@ describe('futtat: the log', () => {
       ['N=--max-old-space-size=4096', 'A=node --max-old-space-size=3072 x.js', false],
     ])
   })
+
+  it('FUTTAT-CORES: the command and its children stay on 3 cores by default; --magok sets another number, 0 lifts it, and a nested run never widens it', () => {
+    const mine = Number(execFileSync('nproc', { encoding: 'utf-8' }))
+    // nproc reads the affinity of the process asking, here a grandchild of the runner
+    const cores = (extra: string[]) => run('bash -c "echo CORES=$(nproc)"', extra).text.match(/^CORES=(\d+)$/m)?.[1]
+    const nested = run(`python3 ${SCRIPT} run --feladat belso --magok 0 -- bash -c 'echo BELSO=$(nproc)' && cat ${env.FUTTAT_LOG_ROOT}/acropora/belso/*.log`)
+    const said = run('true').text
+    expect(
+      [cores([]), cores(['--magok', '1']), cores(['--magok', '0']), nested.text.match(/^BELSO=(\d+)$/m)?.[1], said.match(/ magok=(\S+)$/m)?.[1]],
+      'FUTTAT-CORES',
+    ).toEqual([String(Math.min(3, mine)), '1', String(mine), String(Math.min(3, mine)), `${Math.min(3, mine)}/${mine}`])
+  })
 })
