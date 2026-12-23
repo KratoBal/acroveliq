@@ -43,6 +43,11 @@
 #         (store/eles-felhozas/env-kulcsok.txt; csak a NEV kerul bele, az ertek soha);
 #      c) az eles adatbazisban az ExternalReference MEDUSA sorainak szama vagy max(lastSyncedAt)-je nott a
 #         legutobbi meres ota (store/eles-felhozas/medusa-ref.txt): az eles vetites elindult, Balazs szava kell.
+#         KIVEVE az elfogadott, folyamatos vetitest (2026-12-23, task t-20261223-kiadas-kapu-vetites; Balazs, msg 1584977123465240718:
+#         az uj bolton minden mehet, ami a regi webshopot nem erinti): ha a store/eles-felhozas/vetites-elfogadva.txt egy sora a
+#         dontest az uzenet azonositojaval (15+ szamjegy) megnevezi, a novekedes a naploba kerul, az uj allapot mentodik, es a
+#         kiadas tovabbmegy. Fajl nelkul, ures fajllal vagy azonosito nelkuli sorral a novekedes tovabbra is megallas. Az
+#         elfogadas a novekedesre szol: az olvashatatlan adatbazis es a mentett allapot hianya vele egyutt is megallas.
 #      Az elfogado lepes a megallas szovegeben all. Ha nincs meg mentett allapot, a szkript most menti, es
 #      ezen az egyetlen futason megall (egy --nez futas is menti: az csak helyi fajl, nem telepites).
 #   6. (A KIADAS UTAN, nem kapu) AZ ELES MEDIATAR UTO-ELLENORZESE (acrobot, task mediatar-eles-utoellenorzes, 2026-12-07): a deploy utan
@@ -256,7 +261,17 @@ read -r MREF0 < "$ALLAPOT/medusa-ref.txt"
 NOTT=$(python3 -c "import sys
 a,b=sys.argv[1].split('|'),sys.argv[2].split('|')
 print('igen' if int(b[0])>int(a[0]) or (b[1]!='-' and (a[1]=='-' or b[1]>a[1])) else '')" "$MREF0" "$MREF")
-[ -z "$NOTT" ] || stop "az eles OS vetit a Medusaba: ExternalReference MEDUSA $MREF0 -> $MREF (sorok|max lastSyncedAt). Balazs szava kell; ha jovahagyta, a store/eles-felhozas/medusa-ref.txt tartalma legyen: $MREF"
+if [ -n "$NOTT" ]; then
+  VEF="$ALLAPOT/vetites-elfogadva.txt"
+  # like kapcsolo-elfogadva.txt above: a decision that names no message id is no acceptance
+  dontes="$(grep -m1 -E '[0-9]{15,}' "$VEF" 2>/dev/null)"
+  if [ -n "$dontes" ]; then
+    say "vetites elfogadva: ExternalReference MEDUSA $MREF0 -> $MREF (sorok|max lastSyncedAt) ($dontes)"
+  else
+    [ ! -s "$VEF" ] || say "vetites-elfogadva.txt uzenet-azonosito nelkul, nem elfogadas"
+    stop "az eles OS vetit a Medusaba: ExternalReference MEDUSA $MREF0 -> $MREF (sorok|max lastSyncedAt). Balazs szava kell; ha jovahagyta, a store/eles-felhozas/medusa-ref.txt tartalma legyen: $MREF (folyamatos vetites elfogadasa: a dontes sora uzenet-azonositoval a store/eles-felhozas/vetites-elfogadva.txt fajlba)"
+  fi
+fi
 echo "$MREF" > "$ALLAPOT/medusa-ref.txt"
 
 say "kapuk rendben: $AHEAD commit, $NFILES fajl, $NMIG migracio (mind bovito), CI zold, a fo agon; nincs uj eles kapcsolo, Medusa $MREF"

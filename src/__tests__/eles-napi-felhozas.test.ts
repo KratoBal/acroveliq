@@ -164,6 +164,7 @@ describe('eles-napi-felhozas.sh', () => {
     reviewed?: string[] // the lines of migracio-atnezve.txt: <path> <sha256>
     medusa?: string
     savedMedusa?: string | null
+    projection?: string // the content of vetites-elfogadva.txt
     live?: boolean // the real run (--kiadas): pins, deploys (into the stand-ins); default --nez
     args?: string[] // the script's arguments as given, instead of --kiadas or --nez
     pinRead?: { api?: string; web?: string; partner?: string } // what Coolify returns for git_commit_sha
@@ -207,6 +208,7 @@ describe('eles-napi-felhozas.sh', () => {
     if (w.reviewed) writeFileSync(join(allapot, 'migracio-atnezve.txt'), w.reviewed.map((l) => `${l}\n`).join(''))
     const savedMedusa = w.savedMedusa === undefined ? '1|2026-09-04T16:02:00.000' : w.savedMedusa
     if (savedMedusa) writeFileSync(join(allapot, 'medusa-ref.txt'), `${savedMedusa}\n`)
+    if (w.projection !== undefined) writeFileSync(join(allapot, 'vetites-elfogadva.txt'), w.projection)
 
     const bin = join(dir, 'bin')
     mkdirSync(bin)
@@ -422,6 +424,7 @@ exit 0
 
   it('ELES-FELHOZAS-MEDUSA: more MEDUSA rows or a later lastSyncedAt in production stops; the same or fewer passes and is saved', () => {
     const was = '1|2026-09-04T16:02:00.000'
+    const how = ' (folyamatos vetites elfogadasa: a dontes sora uzenet-azonositoval a store/eles-felhozas/vetites-elfogadva.txt fajlba)'
     const fewer = run({ medusa: '0|-' })
     const first = run({ savedMedusa: null })
     expect(
@@ -436,11 +439,11 @@ exit 0
     ).toEqual({
       moreRows: {
         code: 1,
-        last: `MEGALLT: az eles OS vetit a Medusaba: ExternalReference MEDUSA ${was} -> 2|2026-09-04T16:02:00.000 (sorok|max lastSyncedAt). Balazs szava kell; ha jovahagyta, a store/eles-felhozas/medusa-ref.txt tartalma legyen: 2|2026-09-04T16:02:00.000`,
+        last: `MEGALLT: az eles OS vetit a Medusaba: ExternalReference MEDUSA ${was} -> 2|2026-09-04T16:02:00.000 (sorok|max lastSyncedAt). Balazs szava kell; ha jovahagyta, a store/eles-felhozas/medusa-ref.txt tartalma legyen: 2|2026-09-04T16:02:00.000${how}`,
       },
       laterSync: {
         code: 1,
-        last: `MEGALLT: az eles OS vetit a Medusaba: ExternalReference MEDUSA ${was} -> 1|2026-11-20T05:31:00.000 (sorok|max lastSyncedAt). Balazs szava kell; ha jovahagyta, a store/eles-felhozas/medusa-ref.txt tartalma legyen: 1|2026-11-20T05:31:00.000`,
+        last: `MEGALLT: az eles OS vetit a Medusaba: ExternalReference MEDUSA ${was} -> 1|2026-11-20T05:31:00.000 (sorok|max lastSyncedAt). Balazs szava kell; ha jovahagyta, a store/eles-felhozas/medusa-ref.txt tartalma legyen: 1|2026-11-20T05:31:00.000${how}`,
       },
       firstSync: 1,
       fewer: { code: 0, saved: '0|-\n' },
@@ -449,6 +452,46 @@ exit 0
         last: `MEGALLT: nem volt mentett eles Medusa-vetites allapot; most mentve (${was}: sorok|max lastSyncedAt), a kovetkezo futas ehhez mer`,
         saved: `${was}\n`,
       },
+    })
+  })
+
+  // AN ACCEPTED, CONTINUOUS PROJECTION (2026-12-23, task t-20261223-kiadas-kapu-vetites): the live OS projects into the new shop on a
+  // schedule, so the rows grow every night; store/eles-felhozas/vetites-elfogadva.txt holds the decision. WHAT TURNS IT RED: an
+  // accepted growth stopping, or passing without saving the new state or without naming the decision in the log; an empty or blank
+  // file, or a line with no message id, passing (or saving the new state); the acceptance covering a missing saved state; the
+  // accepted-projection line logged when nothing grew.
+  it('ELES-FELHOZAS-VETITES-ELFOGADVA: an accepted projection passes, saves and is logged; no decision with a message id stops as before', () => {
+    const was = '1|2026-09-04T16:02:00.000'
+    const grown = '700|2026-12-24T04:00:00.000'
+    const line = 'Balazs, az uj bolt vetitese mehet, msg 1584977123465240718'
+    const saved = (r: ReturnType<typeof run>) => readFileSync(join(r.allapot, 'medusa-ref.txt'), 'utf-8')
+    const logged = (r: ReturnType<typeof run>) => r.log.includes(`vetites elfogadva: ExternalReference MEDUSA ${was} -> `)
+    const shape = (r: ReturnType<typeof run>) => ({ code: r.code, saved: saved(r), logged: logged(r) })
+    const live = run({ live: true, projection: `${line}\n`, medusa: grown })
+    const noId = run({ projection: 'Balazs mondta, 1584\n', medusa: grown })
+    expect(
+      {
+        accepted: shape(run({ projection: `${line}\n`, medusa: grown })),
+        decisionNamed: live.log.includes(`${grown} (sorok|max lastSyncedAt) (${line})`),
+        live: { code: live.code, deployed: live.writes > 0 },
+        laterSyncOnly: shape(run({ projection: `${line}\n`, medusa: '1|2026-12-24T04:00:00.000' })),
+        empty: shape(run({ projection: '', medusa: grown })),
+        blank: shape(run({ projection: '\n  \n', medusa: grown })),
+        noId: { ...shape(noId), said: noId.log.includes('vetites-elfogadva.txt uzenet-azonosito nelkul, nem elfogadas') },
+        noSavedState: run({ projection: `${line}\n`, savedMedusa: null }).code,
+        fewer: shape(run({ projection: `${line}\n`, medusa: '0|-' })),
+      },
+      'ELES-FELHOZAS-VETITES-ELFOGADVA',
+    ).toEqual({
+      accepted: { code: 0, saved: `${grown}\n`, logged: true },
+      decisionNamed: true,
+      live: { code: 0, deployed: true },
+      laterSyncOnly: { code: 0, saved: '1|2026-12-24T04:00:00.000\n', logged: true },
+      empty: { code: 1, saved: `${was}\n`, logged: false },
+      blank: { code: 1, saved: `${was}\n`, logged: false },
+      noId: { code: 1, saved: `${was}\n`, logged: false, said: true },
+      noSavedState: 1,
+      fewer: { code: 0, saved: '0|-\n', logged: false },
     })
   })
 
