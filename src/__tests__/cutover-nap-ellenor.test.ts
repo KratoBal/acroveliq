@@ -320,6 +320,33 @@ describe('the live path against a stand-in OS and store', () => {
     expect(r.stdout).not.toMatch(/titkos-jelszo/)
   })
 
+  it('the storefront access follows no redirect: the other address gets no request (barracuda, #552)', async () => {
+    const seen: string[] = []
+    const other = createServer((req, res) => {
+      seen.push(`${req.url}`)
+      res.setHeader('Content-Type', 'application/json')
+      res.end('{}')
+    })
+    await new Promise<void>((resolve) => other.listen(0, '127.0.0.1', resolve))
+    // the first of the two storefront answers is given in turn, so both routes meet the redirect
+    for (const redirected of ['/api/health/release', '/api/health/lablec-szovegek']) {
+      const moved = createServer((req, res) => {
+        res.setHeader('Content-Type', 'application/json')
+        if (req.url !== redirected) return res.end('{}')
+        res.statusCode = 302
+        res.setHeader('Location', `http://127.0.0.1:${(other.address() as AddressInfo).port}${req.url}`)
+        res.end()
+      })
+      await new Promise<void>((resolve) => moved.listen(0, '127.0.0.1', resolve))
+      const r = await live(`http://127.0.0.1:${(moved.address() as AddressInfo).port}`)
+      moved.close()
+      expect(r.status, r.stdout).toBe(2)
+      expect(r.stdout).toContain(`${redirected}: HTTP 302`)
+    }
+    other.close()
+    expect(seen).toEqual([])
+  })
+
   it('the storefront access goes only to https (plain http only to this machine): a remote http address is exit 2, nothing sent', async () => {
     loginStatus = 200
     basics.length = 0
