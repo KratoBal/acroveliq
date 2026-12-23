@@ -50,6 +50,9 @@ RIASZT:
   8. (Ha a Medusa be van allitva) RENDELES NELKULI FIZETES: a Stripe a vevo penzet terhelte vagy zarolja, de a kosarbol nem lett
      rendeles. A bolt a sajat fizetesi munkameneteibol szamolja, 30 perc turelemmel. Ha egy fizetest nem tudott megkerdezni, vagy a
      lista korlatba utkozott, a sor NEM MERT-kent mondja, nem nullakent.
+     Az ablaka legalabb 72 ora, a --orak-tol fuggetlenul: a bolt a fizetesi lepes MEGNYITASATOL szamol, nem a fizetestol. Emiatt a
+     30 perc turelem is a megnyitastol megy: egy epp most fizeto vevo egy futasra riasztast adhat, amig a rendelese letrejon, ezert
+     egyetlen riasztasnal a kovetkezo futast is nezd meg. A Stripe-ban kezzel visszateritett fizetes az ablak vegeig itt marad.
 
 FIGYELEM (a sorban, nem riaszt):
   - a kirakat ERVENYESITETT (nem csak jelento) CSP-szabalya letiltott valamit: a vevonel hianyozhat egy elem. Azert nem riaszt, mert a
@@ -93,6 +96,9 @@ KARTYA_TURES_PERC = 30  # minutes a card payment may wait for the customer's 3DS
 CLOSED_UNPAID = ('closed_unsuccessfully', 'canceled')  # a lost or canceled order: its payment ending is expected, no alert
 FIZETES_TURES_PERC = 30  # minutes a checkout may take between the held card and its order
 FIZETES_ORAK_MAX = 168  # the shop's own limit for the window of the payments without an order
+# the shop counts from the OPENING of the payment step: one opened two days ago and paid now is outside a 24 hour window, and would be
+# read as none (barracuda 78809). So this question looks back at least this long, whatever the window of the orders is.
+FIZETES_ORAK_MIN = 72
 FIZETES_A_SORBAN = 5  # so many payments are written out one by one, the rest is a number
 CSP_DIRECTIVES = frozenset((
     'default-src script-src script-src-elem script-src-attr style-src style-src-elem style-src-attr img-src font-src connect-src '
@@ -243,10 +249,13 @@ def _medusa_auth():
     return {'Authorization': 'Basic ' + base64.b64encode(f'{key}:'.encode()).decode()}
 
 
+def payment_window(hours):
+    return min(FIZETES_ORAK_MAX, max(FIZETES_ORAK_MIN, math.ceil(hours)))
+
+
 def read_unmatched(hours):
     """Card money with no order behind it, as the shop counts it (commerce #1214). An older shop (404) does not know it."""
-    window = min(FIZETES_ORAK_MAX, max(1, math.ceil(hours)))
-    query = urllib.parse.urlencode({'hours': window, 'grace_minutes': FIZETES_TURES_PERC})
+    query = urllib.parse.urlencode({'hours': payment_window(hours), 'grace_minutes': FIZETES_TURES_PERC})
     path = '/admin/stripe-settlement/unmatched-payments'
     try:
         body = _get_with_secret(MEDUSA_BASE, f'{path}?{query}', _medusa_auth())
@@ -390,7 +399,7 @@ def itelet(data, now, live):
         counts['notMeasured'].append(f'rendeles nelkuli fizetes ({unmatched["unreadable"]})')
     else:
         found = unmatched['found']
-        counts['unmatched'] = f'{len(found)}' + (f' (csak az utolso {FIZETES_ORAK_MAX} ora)' if data.get('hours', 0) > FIZETES_ORAK_MAX else '')
+        counts['unmatched'] = f'{len(found)} (az utolso {payment_window(data.get("hours") or 0)} oraban megnyitott fizetesekbol)'
         for p in found[:FIZETES_A_SORBAN]:
             alerts.append(f'rendeles nelkuli fizetes: {_money(p)} '
                           f'{"terhelve" if p.get("status") == "succeeded" else "zarolva"}, a kosar fizetesenek kezdete {_minute(p.get("at"))} (a Stripe-ban keresni)')

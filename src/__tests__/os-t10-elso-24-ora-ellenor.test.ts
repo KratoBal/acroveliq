@@ -166,7 +166,7 @@ describe('the verdict on sample data', () => {
     expect(r.out).toMatch(/rendeles nelkuli fizetes: 1000 HUF terhelve/)
     const quiet = run([], { unmatched: none })
     expect(quiet.code).toBe(0)
-    expect(quiet.out).toMatch(/; rendeles nelkuli fizetes 0 \| NEM FEDI: CSP-jelentesek/)
+    expect(quiet.out).toMatch(/; rendeles nelkuli fizetes 0 \(az utolso 72 oraban megnyitott fizetesekbol\) \| NEM FEDI: CSP-jelentesek/)
   })
 
   it('a part that could not be asked is not a zero: exit 2 and named; next to a found one the alert stays', () => {
@@ -208,12 +208,12 @@ describe('the verdict on sample data', () => {
     expect(pay.out).toMatch(/fizetes: ismeretlen osszeg terhelve, a kosar fizetesenek kezdete ismeretlen idopont/)
   })
 
-  it('many payments without an order: five written out, the rest a number; a window over 168 hours says what was asked', () => {
+  it('many payments without an order: five written out, the rest a number; the line says how far back it asked: 72 hours at least, 168 at most', () => {
     const r = run([], { unmatched: { ...none, found: Array.from({ length: 12 }, () => held) } })
     expect(r.out.match(/4700 HUF/g)).toHaveLength(5)
     expect(r.out).toMatch(/es meg 7 rendeles nelkuli fizetes/)
-    expect(run([], { unmatched: none }, ['--orak', '200']).out).toMatch(/rendeles nelkuli fizetes 0 \(csak az utolso 168 ora\)/)
-    expect(run([], { unmatched: none }, ['--orak', '168']).out).not.toMatch(/csak az utolso/)
+    for (const [hours, asked] of [['6', 72], ['24', 72], ['72', 72], ['100.5', 101], ['200', 168]] as const)
+      expect(run([], { unmatched: none }, ['--orak', hours]).out).toContain(`rendeles nelkuli fizetes 0 (az utolso ${asked} oraban megnyitott fizetesekbol)`)
   })
 
   it('an unreadable sample is exit 2, not OK or RIASZT', () => {
@@ -355,7 +355,7 @@ describe('the live path against a stand-in OS', () => {
     expect(r.stdout).toMatch(/rendeles nelkuli fizetes: 4700 HUF zarolva/)
     expect(r.stdout).toMatch(/CSP-jelentes 1 letiltott, 2 csak jelentett/)
     expect(r.stdout).not.toMatch(/NEM FEDI|sk_minta|jelszo/)
-    expect(calls).toContain('GET /admin/stripe-settlement/unmatched-payments?hours=2&grace_minutes=30')
+    expect(calls).toContain('GET /admin/stripe-settlement/unmatched-payments?hours=72&grace_minutes=30')
     expect(auths['/admin/stripe-settlement/unmatched-payments']).toBe(basic('sk_minta:'))
     expect(auths['/api/csp-jelentes']).toBe(basic('nev:jelszo'))
 
