@@ -118,6 +118,16 @@ describe('a long message through the router', () => {
     expect(t.slice(open).match(/<\/untrusted>/g)).toHaveLength(1)
   })
 
+  it('characters that typing drops do not survive in the file either; the line breaks do', async () => {
+    const hidden = '\u{E0068}\u{E0069}' // tag characters: a hidden "hi"
+    pending.mockReturnValue([msg(108, 'olvaso', `egy\u200bketto\u202e${hidden}harom\r\nuj sor\u0007\n\n${BODY}`)])
+    await runMessageRouterTick()
+    const saved = readFileSync(join(out(), readdirSync(out())[0]!), 'utf8')
+    expect(saved).toContain('egy ketto  harom\nuj sor \n\nElso bekezdes')
+    expect(saved).toContain(BODY)
+    expect(saved).not.toMatch(/[\u200b\u202e\u0007\r\u{E0000}-\u{E007F}]/u)
+  })
+
   it('a short message is typed as before, with no file', async () => {
     pending.mockReturnValue([msg(104, 'orin', 'rovid uzenet')])
     await runMessageRouterTick()
