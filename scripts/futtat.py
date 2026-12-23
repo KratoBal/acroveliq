@@ -12,7 +12,7 @@ pour into the agent's context, and nothing may be lost. So:
     first error line and the N lines before it are always in.
 
 Subcommands:
-  futtat.py run --projekt P --feladat T [--fajta K] [--kontextus N] -- CMD...
+  futtat.py run --projekt P --feladat T [--fajta K] [--kontextus N] [--magok N] -- CMD...
   futtat.py olvas LOG --sorok A-B          a line range of a log
   futtat.py keres LOG REGEX [--kontextus N] matches with context
   futtat.py lenyomat-hozzaad               secret VALUES on stdin -> their sha256 to the hash list
@@ -82,6 +82,10 @@ HEAVY_LOCK_POLL_SECONDS = 1.0
 HEAP_CEILING_MB = 1536
 HEAP_FLOOR_MB = 512
 MEMINFO = Path(os.environ.get("FUTTAT_MEMINFO", "/proc/meminfo"))
+# A run's core limit (acrobot 78976, 2026-12-23): the fleet container shares the live machine with the OS, and one full
+# commerce suite took its load to 8 and above on 8 cores. The run and every process it starts stay on the same few cores
+# (the highest-numbered ones this process may use), so two runs at once share them instead of taking twice as many.
+CORE_LIMIT = 3
 HEAP_FLAG = re.compile(r"--max[-_]old[-_]space[-_]size=(\d+)")
 
 # ---- masking ---------------------------------------------------------------
@@ -458,6 +462,19 @@ def capped_node_options(current: str, ceiling: int) -> str:
     return f"{current} --max-old-space-size={ceiling}".strip()
 
 
+def limit_cores(limit: int) -> str:
+    """Keep this process, and with it every process the command starts, on `limit` cores (0: no limit). A limit that
+    already holds (a nested run) is never widened. Returns "used/available" for the log header."""
+    try:
+        allowed = sorted(os.sched_getaffinity(0))
+        kept = allowed[-limit:] if limit > 0 else allowed
+        os.sched_setaffinity(0, kept)
+    except (AttributeError, OSError) as error:
+        print(f"# futtat: a mag-korlát NEM él ({error}), a parancs minden magot használhat", file=sys.stderr)
+        return "?"
+    return f"{len(kept)}/{len(allowed)}"
+
+
 class HeavyLockTimeout(Exception):
     """The fleet lock was not free within the ceiling; the message names the holders."""
 
@@ -661,6 +678,7 @@ def cmd_run(args: argparse.Namespace) -> int:
             + ("; a parancssor nagyobb --max-old-space-size erteket a plafonra irtam at" if changed else "")
         )
         print(f"# futtat: {heap_note}", file=sys.stderr)
+    cores = limit_cores(args.magok)
     masker = Masker(hashes)
     started = time.monotonic()
     lines: list[str] = []
@@ -675,7 +693,7 @@ def cmd_run(args: argparse.Namespace) -> int:
 
     header = [
         f"# futtat: {' '.join(masker.line(part) for part in command)}",
-        f"# fajta={kind} kilepes={code} ido={duration:.1f}s sorok={len(lines)} cserek={masker.count}",
+        f"# fajta={kind} kilepes={code} ido={duration:.1f}s sorok={len(lines)} cserek={masker.count} magok={cores}",
     ] + ([f"# figyelem: {hash_warning}"] if hash_warning else []) + ([f"# {heap_note}"] if heap_note else [])
     log_path.write_text("\n".join(header + lines) + "\n")
     grouped = protect_file(log_path, gid)
@@ -796,6 +814,7 @@ def main(argv: list[str]) -> int:
     run.add_argument("--feladat", required=True)
     run.add_argument("--fajta", choices=["test", "build", "typecheck", "diff", "kereses", "egyeb"])
     run.add_argument("--kontextus", type=int, default=10)
+    run.add_argument("--magok", type=int, default=CORE_LIMIT, help="at most this many cores for the command (0: no limit)")
     run.add_argument("cmd", nargs=argparse.REMAINDER)
     olvas = sub.add_parser("olvas")
     olvas.add_argument("naplo")

@@ -85,3 +85,11 @@ tesztnévben nem rontja el a kivonatot. A napló fejlécében a cserék száma �
 A `test`, `build` és `typecheck` fajta futás a `/tmp/flotta-nehez.lock` záron vár, ha egy másik ágens nehéz futása tart (a gép 4 mag, 8 GB; két párhuzamos tesztsor megfektette). A fájlt olvasásra nyitja, létrehozás nélkül, mert a sticky /tmp-ben más tulajdonában álló fájlt O_CREAT-tel nem nyithat meg (fs.protected_regular=2). Futtatón kívül ugyanez: `( flock 9; <parancs> ) 9</tmp/flotta-nehez.lock`. Felülírás: `FUTTAT_NEHEZ_ZAR`.
 
 A várakozásnak felső határa van (kártya 744ceb69): alapból 1800 másodperc, `FUTTAT_NEHEZ_ZAR_MAX_MP=<mp>` (0: határ nélkül). Várakozáskor a futtató kiírja, ki tartja a zárat (PID és parancs a `/proc/locks`-ból); ha a határ lejár, a parancs NEM indul el, napló sem íródik, a kilépés 75, és az üzenet megint megnevezi a tartót. A 75 azt jelenti: "próbáld újra később", nem hibát (egy jogos, hosszú sor mögött is lejárhat). Csak a pontos `0` jelent határ nélküli várakozást; negatív vagy nem szám érték az alapértékre esik. Ne indítsd a futtatót egy olyan héjból, ami maga flock-olt a zárra: a futtató ezt a saját parancssorában felismeri, a szülő héjban nem, és akkor a határig vár.
+
+## Legfeljebb három mag (2026-12-23)
+
+A futtatott parancs, minden általa indított folyamattal együtt, legfeljebb 3 magot használ (`sched_setaffinity`, ugyanaz, mint a `taskset`; a gyerekek öröklik). Ok: a flotta konténere az éles géppel közös, és egy teljes commerce tesztsor a 8 mag fölé vitte a gép terhelését. Minden futás UGYANAZT a három magot kapja, tehát két egyszerre futó parancs együtt sem visz el többet.
+
+Másik szám: `--magok N`; korlát nélkül: `--magok 0` (egy beágyazott futás a külső korlátját ezzel sem tágítja). A napló fejlécében a `magok=3/8` mutatja, hány magot kapott a futás a neki elérhetőkből.
+
+**A határa:** csak azt fogja vissza, ami a futtatón megy át. Aki közvetlenül indít `pnpm test`-et, arra nem hat. A memóriát nem ez, hanem a heap-plafon fogja.
