@@ -12,7 +12,8 @@
 //
 // WHO CAN READ IT: the mailbox API shows an agent its own messages only, and per-agent groups do not exist. So the directory
 // can be traversed but not listed (0711), and the name carries a fingerprint of the content: the path is known to whoever
-// was told it. The name is a pure function of the message, so a retry writes the same file again.
+// was told it. The name is a pure function of the message, so a retry writes the same file again. Two limits: a process of the
+// router's own user can list the directory, and the path is in the router's log. Nothing deletes the files yet.
 //
 // A write error THROWS. The caller keeps the message undelivered and reports it; a shortened message without its file must
 // never go out as if it were the whole.
@@ -21,6 +22,7 @@ import { chmodSync, lstatSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { PROJECT_ROOT } from '../config.js'
 import { atomicWriteFileSync } from './atomic-write.js'
+import { typedLine } from './busy-pane-emit.js'
 
 /** Measured on the FULL typed text (preamble + frame + content). Claude Code truncates above 10 000. */
 export const LONG_MESSAGE_LIMIT = 9000
@@ -43,7 +45,11 @@ export function openingParagraph(content: string, max = LONG_MESSAGE_EXCERPT): s
   return (space > max / 2 ? cut.slice(0, space) : cut.replace(/[\uD800-\uDBFF]$/, '')) + ' ...'
 }
 
-/** Writes the text exactly as it would have been typed, frame included. Throws LongMessageFileError. */
+/**
+ * Writes the text, frame included, line by line through the filter typing applies (typedLine): characters drawn as nothing
+ * become spaces, so a file cannot carry a hidden text the pane would have dropped. Only the line breaks stay.
+ * Throws LongMessageFileError.
+ */
 export function writeLongMessageFile(msgId: number, fullText: string): string {
   const dir = longMessageDir()
   const path = join(dir, `uzenet-${msgId}-${createHash('sha256').update(fullText).digest('hex').slice(0, 24)}.md`)
@@ -51,7 +57,7 @@ export function writeLongMessageFile(msgId: number, fullText: string): string {
     mkdirSync(dir, { recursive: true, mode: 0o711 })
     if (!lstatSync(dir).isDirectory()) throw new Error('not a directory')
     chmodSync(dir, 0o711) // mkdir's mode is reduced by the umask, and the directory may predate this code
-    atomicWriteFileSync(path, fullText + '\n', { mode: 0o644 })
+    atomicWriteFileSync(path, fullText.split(/\r\n|\n/).map(typedLine).join('\n') + '\n', { mode: 0o644 })
   } catch (err) {
     throw new LongMessageFileError(`long message file could not be written: ${err instanceof Error ? err.message : String(err)}`)
   }
