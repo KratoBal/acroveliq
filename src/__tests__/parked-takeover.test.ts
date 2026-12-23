@@ -373,7 +373,7 @@ describe('the router: the alert and the diagnostic row', () => {
   it('the router alerts at once for left and unknown only, and the idle send passes the report callback', () => {
     expect(src).toContain('/takeover:(left|unknown)/.test(r.reason)')
     expect(src).not.toMatch(/takeover:\(cleared/)
-    const idleCall = src.indexOf(': await sendPromptToSession(session, prefix + wrapped, host, {')
+    const idleCall = src.indexOf(': await sendPromptToSession(session, typed, host, {')
     expect(idleCall).toBeGreaterThan(0)
     expect(src.slice(idleCall, idleCall + 400)).toContain('onBusyReport')
   })

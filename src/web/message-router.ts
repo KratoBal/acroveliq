@@ -31,6 +31,7 @@ import {
 import { detectPaneState, type PaneState } from '../pane-state.js'
 import { setLastInboundModality } from './voice-modality.js'
 import { classifyAgentMessage, wrapAgentMessageForDelivery } from './agent-message-wrap.js'
+import { LongMessageFileError, textToType } from './long-message-file.js'
 import { MAIN_CHANNELS_SESSION } from './main-agent.js'
 import { forgetSkipReason, recordDeliveryDiag, skipReasonChanged } from './delivery-diag.js'
 import type { BusyPaneReport } from './busy-pane-emit.js'
@@ -830,21 +831,26 @@ export async function runMessageRouterTick(): Promise<void> {
         // wrap (trusted/untrusted) carries the raw content. Single-source frame.
         // msgId passed so receiving agents can write back via PUT /api/messages/:id.
         const content = isChannelInbound ? deliveryContent : msg.content
-        const { prefix, wrapped } = wrapAgentMessageForDelivery(category, safeFromAgent, msg.from_agent, content, msg.id, msg.origin_note)
+        const wrap = (text: string) => wrapAgentMessageForDelivery(category, safeFromAgent, msg.from_agent, text, msg.id, msg.origin_note)
+        // Above the limit the whole text goes into a file and the pane gets a short message naming it. Not for a channel
+        // relay (its <channel> block carries the reply address, and a chat message is far below the limit), and not for an
+        // agent on another host, which could not open the file.
+        const full = isChannelInbound || host ? wrap(content) : null
+        const { text: typed, file: longFile } = full ? { text: full.prefix + full.wrapped, file: null } : textToType(msg.id, content, wrap)
         // Inline preamble so a fresh session (post hard-restart) doesn't miss
         // the context that explains the tag semantics.
         // Into a running turn: no idle wait (it would only burn the budget, then send anyway),
         // and the landing check that knows 'busy' is not proof (busyTarget).
         let report: BusyPaneReport | null = null
         const sent = queueDelivery
-          ? await sendPromptToSession(session, prefix + wrapped, host, {
+          ? await sendPromptToSession(session, typed, host, {
               waitForIdle: false,
               busyTarget: true,
               onBusyReport: (r) => {
                 report = r
               },
             })
-          : await sendPromptToSession(session, prefix + wrapped, host, {
+          : await sendPromptToSession(session, typed, host, {
               // the broker's reason and the takeover's note reach the diagnostic row on the idle path too
               onBusyReport: (rep) => {
                 report = rep
@@ -875,7 +881,7 @@ export async function runMessageRouterTick(): Promise<void> {
         routerInjectFailures.delete(msg.id)
         routerLoggedMisses.delete(msg.id)
         forgetSkipReason(msg.id)
-        logger.info({ id: msg.id, from: msg.from_agent, to: msg.to_agent, category, traceId: traceCtx?.trace_id, queued: queueDelivery }, 'Agent message delivered')
+        logger.info({ id: msg.id, from: msg.from_agent, to: msg.to_agent, category, traceId: traceCtx?.trace_id, queued: queueDelivery, ...(longFile ? { longFile } : {}) }, 'Agent message delivered')
       } catch (err) {
         // An inject throw is usually transient (pane un-ready at the instant of
         // send-keys). Retry across ticks instead of the old silent instant-fail;
@@ -883,16 +889,18 @@ export async function runMessageRouterTick(): Promise<void> {
         // surface the failure to the orchestrator so it is never silent.
         const failCount = (routerInjectFailures.get(msg.id) ?? 0) + 1
         routerInjectFailures.set(msg.id, failCount)
-        recordDeliveryDiag({ agent: msg.to_agent, msg: msg.id, path: queueDelivery ? 'queued' : 'idle', result: 'threw' })
+        recordDeliveryDiag({ agent: msg.to_agent, msg: msg.id, path: queueDelivery ? 'queued' : 'idle', result: 'threw', ...(err instanceof LongMessageFileError ? { reason: 'long-message-file' } : {}) })
         if (!shouldGiveUpOnInject(failCount, MAX_INJECT_FAILURES)) {
           logger.warn({ err, id: msg.id, failCount }, 'Failed to inject agent message, will retry next tick')
           continue
         }
         logger.error({ err, id: msg.id, failCount }, 'Failed to inject agent message after retries, giving up')
-        if (!markMessageFailed(msg.id, `Failed to inject into tmux session after ${failCount} attempts`)) {
+        // a file that could not be written says so: the inject wording would send the reader to the pane
+        const fileError = err instanceof LongMessageFileError ? err.message : null
+        if (!markMessageFailed(msg.id, fileError ?? `Failed to inject into tmux session after ${failCount} attempts`)) {
           logger.warn({ id: msg.id }, 'markMessageFailed affected 0 rows (deleted concurrently?)')
         }
-        notifyOrchestratorOfFailedHandoff(msg, `tmux inject failed ${failCount}x`)
+        notifyOrchestratorOfFailedHandoff(msg, fileError ?? `tmux inject failed ${failCount}x`)
         routerInjectFailures.delete(msg.id)
         routerLoggedMisses.delete(msg.id)
       }
