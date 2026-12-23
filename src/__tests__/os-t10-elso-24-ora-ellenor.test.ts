@@ -5,7 +5,10 @@
 // rule); a shipped card order that was not charged, or a failed card payment on an open order, answered OK (or a canceled payment of an
 // order closed as unsuccessful answered RIASZT); a stuck mail, a cut list or a Medusa order the OS never got answered OK; a paid order
 // without an invoice answered RIASZT instead of a warning; an unreadable source answered OK or RIASZT instead of exit 2; a name or an
-// e-mail address in the line; the live path not logging in first, reading anything else than its four routes, or writing.
+// e-mail address in the line; the live path not logging in first, reading anything else than its routes, or writing.
+// AND (acrobot 78759): card money with no order answered OK; a part of it that could not be asked, or an answer without a number, read
+// as zero; a switch that is not set, or a shop that does not know the route yet, silently left out of the line; a CSP report raising an
+// alert (anybody can post one); the two secrets sent to the wrong side, or the storefront access sent without https.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { execFile, spawnSync } from 'node:child_process'
 import { createServer, type Server } from 'node:http'
@@ -62,7 +65,7 @@ describe('the verdict on sample data', () => {
     const r = run([order(1, { payment: { method: 'Stripe', state: 'CAPTURED' }, invoiceNumber: 'E-1' })])
     expect(r.code).toBe(0)
     expect(r.out).toMatch(/^OK T10 TESZT 24 ora: 1 rendeles \(Medusa-egyeztetes nem mert\); kartya terhelt 1, zarolt 0; fizetett 1, szamlazott 1/)
-    expect(r.out).toMatch(/NEM FEDI: rendeles nelkuli fizetes, CSP-jelentesek/)
+    expect(r.out).toMatch(/ \| NEM FEDI: rendeles nelkuli fizetes \(nincs Medusa-kulcs\); CSP-jelentesek \(nincs kirakat-cim vagy hozzaferes\)$/)
   })
 
   it("the order's own mail: failed or missing after 10 minutes alerts, inside the 10 minutes it does not", () => {
@@ -152,6 +155,45 @@ describe('the verdict on sample data', () => {
     expect(alerting.out).toMatch(/^RIASZT .*#5: a rendeles-visszaigazolo level NEM ment ki .*KIHAGYVA: elakadt levelek/)
   })
 
+  const none = { found: [], unread: 0, truncated: false }
+  const held = { status: 'requires_capture', at: '2026-12-21T15:00:00.000Z', amount: 4700, currency: 'huf' }
+
+  it('card money with no order alerts, with the amount and whether it is taken or held; none of it is said as 0', () => {
+    const r = run([], { unmatched: { ...none, found: [held, { ...held, status: 'succeeded', amount: 1000 }] } })
+    expect(r.code).toBe(1)
+    expect(r.out).toMatch(/^RIASZT .*rendeles nelkuli fizetes: 4700 HUF zarolva, a kosar fizetese 2026-12-21T15:00Z-kor indult/)
+    expect(r.out).toMatch(/rendeles nelkuli fizetes: 1000 HUF terhelve/)
+    const quiet = run([], { unmatched: none })
+    expect(quiet.code).toBe(0)
+    expect(quiet.out).toMatch(/; rendeles nelkuli fizetes 0 \| NEM FEDI: CSP-jelentesek/)
+  })
+
+  it('a part that could not be asked is not a zero: exit 2 and named; next to a found one the alert stays', () => {
+    const unread = run([], { unmatched: { ...none, unread: 2 } })
+    expect(unread.code).toBe(2)
+    expect(unread.out).toMatch(/NEM MERT: rendeles nelkuli fizetes egy resze \(2 fizetesre nem jott valasz\)/)
+    expect(run([], { unmatched: { ...none, truncated: true } }).code).toBe(2)
+    expect(run([], { unmatched: { unreadable: '/admin/x: HTTP 401' } }).out).toMatch(/^NEM MERHETO .*NEM MERT: rendeles nelkuli fizetes \(\/admin\/x: HTTP 401\)/)
+    expect(run([], { unmatched: { found: [held], unread: 1, truncated: false } }).code).toBe(1)
+  })
+
+  it('a shop that does not know the routes yet is named as not covered, without exit 2', () => {
+    const r = run([], { unmatched: { old: true }, csp: { old: true } })
+    expect(r.code).toBe(0)
+    expect(r.out).toMatch(/NEM FEDI: rendeles nelkuli fizetes \(a bolt meg nem mondja\); CSP-jelentesek \(a kirakat meg nem mondja\)$/)
+  })
+
+  it('CSP: an enforced block is a warning, a report-only one just a number; both say since when', () => {
+    const csp = { enforced: 0, reportOnly: 12, since: '2026-12-21T05:30:00.000Z', enforcedBy: [] }
+    const quiet = run([], { unmatched: none, csp })
+    expect(quiet.code).toBe(0)
+    expect(quiet.out).toMatch(/CSP-jelentes 0 letiltott, 12 csak jelentett \(2026-12-21T05:30Z ota\)$/)
+    const blocked = run([], { csp: { ...csp, enforced: 3, enforcedBy: ['frame-src'] } })
+    expect(blocked.code).toBe(0)
+    expect(blocked.out).toMatch(/^OK .*FIGYELEM: a kirakat CSP-szabalya letiltott valamit \(frame-src\)/)
+    expect(run([], { csp: { unreadable: '/api/csp-jelentes: HTTP 401' } }).code).toBe(2)
+  })
+
   it('an unreadable sample is exit 2, not OK or RIASZT', () => {
     const r = spawnSync('python3', [SCRIPT, '--minta', join(dir, 'nincs.json')], { encoding: 'utf8' })
     expect(r.status).toBe(2)
@@ -165,11 +207,20 @@ describe('the live path against a stand-in OS', () => {
   const calls: string[] = []
   let loginStatus = 200
   let outboxStatus = 200
+  let health: { status: number; body: unknown } = { status: 200, body: { stuck: 0 } }
+  let unmatched: { status: number; body: unknown } = { status: 404, body: {} }
+  let csp: { status: number; body: unknown } = { status: 405, body: {} }
+  const auths: Record<string, string | undefined> = {}
   // the live path measures its window from the REAL clock: an order dated from the fixed NOW falls out of it a day later
   const liveOrder = () => order(5, { createdAt: new Date(Date.now() - 60 * 60_000).toISOString() })
   beforeAll(async () => {
     server = createServer((req, res) => {
       calls.push(`${req.method} ${req.url}`)
+      const answer = (a: { status: number; body: unknown }) => {
+        res.statusCode = a.status
+        auths[req.url!.split('?')[0]] = req.headers.authorization
+        return res.end(JSON.stringify(a.body))
+      }
       res.setHeader('Content-Type', 'application/json')
       if (req.url === '/auth/login/password') {
         res.statusCode = loginStatus
@@ -178,6 +229,10 @@ describe('the live path against a stand-in OS', () => {
       }
       if (req.url?.startsWith('/webshop-orders?')) return res.end(JSON.stringify({ items: [liveOrder().item] }))
       if (req.url === '/webshop-orders/order_5') return res.end(JSON.stringify(liveOrder().detail))
+      if (req.url === '/health/webshop-mail-outbox') return answer(health)
+      if (req.url?.startsWith('/admin/stripe-settlement/unmatched-payments?')) return answer(unmatched)
+      if (req.url?.startsWith('/admin/orders?')) return answer({ status: 200, body: { orders: [{ id: 'order_5' }], count: 1 } })
+      if (req.url === '/api/csp-jelentes') return answer(csp)
       if (req.url === '/webshop-mail-outbox') {
         res.statusCode = outboxStatus
         return res.end(JSON.stringify(outboxStatus === 200 ? { count: 0 } : { message: 'Forbidden' }))
@@ -191,14 +246,14 @@ describe('the live path against a stand-in OS', () => {
   afterAll(() => server.close())
 
   // execFile, not spawnSync: a synchronous child would block this process, and the stand-in server here could not answer it
-  const live = (extra: string[] = []) => {
+  const live = (extra: string[] = [], env: Record<string, string> = {}) => {
     const pw = join(dir, 'jelszo')
     writeFileSync(pw, 'titok')
     return new Promise<{ status: number | null; stdout: string; stderr: string }>((resolve) =>
       execFile(
         'python3',
         [SCRIPT, ...extra],
-        { env: { ...process.env, OS_FLOTTA_BASE: base, OS_FLOTTA_JELSZO: pw, OS_FLOTTA_EMAIL: 'flotta@example.test' } },
+        { env: { ...process.env, OS_FLOTTA_BASE: base, OS_FLOTTA_JELSZO: pw, OS_FLOTTA_EMAIL: 'flotta@example.test', MEDUSA_ADMIN_BASE: '', KIRAKAT_BASE: '', ...env } },
         (error, stdout, stderr) => resolve({ status: error ? ((error as { code?: number }).code ?? 1) : 0, stdout, stderr }),
       ),
     )
@@ -211,14 +266,16 @@ describe('the live path against a stand-in OS', () => {
     expect(r.status, r.stdout + r.stderr).toBe(0)
     expect(calls[0]).toBe('POST /auth/login/password')
     expect(calls.slice(1).every((c) => c.startsWith('GET '))).toBe(true)
-    expect(calls.slice(1).map((c) => c.split('?')[0])).toEqual(['GET /webshop-orders', 'GET /webshop-orders/order_5', 'GET /webshop-mail-outbox'])
+    expect(calls.slice(1).map((c) => c.split('?')[0])).toEqual(['GET /webshop-orders', 'GET /webshop-orders/order_5', 'GET /health/webshop-mail-outbox'])
   })
 
   it('a stuck-mail list the account may not read (403) does not stop the verdict: exit 2, the line says what was not measured', async () => {
     loginStatus = 200
     outboxStatus = 403
+    health = { status: 404, body: {} }
     const r = await live()
     outboxStatus = 200
+    health = { status: 200, body: { stuck: 0 } }
     expect(r.status, r.stdout + r.stderr).toBe(2)
     expect(r.stdout).toMatch(/^NEM MERHETO T10 ELES 24 ora \(reszben\): 1 rendeles .* NEM MERT: elakadt levelek \(\/webshop-mail-outbox: HTTP 403\)/)
   })
@@ -230,9 +287,66 @@ describe('the live path against a stand-in OS', () => {
     const r = await live(['--elakadt-nelkul'])
     outboxStatus = 200
     expect(r.status, r.stdout + r.stderr).toBe(0)
-    expect(calls.map((c) => c.split('?')[0])).not.toContain('GET /webshop-mail-outbox')
+    expect(calls.filter((c) => c.includes('webshop-mail-outbox'))).toEqual([])
     expect(r.stdout).toMatch(/^OK T10 ELES 24 ora: .*elakadt - \| KIHAGYVA: elakadt levelek \(--elakadt-nelkul\)/)
     expect(r.stdout).not.toMatch(/NEM MERT/)
+  })
+
+  it('the stuck mails come from the count-only route; an answer without a number, or a 503, is not a zero', async () => {
+    loginStatus = 200
+    health = { status: 200, body: { stuck: 3 } }
+    expect((await live()).stdout).toMatch(/^RIASZT .*elakadt level az OS-ben: 3/)
+    for (const bad of [{ status: 200, body: {} }, { status: 200, body: { stuck: '0' } }, { status: 503, body: {} }]) {
+      health = bad
+      calls.length = 0
+      const r = await live()
+      expect(r.status, r.stdout).toBe(2)
+      expect(r.stdout).toMatch(/NEM MERT: elakadt levelek \(\/health\/webshop-mail-outbox: /)
+      // only a 404 (an older OS) falls back to the list
+      expect(calls).not.toContain('GET /webshop-mail-outbox')
+    }
+    health = { status: 200, body: { stuck: 0 } }
+  })
+
+  it('with the shop and the storefront set: each is asked with its own secret, and what they say is in the line', async () => {
+    loginStatus = 200
+    const key = join(dir, 'kulcs')
+    const access = join(dir, 'hozzaferes')
+    writeFileSync(key, 'sk_minta\n')
+    writeFileSync(access, 'nev:jelszo\n')
+    const env = { MEDUSA_ADMIN_BASE: base, MEDUSA_ADMIN_KULCS: key, KIRAKAT_BASE: base, KIRAKAT_HOZZAFERES: access }
+    const basic = (t: string) => `Basic ${Buffer.from(t).toString('base64')}`
+
+    // an older shop and storefront: said, no exit 2
+    const old = await live([], env)
+    expect(old.status, old.stdout).toBe(0)
+    expect(old.stdout).toMatch(/NEM FEDI: rendeles nelkuli fizetes \(a bolt meg nem mondja\); CSP-jelentesek \(a kirakat meg nem mondja\)/)
+
+    unmatched = {
+      status: 200,
+      body: { unmatched: [{ payment_intent: 'pi_1', status: 'requires_capture', session_created_at: '2026-12-21T15:00:00.000Z', amount: 4700, currency: 'huf' }], unread: 0, truncated: false },
+    }
+    csp = { status: 200, body: { since: '2026-12-21T05:30:00.000Z', enforced: { total: 1, by_directive: { 'frame-src': 1 } }, report_only: { total: 2, by_directive: {} } } }
+    calls.length = 0
+    const r = await live(['--orak', '1.5'], env)
+    expect(r.status, r.stdout).toBe(1)
+    expect(r.stdout).toMatch(/rendeles nelkuli fizetes: 4700 HUF zarolva/)
+    expect(r.stdout).toMatch(/CSP-jelentes 1 letiltott, 2 csak jelentett/)
+    expect(r.stdout).not.toMatch(/NEM FEDI|sk_minta|jelszo/)
+    expect(calls).toContain('GET /admin/stripe-settlement/unmatched-payments?hours=2&grace_minutes=30')
+    expect(auths['/admin/stripe-settlement/unmatched-payments']).toBe(basic('sk_minta:'))
+    expect(auths['/api/csp-jelentes']).toBe(basic('nev:jelszo'))
+
+    // an answer in another shape is not a zero
+    unmatched = { status: 200, body: { unmatched: [] } }
+    csp = { status: 200, body: { status: 'ok' } }
+    const odd = await live([], env)
+    expect(odd.status, odd.stdout).toBe(2)
+    expect(odd.stdout).toMatch(/NEM MERT: rendeles nelkuli fizetes \(.*alakja ismeretlen\); CSP-jelentesek \(.*alakja ismeretlen\)/)
+
+    // the access goes out over https only
+    const plain = await live([], { KIRAKAT_BASE: 'http://kirakat.invalid', KIRAKAT_HOZZAFERES: access })
+    expect(plain.stdout).toMatch(/NEM MERT: CSP-jelentesek \(a kirakat-cim nem https\)/)
   })
 
   it('a refused login is exit 2', async () => {
