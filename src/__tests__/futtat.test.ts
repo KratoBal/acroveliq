@@ -40,7 +40,8 @@ beforeEach(() => {
   const dir = mkdtempSync(join(root, 'case-'))
   // A heavy run (--fajta test) takes FUTTAT_NEHEZ_ZAR. Without a per-case path it is the REAL fleet lock: a suite run
   // under a held fleet lock then waits on itself (measured 2026-11-05: three hours, the fleet queued behind it).
-  env = { ...process.env, FUTTAT_LOG_ROOT: join(dir, 'logs'), FUTTAT_SECRET_HASHES: join(dir, 'hashes.txt'), FUTTAT_GROUP: 'nincs-ilyen-csoport', FUTTAT_NEHEZ_ZAR: join(dir, 'nehez.lock') }
+  // no fake: the real container's memory would decide the heap numbers and the watchdog of every case
+  env = { ...process.env, FUTTAT_CGROUP: join(dir, 'nincs-cgroup'), FUTTAT_LOG_ROOT: join(dir, 'logs'), FUTTAT_SECRET_HASHES: join(dir, 'hashes.txt'), FUTTAT_GROUP: 'nincs-ilyen-csoport', FUTTAT_NEHEZ_ZAR: join(dir, 'nehez.lock') }
   delete env.FUTTAT_LENYOMAT_NEM_KOTELEZO
   // a suite run under futtat inherits the held-lock mark; without this the lock tests would not wait
   delete env.FLOTTA_NEHEZ_ZAR_TARTVA
@@ -445,35 +446,118 @@ describe('futtat: the log', () => {
     expect(readdirSync(taskDir).filter((f) => f.endsWith('.log')).length, 'FUTTAT-SELF-LOCK-NOLOG').toBe(2)
   })
 
-  it('FUTTAT-HEAP: a heavy run gets half of MemAvailable as its heap ceiling (512..1536 MB), in NODE_OPTIONS and on its command line; a light run is left alone', () => {
-    const meminfo = join(root, `meminfo-${Date.now()}`)
-    const heap = (kind: string, availableKb: number | null, nodeOptions: string) => {
-      if (availableKb === null) rmSync(meminfo, { force: true })
-      else writeFileSync(meminfo, `MemTotal:  8000000 kB\nMemAvailable:  ${availableKb} kB\n`)
+  /** A fake cgroup v2 directory: 8 GB limit, `currentMb` used, no file cache. */
+  const cgroup = (currentMb: number) => {
+    const dir = mkdtempSync(join(root, 'cgroup-'))
+    writeFileSync(join(dir, 'memory.max'), `${8192 * 1048576}\n`)
+    writeFileSync(join(dir, 'memory.current'), `${currentMb * 1048576}\n`)
+    writeFileSync(join(dir, 'memory.stat'), 'file 0\nshmem 0\nslab_reclaimable 0\n')
+    return dir
+  }
+  const meminfoOf = (availableKb: number) => {
+    const path = join(mkdtempSync(join(root, 'meminfo-')), 'meminfo')
+    writeFileSync(path, `MemTotal:  16000000 kB\nMemAvailable:  ${availableKb} kB\n`)
+    return path
+  }
+  const newestLog = () => {
+    const taskDir = join(env.FUTTAT_LOG_ROOT!, 'acropora', 'proba')
+    return readFileSync(join(taskDir, readdirSync(taskDir).filter((f) => f.endsWith('.log')).sort().at(-1)!), 'utf-8')
+  }
+
+  it('FUTTAT-HEAP: a heavy run gets what is free above the watchdog line as its heap ceiling (512..5120 MB), from the smaller of host and container, in NODE_OPTIONS and on its command line; a light run is left alone', () => {
+    const heap = (kind: string, meminfo: string, nodeOptions: string, extra: NodeJS.ProcessEnv = {}) => {
       const result = spawnSync(
         'python3',
-        [SCRIPT, 'run', '--feladat', 'proba', '--fajta', kind, '--', 'bash', '-c', 'echo "N=$NODE_OPTIONS"; echo "A=$1"', '_', 'node --max-old-space-size=3072 x.js'],
-        { env: { ...env, FUTTAT_MEMINFO: meminfo, NODE_OPTIONS: nodeOptions }, encoding: 'utf-8' },
+        [SCRIPT, 'run', '--feladat', 'proba', '--fajta', kind, '--', 'bash', '-c', 'echo "N=$NODE_OPTIONS"; echo "A=$1"', '_', 'node --max-old-space-size=6144 x.js'],
+        { env: { ...env, FUTTAT_MEMINFO: meminfo, NODE_OPTIONS: nodeOptions, ...extra }, encoding: 'utf-8' },
       )
-      const taskDir = join(env.FUTTAT_LOG_ROOT!, 'acropora', 'proba')
-      const log = readFileSync(join(taskDir, readdirSync(taskDir).filter((f) => f.endsWith('.log')).sort().at(-1)!), 'utf-8')
+      const log = newestLog()
       return [log.match(/^N=.*$/m)?.[0], log.match(/^A=.*$/m)?.[0], result.stderr.includes('heap-plafon')]
     }
     expect(
       [
-        heap('test', 2_048_000, ''),
-        heap('typecheck', 300_000, '--max-old-space-size=4096 --enable-source-maps'),
-        heap('build', null, '--max-old-space-size=1024'),
-        heap('egyeb', 2_048_000, '--max-old-space-size=4096'),
+        heap('test', meminfoOf(12_288_000), ''),
+        heap('test', meminfoOf(2_048_000), ''),
+        heap('typecheck', meminfoOf(300_000), '--max-old-space-size=4096 --enable-source-maps'),
+        heap('build', join(root, 'nincs-meminfo'), '--max-old-space-size=1024'),
+        // a host with 12 GB free, a container with 8192 - 6000 = 2192 MB left
+        heap('typecheck', meminfoOf(12_288_000), '', { FUTTAT_CGROUP: cgroup(6000) }),
+        heap('egyeb', meminfoOf(2_048_000), '--max-old-space-size=4096'),
       ],
       'FUTTAT-HEAP',
     ).toEqual([
-      ['N=--max-old-space-size=1000', 'A=node --max-old-space-size=1000 x.js', true],
+      ['N=--max-old-space-size=5120', 'A=node --max-old-space-size=5120 x.js', true],
+      ['N=--max-old-space-size=976', 'A=node --max-old-space-size=976 x.js', true],
       ['N=--max-old-space-size=512 --enable-source-maps', 'A=node --max-old-space-size=512 x.js', true],
-      ['N=--max-old-space-size=1024', 'A=node --max-old-space-size=1536 x.js', true],
-      ['N=--max-old-space-size=4096', 'A=node --max-old-space-size=3072 x.js', false],
+      ['N=--max-old-space-size=1024', 'A=node --max-old-space-size=5120 x.js', true],
+      ['N=--max-old-space-size=1168', 'A=node --max-old-space-size=1168 x.js', true],
+      ['N=--max-old-space-size=4096', 'A=node --max-old-space-size=6144 x.js', false],
     ])
   })
+
+  it('FUTTAT-SCRIPT-HEAP: a heap flag inside a script file, which the runner never sees on a command line, is lowered too; the node it hands out is removed after the run', () => {
+    // what a package.json script does: its own flag beats NODE_OPTIONS
+    const script = join(mkdtempSync(join(root, 'csomag-')), 'typecheck.sh')
+    const show = `-p 'JSON.stringify([process.execArgv.slice(0, -2), process.env.NODE_OPTIONS])'`
+    writeFileSync(script, [
+      `node --max-old-space-size=6144 ${show}`,
+      `node --max_old_space_size=6144 ${show}`,
+      `NODE_OPTIONS=--max-old-space-size=8192 node ${show}`,
+      `node --max-old-space-size=300 ${show}`,
+      'echo "NODE=$(command -v node)"',
+    ].join('\n'))
+    const lines = (kind: string) => {
+      spawnSync('python3', [SCRIPT, 'run', '--feladat', 'proba', '--fajta', kind, '--', 'bash', script], {
+        env: { ...env, FUTTAT_MEMINFO: meminfoOf(12_288_000), NODE_OPTIONS: '' },
+        encoding: 'utf-8',
+      })
+      return newestLog().split('\n').filter((l) => l.startsWith('[[') || l.startsWith('NODE='))
+    }
+    const capped = lines('typecheck')
+    const shim = capped.pop()!.slice('NODE='.length)
+    const given = '--max-old-space-size=5120'
+    expect([capped, shim.includes('futtat-node-'), existsSync(shim)], 'FUTTAT-SCRIPT-HEAP').toEqual([
+      [
+        `[["--max-old-space-size=5120"],"${given}"]`,
+        `[["--max-old-space-size=5120"],"${given}"]`,
+        '[[],"--max-old-space-size=5120"]',
+        `[["--max-old-space-size=300"],"${given}"]`,
+      ],
+      true,
+      false,
+    ])
+    // a light run gets no such node: the flag stays as written
+    expect(lines('egyeb')[0], 'FUTTAT-SCRIPT-HEAP').toBe('[["--max-old-space-size=6144"],""]')
+  })
+
+  it('FUTTAT-WATCHDOG: under the line the whole process tree is killed and the run says so with exit 137; above it the run finishes', () => {
+    const go = (currentMb: number, seconds: number) => {
+      const pidFile = join(mkdtempSync(join(root, 'pid-')), 'pid')
+      const started = Date.now()
+      const result = spawnSync(
+        'python3',
+        // a grandchild: killing only the direct child would leave it running
+        [SCRIPT, 'run', '--feladat', 'proba', '--fajta', 'egyeb', '--', 'bash', '-c', `bash -c 'sleep ${seconds} & echo $! > ${pidFile}; wait'; echo VEGE`],
+        { env: { ...env, FUTTAT_CGROUP: cgroup(currentMb) }, encoding: 'utf-8' },
+      )
+      const pid = readFileSync(pidFile, 'utf-8').trim()
+      // gone, or a zombie nobody has collected yet
+      const alive = existsSync(`/proc/${pid}/stat`) && !/\) [ZX] /.test(readFileSync(`/proc/${pid}/stat`, 'utf-8'))
+      const log = newestLog()
+      return {
+        code: result.status,
+        said: result.stdout.includes('MEMÓRIA-ŐR'),
+        logged: /^# MEMÓRIA-ŐR: /m.test(log),
+        measured: /^# memoria: a parancs csúcsa \d+ MB, a legkisebb szabad hely közben \d+ MB$/m.test(log),
+        finished: /^VEGE$/m.test(log),
+        alive,
+        quick: Date.now() - started < 10_000,
+      }
+    }
+    // 8192 - 7680 = 512 MB free, under the 1024 MB line
+    expect(go(7680, 30), 'FUTTAT-WATCHDOG').toEqual({ code: 137, said: true, logged: true, measured: true, finished: false, alive: false, quick: true })
+    expect(go(2000, 3), 'FUTTAT-WATCHDOG').toEqual({ code: 0, said: false, logged: false, measured: true, finished: true, alive: false, quick: true })
+  }, 30_000)
 
   it('FUTTAT-CORES: the command and its children stay on 3 cores by default; --magok sets another number, 0 lifts it, and a nested run never widens it', () => {
     const mine = Number(execFileSync('nproc', { encoding: 'utf-8' }))

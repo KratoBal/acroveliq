@@ -92,4 +92,15 @@ A futtatott parancs, minden általa indított folyamattal együtt, legfeljebb 3 
 
 Másik szám: `--magok N`; korlát nélkül: `--magok 0` (egy beágyazott futás a külső korlátját ezzel sem tágítja). A napló fejlécében a `magok=3/8` mutatja, hány magot kapott a futás a neki elérhetőkből.
 
-**A határa:** csak azt fogja vissza, ami a futtatón megy át. Aki közvetlenül indít `pnpm test`-et, arra nem hat. A memóriát nem ez, hanem a heap-plafon fogja.
+**A határa:** csak azt fogja vissza, ami a futtatón megy át. Aki közvetlenül indít `pnpm test`-et, arra nem hat. A memóriát nem ez, hanem a heap-plafon és a memória-őr fogja (lent).
+
+## Memória: heap-plafon és memória-őr (2026-12-24, kártya 91ab6ff0)
+
+A `/proc/meminfo` a flotta konténerében a GAZDAGÉPÉT mutatja. A szabad memória ezért a gazdagép `MemAvailable` értéke és a konténer saját kerete (cgroup `memory.max` mínusz a vissza nem adható használat) közül a kisebbik. Ugyanezt a számolást használja a `memoria-or.py` (`scripts/kontener_memoria.py`).
+
+**Heap-plafon** (`test`, `build`, `typecheck` fajta): a futás elején szabad memória mínusz 1024 MB, legfeljebb 5120, legalább 512 MB. Ez kerül a `NODE_OPTIONS`-ba, és a nagyobb kézzel írt `--max-old-space-size` is erre csökken: a parancssorban is, és a csomag saját scriptjében is. A scriptben lévőt a futtató nem látja, ezért a futás idejére a `PATH` elejére tesz egy `node` burkolót, amelyik átírja, és továbbadja a valódi node-nak. Teljes útvonallal hívott node (`/usr/bin/node`) a burkolót kikerüli.
+
+Mérve 2026-12-24-én (acropora-os, 8 GB-os konténer): a database `tsc` 1792 MB-on elhal, 2048-on átmegy; az api build 2560-on elhal; az api typecheck 4096-on elhal, 4608-on átmegy (a csomag scriptje 6144-et kér). Ha kevés a szabad memória, az api typecheck heap-hibával leáll: ilyenkor nem a plafont kell megkerülni, hanem megvárni, amíg felszabadul.
+
+**Memória-őr** (minden fajta): a heap-plafon folyamatonként értendő, a turbo és a vitest viszont több folyamatot indít. Ezért a futtató másodpercenként méri a szabad memóriát, és ha kétszer egymás után 1024 MB alatt van, a parancs teljes folyamatfáját leállítja: a kilépés 137, a kimenetben és a napló fejlécében `MEMÓRIA-ŐR` sor áll. A napló fejlécében a `memoria:` sor a parancs csúcsát és a legkisebb szabad helyet mutatja. Turbo-nál a `--concurrency=1` csökkenti a csúcsot; a `pnpm`-nek ehhez a `PATH`-on kell lennie (`export PATH="/home/marveen/.local/bin:$PATH"`), a `corepack pnpm` alakkal a turbo nem találja a csomagkezelőt.
+

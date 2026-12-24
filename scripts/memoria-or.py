@@ -45,6 +45,8 @@ import subprocess
 import sys
 import time
 
+from kontener_memoria import available_kb, read_kv
+
 ROOT = os.environ.get("MEMORIA_OR_ROOT") or "/home/marveen/marveen"
 MEMINFO = os.environ.get("MEMORIA_OR_MEMINFO") or "/proc/meminfo"
 VMSTAT = os.environ.get("MEMORIA_OR_VMSTAT") or "/proc/vmstat"
@@ -73,34 +75,6 @@ IDLE_FOOTER = ("bypass permissions on", "? for shortcuts")
 def now() -> int:
     value = os.environ.get("MEMORIA_OR_NOW")
     return int(value) if value else int(time.time())
-
-
-def read_kv(path: str, sep: str) -> dict[str, int]:
-    out: dict[str, int] = {}
-    with open(path, encoding="utf-8") as fh:
-        for line in fh:
-            key, _, rest = line.partition(sep)
-            parts = rest.split()
-            if parts and parts[0].isdigit():
-                out[key.strip()] = int(parts[0])
-    return out
-
-
-def container_available_kb() -> int | None:
-    """What the container can still take before its own limit, in kB; None without a cgroup v2 limit. File cache and
-    reclaimable slab are given back under pressure, so they count as room; shared memory is in "file" but is not."""
-    try:
-        with open(os.path.join(CGROUP, "memory.max"), encoding="utf-8") as fh:
-            limit = fh.read().strip()
-        with open(os.path.join(CGROUP, "memory.current"), encoding="utf-8") as fh:
-            current = int(fh.read())
-        stat = read_kv(os.path.join(CGROUP, "memory.stat"), " ")
-    except (OSError, ValueError):
-        return None
-    if not limit.isdigit():
-        return None  # "max": no limit
-    reclaimable = stat.get("file", 0) - stat.get("shmem", 0) + stat.get("slab_reclaimable", 0)
-    return max(0, int(limit) - current + reclaimable) // 1024
 
 
 def stall() -> str:
@@ -188,15 +162,10 @@ def main() -> int:
         print("az elozo kor meg fut, ez a kor kilep")
         return 0
     t = now()
-    mem = read_kv(MEMINFO, ":")
-    available = mem.get("MemAvailable")
+    available, source = available_kb(MEMINFO, CGROUP)
     if available is None:
         print("FAIL: no MemAvailable in", MEMINFO)
         return 1
-    source = "MemAvailable"
-    container = container_available_kb()
-    if container is not None and container < available:
-        available, source = container, "a kontener szabad memoriaja"
     swapin = read_kv(VMSTAT, " ").get("pswpin")
     state = load_state()
     stopped: list[str] = [a for a in state.get("stopped", []) if a in PRIORITY]
