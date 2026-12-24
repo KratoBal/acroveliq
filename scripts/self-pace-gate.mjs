@@ -189,8 +189,13 @@ export function splitSegments(command) {
 // FAIL-CLOSED in three places, because "could not parse" must mean "scan more",
 // never "scan less":
 //   - unterminated quote or heredoc -> null (caller uses the naive split)
-//   - a double-quoted region containing $(...) or a backtick -> null; the shell
-//     runs what is inside, so a `;` in there IS a real separator
+//   - a double-quoted region containing a backtick, or a $(...) that cannot be
+//     shown to end inside the region -> null; the shell runs what is inside, so
+//     a `;` in there IS a real separator. A $(...) that does end inside keeps
+//     ITS region unmasked (scanned as it stands) and the rest of the command is
+//     still masked: one `echo "n: $(t)"` must not turn every quoted argument
+//     beside it back into commands (card 2db38bc1: `"if(at&&!at.length)"` was
+//     split at && and read as a bare at).
 //   - a heredoc with an UNQUOTED tag whose body contains $(...) or a backtick
 //     -> null, same reason (an unquoted tag expands the body)
 // NOTE ON THE SHAPE OF THIS FIX. The first attempt made the SEGMENTER
@@ -203,6 +208,20 @@ export function splitSegments(command) {
 // happened to reject the following bar. So the primitive is not "split more
 // carefully", it is "the inert text must not be there": mask it out, then let
 // the existing splitter and regexes run unchanged on what remains.
+// Is the end of this double-quoted region really its end, although it holds a
+// $(...)? Only if every substitution closes inside it, with nothing that can
+// hide a parenthesis or a quote from this count. Anything doubtful: false.
+function substitutionsCloseInside(inner) {
+  if (/[`'#{\\\n]|\bcase\b/.test(inner)) return false
+  let depth = 0
+  for (let k = 0; k < inner.length; k++) {
+    if (inner.startsWith('$(', k)) { depth++; k++ }
+    else if (depth > 0 && inner[k] === '(') depth++
+    else if (depth > 0 && inner[k] === ')') depth--
+  }
+  return depth === 0
+}
+
 export function maskInertLiterals(command) {
   const src = String(command ?? '').replace(/\\\r?\n/g, ' ')
   let cur = ''
@@ -259,7 +278,10 @@ export function maskInertLiterals(command) {
       while (j < src.length && src[j] !== '"') { j += src[j] === '\\' ? 2 : 1 }
       if (j >= src.length) return null
       const inner = src.slice(i + 1, j)
-      if (/\$\(|`/.test(inner)) return null // may run a command -> not inert
+      if (/\$\(|`/.test(inner)) { // may run a command -> not inert
+        if (!substitutionsCloseInside(inner)) return null
+        cur += src.slice(i, j + 1); i = j + 1; continue
+      }
       cur += blank(src.slice(i, j + 1)); i = j + 1; continue
     }
 

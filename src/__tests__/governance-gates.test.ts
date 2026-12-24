@@ -84,6 +84,37 @@ describe('self-pace-gate gateDecision', () => {
       expect(selfPaceDecision('Bash', { command: cmd }).deny, cmd).toBe(false)
     }
   })
+  // The stopped call itself, shortened: one `$(t)` in a helper made the whole call unmaskable.
+  it('ALLOWS quoted JavaScript about "at" beside a harmless substitution in another string', () => {
+    const cmd = [
+      't(){ timeout 60 node tests/broadcast.mjs 2>&1 | head -1; }',
+      'r(){ python3 - "$1" "$2" <<\'EOF\'',
+      'import sys',
+      'EOF',
+      'echo "$3 -> $(t)"; cp "$S/bm.keep" public/broadcast-model.js; }',
+      'r "if(at&&!at.length)continue;" "" "shown"',
+      'r "(!at||at.some(x=>x.modules.includes(\'ograf\')))" "true" "sure"',
+      'git commit -qm "fix: the warning over the draw"',
+    ].join('\n')
+    expect(selfPaceDecision('Bash', { command: cmd }).deny).toBe(false)
+  })
+  it('STILL denies what runs in or beside a string with a substitution', () => {
+    for (const cmd of [
+      'echo "n: $(t)"; at now + 1 minute',
+      'echo "$(at now)"',
+      'echo "x $(echo hi; at now) y"',
+      // the quote inside the substitution ends the naive pairing early
+      'x="$(echo ")"; at now; echo ")"',
+      'x="$(echo \'(\')"; at now; echo "y"',
+      'echo "$(case a in a) echo ";; esac)"; at now; echo ""',
+      'echo "$(t # )"\n)"; at now',
+      'echo "`t`" "a;b"; at now',
+      // a paren inside ${...} does not close the substitution
+      'echo "$(echo ${x:-)} ""; at now; echo "")"',
+    ]) {
+      expect(selfPaceDecision('Bash', { command: cmd }).deny, cmd).toBe(true)
+    }
+  })
   it('STILL denies a real at in command position, also beside or inside double parentheses', () => {
     for (const cmd of [
       '(at -f /tmp/x.sh now)',
