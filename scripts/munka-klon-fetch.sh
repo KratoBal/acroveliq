@@ -20,7 +20,7 @@
 # Exit 1 if any clone failed or is missing, 0 otherwise. Runs from cron (scripts/crontab/marveen.cron).
 set -uo pipefail
 
-KLONOK="${MUNKA_KLONOK:-/home/marveen/work/acropora-os /home/marveen/work/acropora-commerce /home/marveen/work/caparium-napplo /home/marveen/work/acropora-live}"
+KLONOK="${MUNKA_KLONOK:-/home/marveen/work/acropora-os /home/marveen/work/acropora-commerce /home/marveen/work/caparium-napplo /home/marveen/work/acropora-live /home/marveen/work/acropora-ai-agent-or}"
 GIT_AUTH="${MUNKA_KLON_GIT_AUTH:-$(dirname "${BASH_SOURCE[0]}")/git-auth.sh}"
 FETCH_TIMEOUT="${MUNKA_KLON_FETCH_TIMEOUT:-120}"
 

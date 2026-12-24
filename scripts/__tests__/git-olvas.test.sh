@@ -148,6 +148,11 @@ check 'a .git/refs other users can write' 2 "$(run gw log)"
 check 'a gitfile instead of a .git directory' 2 "$(run gf log)"
 check 'objects/info/alternates' 2 "$(run al log)"
 check 'too few arguments' 2 "$(run t)"
+# the real table, not the test copy: every repo the reviewer reviews has a tree here, and the usage line names it
+for name in marveen os commerce cap live ai; do
+  check "the shipped table names $name" 1 "$(grep -cE "^TREES=\"(.* )?$name=/home/marveen/" "$SRC")"
+done
+check 'the usage line names every tree' 1 "$(grep -c '<marveen|os|commerce|cap|live|ai>' "$SRC")"
 
 echo
 [ "$fails" = 0 ] && { echo 'all pass'; exit 0; }
