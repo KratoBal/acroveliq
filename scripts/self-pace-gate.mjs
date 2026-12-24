@@ -89,10 +89,11 @@ const SCHED_BOUNDARY = '[;&|(`]'
 //
 // For these two words ONLY, also require something that looks like an actual
 // invocation: end of segment (a bare `batch` reads stdin -- still a real vector),
-// a flag, an input redirect, or an at(1) TIMESPEC (which at(1) requires anyway,
+// a flag (a dash GLUED to what follows: `at - x` and `at -= 1` are a variable
+// named `at` in somebody's code, measured 2026-12-23), an input redirect, or an at(1) TIMESPEC (which at(1) requires anyway,
 // so a real submit can never omit it). crontab/launchctl/systemd-run keep the
 // plain match: they are not English words, so prose cannot collide with them.
-const AT_INVOCATION = String.raw`(?=\s*$|\s+-|\s*<|\s+(?:now|noon|midnight|teatime|today|tomorrow|next\b|\+\s*\d|\d{1,2}:\d{2}|\d{3,4}\b|\d{1,2}\s*(?:am|pm)\b|\d{1,2}[./]\d{1,2}|(?:mon|tue|wed|thu|fri|sat|sun)|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)))`
+const AT_INVOCATION = String.raw`(?=\s*$|\s+-(?![\s=])|\s*<|\s+(?:now|noon|midnight|teatime|today|tomorrow|next\b|\+\s*\d|\d{1,2}:\d{2}|\d{3,4}\b|\d{1,2}\s*(?:am|pm)\b|\d{1,2}[./]\d{1,2}|(?:mon|tue|wed|thu|fri|sat|sun)|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)))`
 // `launchctl` needed the SAME narrowing, for a different reason than at/batch, and
 // the comment above ("not English words, so prose cannot collide") was measured
 // wrong on 2026-07-26 (found by Hacker). It is not an English word -- but the
@@ -267,6 +268,38 @@ export function maskInertLiterals(command) {
   return cur
 }
 
+// Blank out shell ARITHMETIC -- `(( ... ))` and `$(( ... ))` -- for the scheduler
+// check. A name in there is a variable, never a command: `(( at < end ))` is a
+// comparison, not at(1) reading a job from a file (false alarm, card 2db38bc1).
+// Only what is provably arithmetic: the two closing parens are adjacent (else it
+// is a subshell in a subshell, `((cmd); x)`), and inside there is no command or
+// backtick substitution (that does run), no quote and no newline (a `((` in one
+// string must not pair with a `))` in another and swallow the command between).
+export function blankArithmetic(command) {
+  const src = String(command ?? '')
+  let out = ''
+  let i = 0
+  while (i < src.length) {
+    if (src.startsWith('((', i)) {
+      let depth = 2
+      let j = i + 2
+      for (; j < src.length && depth > 1; j++) {
+        if (src[j] === '(') depth++
+        else if (src[j] === ')') depth--
+      }
+      const inner = src.slice(i + 2, j - 1)
+      if (depth === 1 && src[j] === ')' && !/\$\(|[`'"\n]/.test(inner)) {
+        out += '((' + ' '.repeat(inner.length) + '))'
+        i = j + 1
+        continue
+      }
+    }
+    out += src[i]
+    i++
+  }
+  return out
+}
+
 // Blank out curl/HTTP DATA-PAYLOAD arguments before self-pace matching. A -d /
 // --data body is data sent over the wire, NEVER a shell invocation, so a trigger
 // token that only appears INSIDE the payload must not false-deny. The classic
@@ -388,7 +421,7 @@ export function gateDecision(toolName, toolInput) {
     // the only one that gets quote-aware segments. Null (unresolvable quoting)
     // falls back to the naive split, i.e. to scanning strictly more.
     const masked = maskInertLiterals(safeCommand)
-    for (const seg of (masked == null ? naiveSegs : splitSegments(masked))) {
+    for (const seg of splitSegments(blankArithmetic(masked ?? safeCommand))) {
       // scheduler binaries: deny the exec/submit forms, allow pure read-listing
       if (SCHEDULER_RX.test(seg) && !SCHEDULER_READ_RX.test(seg)) return { deny: true }
     }

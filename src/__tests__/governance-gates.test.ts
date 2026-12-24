@@ -68,6 +68,39 @@ describe('self-pace-gate gateDecision', () => {
       expect(selfPaceDecision('Bash', { command: cmd }).deny).toBe(true)
     }
   })
+  // Card 2db38bc1: a test-and-commit call was stopped for a variable called `at`.
+  it('ALLOWS a variable called "at" where no command can stand: arithmetic, and a minus or -= in code', () => {
+    for (const cmd of [
+      'echo $(( at - start ))',
+      'echo $((at - 1))',
+      '(( at < end )) && echo ok',
+      'for ((at=0; at < 5; at++)); do echo; done',
+      'if (( at + 1 > 3 )); then echo; fi',
+      'x=$(( (at - s) / 1000 ))',
+      'x="$(date)"; (( at < end )) || echo',
+      'node -e "const at=1; if (at - 1) console.log(`x`)"',
+      'cat > t.js <<EOF\nif (at - sent > 5) x(`a`)\nat -= 1\nEOF',
+    ]) {
+      expect(selfPaceDecision('Bash', { command: cmd }).deny, cmd).toBe(false)
+    }
+  })
+  it('STILL denies a real at in command position, also beside or inside double parentheses', () => {
+    for (const cmd of [
+      '(at -f /tmp/x.sh now)',
+      '((at -f /tmp/x.sh now); echo)',
+      '((at now) )',
+      'echo $(( $(at now) ))',
+      'echo $(( `at now` ))',
+      '(( x )); at now + 1 minute',
+      'echo "((" ; at now ; echo "))"',
+      'echo "$(date) (("; at now; echo "))"',
+      'at -t 202601011200 -f x',
+      'at --help',
+      'at +1 minute',
+    ]) {
+      expect(selfPaceDecision('Bash', { command: cmd }).deny, cmd).toBe(true)
+    }
+  })
   it('STILL denies a real command substitution hidden in a commit message', () => {
     expect(selfPaceDecision('Bash', { command: 'git commit -m "$(crontab -r)"' }).deny).toBe(true)
     // unquoted heredoc delimiter DOES expand -> must stay caught
