@@ -82,6 +82,8 @@ check 'no refused clone left a folder' 0 "$(ls "$T/zona" | grep -cE '^pr-(marvee
 echo 'the AI service (acrobot 30257): its own prefix and repo'
 git init -q "$T/airepo"; git -C "$T/airepo" remote add origin https://github.com/KratoBal/acropora-ai-agent.git
 check 'ai -> KratoBal/acropora-ai-agent#N in pr-ai<N>' 1 "$(g "$T/airepo" ai 116 | grep -c 'pr-ai116 pr: KratoBal/acropora-ai-agent#116 umask=')"
+# the default clone is the one the reviewer's git-olvas.sh reads (card b07ef3c7): two different trees would hide a head from one
+check 'the ai default clone is the git-olvas ai tree' 1 "$(grep -c "DEFAULT_REPO=$(sed -n 's/^TREES=.* ai=\([^ "]*\).*/\1/p' "$HERE/../git-olvas.sh"); PFX=\"pr-ai\"" "$HERE/../review-csomag.sh")"
 check 'ai with a clone of another repo -> refuse' 1 "$(g "$T/repo" ai 117 >/dev/null; echo $?)"
 
 echo 'the first customer project (acrobot 32393): pr-cap<N> is KratoBal/caparium-napplo#N'

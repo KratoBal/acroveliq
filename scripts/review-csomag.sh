@@ -153,7 +153,7 @@ case "${1:-}" in
   marveen) DEFAULT_REPO=/home/marveen/marveen; PFX="pr-marveen"; SLUG=KratoBal/acroveliq; SLUG_OLD=KratoBal/marveen ;;
   # the AI service (acrobot, 2026-10-14, msg 30257: pr-ai37 was made by hand, and the
   # reviewer's two scripts did not know the prefix; barracuda 30249)
-  ai) DEFAULT_REPO=/home/marveen/work/acropora-ai-agent; PFX="pr-ai"; SLUG=KratoBal/acropora-ai-agent ;;
+  ai) DEFAULT_REPO=/home/marveen/work/acropora-ai-agent-or; PFX="pr-ai"; SLUG=KratoBal/acropora-ai-agent ;;
   # the first customer project (Cápárium nAPPló, acrobot 32393, 2026-10-19): pr-cap<N>
   cap) DEFAULT_REPO=/home/marveen/work/caparium-napplo; PFX="pr-cap"; SLUG=KratoBal/caparium-napplo ;;
   # Barka (acrobot 60141, 2026-11-23: the Next security fix was its first PR): pr-barka<N>
