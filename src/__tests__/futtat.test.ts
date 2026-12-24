@@ -596,6 +596,27 @@ describe('futtat: the log', () => {
     ])
   }, 30_000)
 
+  it('FUTTAT-NOHUP: a signal the caller had set to be ignored stays ignored, the run finishes', async () => {
+    const pidFile = join(mkdtempSync(join(root, 'nohup-')), 'pid')
+    const runner = spawn('bash', ['-c', `trap '' HUP INT; exec python3 "$0" "$@"`, SCRIPT, 'run', '--feladat', 'proba', '--fajta', 'egyeb', '--', 'bash', '-c', `echo > ${pidFile}; sleep 2; echo VEGE`], { env, stdio: 'ignore' })
+    const ended = new Promise<number | null>((resolve) => runner.on('exit', resolve))
+    while (!existsSync(pidFile)) await new Promise((r) => setTimeout(r, 50))
+    runner.kill('SIGHUP')
+    runner.kill('SIGINT')
+    const code = await ended
+    const log = newestLog()
+    expect([code, /^VEGE$/m.test(log), log.includes('MEGSZAKÍTVA')], 'FUTTAT-NOHUP').toEqual([0, true, false])
+  }, 20_000)
+
+  it('FUTTAT-PEAK-KEPT: samples that fail in the middle of a run do not throw away what the others measured', () => {
+    const meminfo = meminfoOf(12_288_000)
+    spawnSync('python3', [SCRIPT, 'run', '--feladat', 'proba', '--fajta', 'egyeb', '--', 'bash', '-c', `sleep 1.6; mv ${meminfo} ${meminfo}.off; sleep 2; mv ${meminfo}.off ${meminfo}; sleep 1.6`], {
+      env: { ...env, FUTTAT_MEMINFO: meminfo },
+      encoding: 'utf-8',
+    })
+    expect(newestLog(), 'FUTTAT-PEAK-KEPT').toMatch(/^# memoria: a parancs csúcsa \d+ MB, a legkisebb szabad hely közben 12000 MB; volt sikertelen mérés, akkor az őr nem figyelt$/m)
+  }, 20_000)
+
   it('FUTTAT-BLIND: with no readable memory the run goes on under the careful ceiling and says that nobody watches it', () => {
     spawnSync('python3', [SCRIPT, 'run', '--feladat', 'proba', '--fajta', 'test', '--', 'bash', '-c', 'echo "N=$NODE_OPTIONS"'], {
       env: { ...env, FUTTAT_MEMINFO: join(root, 'nincs-meminfo'), NODE_OPTIONS: '' },

@@ -652,11 +652,11 @@ class Watchdog(threading.Thread):
                 return
 
     def note(self) -> str | None:
-        if self.blind:
-            return BLIND_NOTE
         if self.lowest is None:
-            return None  # over before the first sample
-        return f"memoria: a parancs csúcsa {self.peak} MB, a legkisebb szabad hely közben {self.lowest} MB"
+            return BLIND_NOTE if self.blind else None  # never measured, or over before the first sample
+        measured = f"memoria: a parancs csúcsa {self.peak} MB, a legkisebb szabad hely közben {self.lowest} MB"
+        # a failed sample does not throw away what the others saw
+        return f"{measured}; volt sikertelen mérés, akkor az őr nem figyelt" if self.blind else measured
 
 
 def limit_cores(limit: int) -> str:
@@ -888,8 +888,10 @@ def cmd_run(args: argparse.Namespace) -> int:
     try:
         # without a handler a SIGTERM or SIGHUP ends futtat on the spot: the command runs on, unwatched, while the
         # fleet lock is free for the next heavy run, and the node directory stays behind
+        # a signal the caller had already set to be ignored (nohup, a background shell) stays ignored
         for each in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
-            signal.signal(each, interrupt)
+            if signal.getsignal(each) != signal.SIG_IGN:
+                signal.signal(each, interrupt)
         process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", env=child_env)
         assert process.stdout is not None
         watchdog = Watchdog(process.pid)
