@@ -68,6 +68,86 @@ describe('self-pace-gate gateDecision', () => {
       expect(selfPaceDecision('Bash', { command: cmd }).deny).toBe(true)
     }
   })
+  // Card 2db38bc1: a test-and-commit call was stopped for a variable called `at`.
+  it('ALLOWS a variable called "at" where no command can stand: arithmetic, and a minus or -= in code', () => {
+    for (const cmd of [
+      'echo $(( at - start ))',
+      'echo $((at - 1))',
+      '(( at < end )) && echo ok',
+      'for ((at=0; at < 5; at++)); do echo; done',
+      'if (( at + 1 > 3 )); then echo; fi',
+      'x=$(( (at - s) / 1000 ))',
+      'x="$(date)"; (( at < end )) || echo',
+      'node -e "const at=1; if (at - 1) console.log(`x`)"',
+      'cat > t.js <<EOF\nif (at - sent > 5) x(`a`)\nat -= 1\nEOF',
+    ]) {
+      expect(selfPaceDecision('Bash', { command: cmd }).deny, cmd).toBe(false)
+    }
+  })
+  // The stopped call itself, shortened: one `$(t)` in a helper made the whole call unmaskable.
+  it('ALLOWS quoted JavaScript about "at" beside a harmless substitution in another string', () => {
+    const cmd = [
+      't(){ timeout 60 node tests/broadcast.mjs 2>&1 | head -1; }',
+      'r(){ python3 - "$1" "$2" <<\'EOF\'',
+      'import sys',
+      'EOF',
+      'echo "$3 -> $(t)"; cp "$S/bm.keep" public/broadcast-model.js; }',
+      'r "if(at&&!at.length)continue;" "" "shown"',
+      'r "(!at||at.some(x=>x.modules.includes(\'ograf\')))" "true" "sure"',
+      'git commit -qm "fix: the warning over the draw"',
+    ].join('\n')
+    expect(selfPaceDecision('Bash', { command: cmd }).deny).toBe(false)
+  })
+  // Three ways the narrowed scan let a real call through (review of 08235d7f).
+  it('STILL denies behind an escaped parenthesis, a quoted flag, and a string that is run', () => {
+    for (const cmd of [
+      '((echo \\( ); at now; echo \\))',
+      '((echo ${x#(} ); at now; echo ${x#)})',
+      'at -"f" /tmp/x now',
+      "at -'f' /tmp/x now",
+      'at -"t" 202601011200',
+      'eval "x; at now"; echo "$(date)"',
+      'bash -c "cd x; crontab f"; echo "$(date)"',
+      'sh -ec "x; at now"; echo "$(date)"',
+      '/bin/zsh -l -c "x; at now"; echo "$(date)"',
+    ]) {
+      expect(selfPaceDecision('Bash', { command: cmd }).deny, cmd).toBe(true)
+    }
+  })
+  it('STILL denies what runs in or beside a string with a substitution', () => {
+    for (const cmd of [
+      'echo "n: $(t)"; at now + 1 minute',
+      'echo "$(at now)"',
+      'echo "x $(echo hi; at now) y"',
+      // the quote inside the substitution ends the naive pairing early
+      'x="$(echo ")"; at now; echo ")"',
+      'x="$(echo \'(\')"; at now; echo "y"',
+      'echo "$(case a in a) echo ";; esac)"; at now; echo ""',
+      'echo "$(t # )"\n)"; at now',
+      'echo "`t`" "a;b"; at now',
+      // a paren inside ${...} does not close the substitution
+      'echo "$(echo ${x:-)} ""; at now; echo "")"',
+    ]) {
+      expect(selfPaceDecision('Bash', { command: cmd }).deny, cmd).toBe(true)
+    }
+  })
+  it('STILL denies a real at in command position, also beside or inside double parentheses', () => {
+    for (const cmd of [
+      '(at -f /tmp/x.sh now)',
+      '((at -f /tmp/x.sh now); echo)',
+      '((at now) )',
+      'echo $(( $(at now) ))',
+      'echo $(( `at now` ))',
+      '(( x )); at now + 1 minute',
+      'echo "((" ; at now ; echo "))"',
+      'echo "$(date) (("; at now; echo "))"',
+      'at -t 202601011200 -f x',
+      'at --help',
+      'at +1 minute',
+    ]) {
+      expect(selfPaceDecision('Bash', { command: cmd }).deny, cmd).toBe(true)
+    }
+  })
   it('STILL denies a real command substitution hidden in a commit message', () => {
     expect(selfPaceDecision('Bash', { command: 'git commit -m "$(crontab -r)"' }).deny).toBe(true)
     // unquoted heredoc delimiter DOES expand -> must stay caught

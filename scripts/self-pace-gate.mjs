@@ -89,10 +89,12 @@ const SCHED_BOUNDARY = '[;&|(`]'
 //
 // For these two words ONLY, also require something that looks like an actual
 // invocation: end of segment (a bare `batch` reads stdin -- still a real vector),
-// a flag, an input redirect, or an at(1) TIMESPEC (which at(1) requires anyway,
+// a flag (any dash but the two of somebody's code, where `at` is a variable:
+// `at - x`, one space, and `at -= 1`; measured 2026-12-23. A quoted flag, `at -"f"`,
+// is masked to SEVERAL spaces after its dash and stays a flag), an input redirect, or an at(1) TIMESPEC (which at(1) requires anyway,
 // so a real submit can never omit it). crontab/launchctl/systemd-run keep the
 // plain match: they are not English words, so prose cannot collide with them.
-const AT_INVOCATION = String.raw`(?=\s*$|\s+-|\s*<|\s+(?:now|noon|midnight|teatime|today|tomorrow|next\b|\+\s*\d|\d{1,2}:\d{2}|\d{3,4}\b|\d{1,2}\s*(?:am|pm)\b|\d{1,2}[./]\d{1,2}|(?:mon|tue|wed|thu|fri|sat|sun)|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)))`
+const AT_INVOCATION = String.raw`(?=\s*$|\s+-(?!=|\s(?!\s))|\s*<|\s+(?:now|noon|midnight|teatime|today|tomorrow|next\b|\+\s*\d|\d{1,2}:\d{2}|\d{3,4}\b|\d{1,2}\s*(?:am|pm)\b|\d{1,2}[./]\d{1,2}|(?:mon|tue|wed|thu|fri|sat|sun)|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)))`
 // `launchctl` needed the SAME narrowing, for a different reason than at/batch, and
 // the comment above ("not English words, so prose cannot collide") was measured
 // wrong on 2026-07-26 (found by Hacker). It is not an English word -- but the
@@ -188,8 +190,15 @@ export function splitSegments(command) {
 // FAIL-CLOSED in three places, because "could not parse" must mean "scan more",
 // never "scan less":
 //   - unterminated quote or heredoc -> null (caller uses the naive split)
-//   - a double-quoted region containing $(...) or a backtick -> null; the shell
-//     runs what is inside, so a `;` in there IS a real separator
+//   - a double-quoted region containing a backtick, or a $(...) that cannot be
+//     shown to end inside the region, or any $(...) in a command that also hands
+//     a string to `eval` or a shell's `-c` (that string runs, and masking would
+//     hide it) -> null; the shell runs what is inside, so
+//     a `;` in there IS a real separator. A $(...) that does end inside keeps
+//     ITS region unmasked (scanned as it stands) and the rest of the command is
+//     still masked: one `echo "n: $(t)"` must not turn every quoted argument
+//     beside it back into commands (card 2db38bc1: `"if(at&&!at.length)"` was
+//     split at && and read as a bare at).
 //   - a heredoc with an UNQUOTED tag whose body contains $(...) or a backtick
 //     -> null, same reason (an unquoted tag expands the body)
 // NOTE ON THE SHAPE OF THIS FIX. The first attempt made the SEGMENTER
@@ -202,6 +211,23 @@ export function splitSegments(command) {
 // happened to reject the following bar. So the primitive is not "split more
 // carefully", it is "the inert text must not be there": mask it out, then let
 // the existing splitter and regexes run unchanged on what remains.
+// Is the end of this double-quoted region really its end, although it holds a
+// $(...)? Only if every substitution closes inside it, with nothing that can
+// hide a parenthesis or a quote from this count. Anything doubtful: false.
+function substitutionsCloseInside(inner) {
+  if (/[`'#{\\\n]|\bcase\b/.test(inner)) return false
+  let depth = 0
+  for (let k = 0; k < inner.length; k++) {
+    if (inner.startsWith('$(', k)) { depth++; k++ }
+    else if (depth > 0 && inner[k] === '(') depth++
+    else if (depth > 0 && inner[k] === ')') depth--
+  }
+  return depth === 0
+}
+
+// `eval "..."`, `bash -c "..."`: a quoted string that IS a command.
+const RUNS_A_STRING_RX = /\beval\b|\b(?:ba|z|da|k)?sh\b[^\n;|&]*\s-[A-Za-z]*c\b/
+
 export function maskInertLiterals(command) {
   const src = String(command ?? '').replace(/\\\r?\n/g, ' ')
   let cur = ''
@@ -258,13 +284,50 @@ export function maskInertLiterals(command) {
       while (j < src.length && src[j] !== '"') { j += src[j] === '\\' ? 2 : 1 }
       if (j >= src.length) return null
       const inner = src.slice(i + 1, j)
-      if (/\$\(|`/.test(inner)) return null // may run a command -> not inert
+      if (/\$\(|`/.test(inner)) { // may run a command -> not inert
+        if (RUNS_A_STRING_RX.test(src) || !substitutionsCloseInside(inner)) return null
+        cur += src.slice(i, j + 1); i = j + 1; continue
+      }
       cur += blank(src.slice(i, j + 1)); i = j + 1; continue
     }
 
     cur += c; i++
   }
   return cur
+}
+
+// Blank out shell ARITHMETIC -- `(( ... ))` and `$(( ... ))` -- for the scheduler
+// check. A name in there is a variable, never a command: `(( at < end ))` is a
+// comparison, not at(1) reading a job from a file (false alarm, card 2db38bc1).
+// Only what is provably arithmetic: the two closing parens are adjacent (else it
+// is a subshell in a subshell, `((cmd); x)`), and inside there is no command or
+// backtick substitution (that does run), no quote and no newline (a `((` in one
+// string must not pair with a `))` in another and swallow the command between),
+// and no backslash or { : `((echo \( ); at now; echo \))` is three commands to
+// bash and one balanced pair to a count of parentheses.
+export function blankArithmetic(command) {
+  const src = String(command ?? '')
+  let out = ''
+  let i = 0
+  while (i < src.length) {
+    if (src.startsWith('((', i)) {
+      let depth = 2
+      let j = i + 2
+      for (; j < src.length && depth > 1; j++) {
+        if (src[j] === '(') depth++
+        else if (src[j] === ')') depth--
+      }
+      const inner = src.slice(i + 2, j - 1)
+      if (depth === 1 && src[j] === ')' && !/\$\(|[`'"\n\\{]/.test(inner)) {
+        out += '((' + ' '.repeat(inner.length) + '))'
+        i = j + 1
+        continue
+      }
+    }
+    out += src[i]
+    i++
+  }
+  return out
 }
 
 // Blank out curl/HTTP DATA-PAYLOAD arguments before self-pace matching. A -d /
@@ -388,7 +451,7 @@ export function gateDecision(toolName, toolInput) {
     // the only one that gets quote-aware segments. Null (unresolvable quoting)
     // falls back to the naive split, i.e. to scanning strictly more.
     const masked = maskInertLiterals(safeCommand)
-    for (const seg of (masked == null ? naiveSegs : splitSegments(masked))) {
+    for (const seg of splitSegments(blankArithmetic(masked ?? safeCommand))) {
       // scheduler binaries: deny the exec/submit forms, allow pure read-listing
       if (SCHEDULER_RX.test(seg) && !SCHEDULER_READ_RX.test(seg)) return { deny: true }
     }
