@@ -88,14 +88,19 @@ HEAVY_LOCK_POLL_SECONDS = 1.0
 # command line or inside a package script, is lowered to it.
 HEAP_CEILING_MB = 5120
 HEAP_FLOOR_MB = 512
+# the ceiling of a run whose free memory cannot be read: nobody watches it, so the old, careful number holds
+HEAP_BLIND_MB = 1536
 MEMINFO = Path(os.environ.get("FUTTAT_MEMINFO", "/proc/meminfo"))
 # the container's own limit: /proc/meminfo is the HOST's (scripts/kontener_memoria.py)
 CGROUP = Path(os.environ.get("FUTTAT_CGROUP", "/sys/fs/cgroup"))
 # THE WATCHDOG (card 91ab6ff0). A heap ceiling is per process, and a run is many processes (turbo tasks, vitest
-# workers), so it alone cannot keep the container up. While the command runs, the free memory is sampled; below this on
-# WATCHDOG_STRIKES samples in a row the run's whole process tree is killed. The line is the memory guard's own
-# "pressure" line, so the run goes before an idle agent is stopped for it.
+# workers), so it alone cannot keep the container up. While the command runs, the free memory is sampled; below
+# WATCHDOG_FLOOR_MB, with the run's own tree holding at least WATCHDOG_RUN_MB, on WATCHDOG_STRIKES samples in a row the
+# whole tree is killed. The floor is the memory guard's own "pressure" line, so a heavy run goes before an idle agent is
+# stopped for it. A small run is left alone: killing a git step or a migration because somebody else filled the
+# container frees nothing.
 WATCHDOG_FLOOR_MB = 1024
+WATCHDOG_RUN_MB = 512
 WATCHDOG_STRIKES = 2
 WATCHDOG_SECONDS = 1.0
 WATCHDOG_EXIT = 137
@@ -455,27 +460,37 @@ def prune(root: Path, days: int, now: float) -> int:
 
 # ---- commands ----------------------------------------------------------------
 
+_MEMORY = None
+
+
 def memory_module():
-    """scripts/kontener_memoria.py, loaded on use and by path: the permission hooks load this file by path too, for
-    its masker alone, and must not need a second module for that."""
+    """scripts/kontener_memoria.py, loaded once, on use and by path: the permission hooks load this file by path too,
+    for its masker alone, and must not need a second module for that."""
+    global _MEMORY
+    if _MEMORY is not None:
+        return _MEMORY
     spec = importlib.util.spec_from_file_location("kontener_memoria", Path(__file__).resolve().with_name("kontener_memoria.py"))
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    _MEMORY = module
     return module
 
 
 def free_mb() -> int | None:
     """Free memory in MB: the smaller of the host's and the container's own; None when unreadable."""
-    available, _ = memory_module().available_kb(str(MEMINFO), str(CGROUP))
+    try:
+        available, _ = memory_module().available_kb(str(MEMINFO), str(CGROUP))
+    except Exception:  # a broken reader must not stop a run, or silently end the watchdog: the caller says it is blind
+        return None
     return None if available is None else available // 1024
 
 
 def heap_ceiling() -> tuple[int, int | None]:
-    """The heap ceiling in MB, and the free memory it came from (None: unreadable, the plain ceiling holds)."""
+    """The heap ceiling in MB, and the free memory it came from (None: unreadable, the careful ceiling holds)."""
     available = free_mb()
     if available is None:
-        return HEAP_CEILING_MB, None
+        return HEAP_BLIND_MB, None
     return max(HEAP_FLOOR_MB, min(HEAP_CEILING_MB, available - WATCHDOG_FLOOR_MB)), available
 
 
@@ -504,9 +519,22 @@ for a in "$@"; do
   fi
   args+=("$a")
 done
-if [[ ${NODE_OPTIONS-} =~ --max[-_]old[-_]space[-_]size=([0-9]+) ]] && (( 10#${BASH_REMATCH[1]} > ceiling )); then
-  export NODE_OPTIONS="${NODE_OPTIONS//"${BASH_REMATCH[0]}"/--max-old-space-size=$ceiling}"
-fi
+# NODE_OPTIONS: node takes the LAST heap flag, so every one is lowered (a script may append to the value); a value
+# without one (a script that overwrote it) gets the ceiling, or node would fall back to its own default
+pattern='--max[-_]old[-_]space[-_]size=([0-9]+)'
+rest=${NODE_OPTIONS-}
+options=
+found=
+while [[ $rest =~ $pattern ]]; do
+  flag=${BASH_REMATCH[0]}
+  found=1
+  options+=${rest%%"$flag"*}
+  if (( 10#${BASH_REMATCH[1]} > ceiling )); then options+=--max-old-space-size=$ceiling; else options+=$flag; fi
+  rest=${rest#*"$flag"}
+done
+options+=$rest
+[[ $found ]] || options="${options:+$options }--max-old-space-size=$ceiling"
+export NODE_OPTIONS="$options"
 exec @NODE@ "${args[@]}"
 """
 
@@ -576,6 +604,24 @@ def kill_tree(root: int) -> None:
             pass
 
 
+BLIND_NOTE = "memoria: nem mérhető, a memória-őr nem figyel"
+
+
+class Interrupted(BaseException):
+    """futtat itself was told to stop; a BaseException, so no `except Exception` on the way swallows it."""
+
+    def __init__(self, signum: int):
+        super().__init__(signum)
+        self.signum = signum
+
+
+def interrupt(signum: int, _frame: object) -> None:
+    # once: a second signal must not cut the cleanup that the first one started
+    for each in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(each, signal.SIG_IGN)
+    raise Interrupted(signum)
+
+
 class Watchdog(threading.Thread):
     """Samples the free memory while the command runs; kills the command's tree before the container is full."""
 
@@ -585,6 +631,7 @@ class Watchdog(threading.Thread):
         self.done = threading.Event()
         self.lowest: int | None = None
         self.peak = 0
+        self.blind = False
         self.killed_at: int | None = None
 
     def run(self) -> None:
@@ -592,16 +639,21 @@ class Watchdog(threading.Thread):
         while not self.done.wait(WATCHDOG_SECONDS):
             free = free_mb()
             if free is None:
+                self.blind = True
+                strikes = 0
                 continue
             self.lowest = free if self.lowest is None else min(free, self.lowest)
-            self.peak = max(self.peak, private_mb([self.pid, *process_tree(self.pid)]))
-            strikes = strikes + 1 if free < WATCHDOG_FLOOR_MB else 0
+            own = private_mb([self.pid, *process_tree(self.pid)])
+            self.peak = max(self.peak, own)
+            strikes = strikes + 1 if free < WATCHDOG_FLOOR_MB and own >= WATCHDOG_RUN_MB else 0
             if strikes >= WATCHDOG_STRIKES:
                 self.killed_at = free
                 kill_tree(self.pid)
                 return
 
     def note(self) -> str | None:
+        if self.blind:
+            return BLIND_NOTE
         if self.lowest is None:
             return None  # over before the first sample
         return f"memoria: a parancs csúcsa {self.peak} MB, a legkisebb szabad hely közben {self.lowest} MB"
@@ -831,27 +883,41 @@ def cmd_run(args: argparse.Namespace) -> int:
     masker = Masker(hashes)
     started = time.monotonic()
     lines: list[str] = []
+    blind = free_mb() is None
+    interrupted = None
     try:
+        # without a handler a SIGTERM or SIGHUP ends futtat on the spot: the command runs on, unwatched, while the
+        # fleet lock is free for the next heavy run, and the node directory stays behind
+        for each in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            signal.signal(each, interrupt)
         process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", env=child_env)
         assert process.stdout is not None
         watchdog = Watchdog(process.pid)
         watchdog.start()
-        for raw in process.stdout:
-            lines.append(masker.line(raw.rstrip("\n")))
-        code = process.wait()
+        try:
+            for raw in process.stdout:
+                lines.append(masker.line(raw.rstrip("\n")))
+            code = process.wait()
+        except Interrupted as stop:
+            kill_tree(process.pid)
+            process.wait()
+            interrupted = stop.signum
+            code = 128 + stop.signum
         watchdog.done.set()
         watchdog.join()
     finally:
         if shim:
             shutil.rmtree(shim, ignore_errors=True)
     stopped = None
-    if watchdog.killed_at is not None:
+    if interrupted is not None:
+        stopped = f"MEGSZAKÍTVA: a futtató {signal.Signals(interrupted).name} jelet kapott, a parancsot leállította. A parancs NEM fejeződött be."
+    elif watchdog.killed_at is not None:
         code = WATCHDOG_EXIT
         stopped = (
             f"MEMÓRIA-ŐR: a futást leállítottam, a szabad memória {watchdog.killed_at} MB-ra esett (határ: {WATCHDOG_FLOOR_MB} MB). "
             "A parancs NEM fejeződött be. Futtasd kisebb darabokban (turbo-nál --concurrency=1), vagy amikor több a szabad memória."
         )
-    memory_note = watchdog.note()
+    memory_note = BLIND_NOTE if blind else watchdog.note()
     duration = time.monotonic() - started
     if lock_fd is not None:
         os.close(lock_fd)

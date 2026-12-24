@@ -13,7 +13,7 @@
 //     switch that lets it go on is taken by any value but "1", or is silent;
 //     an empty list runs without saying so.
 import { describe, it, expect, beforeEach, afterAll } from 'vitest'
-import { execFileSync, spawnSync } from 'node:child_process'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir, userInfo } from 'node:os'
@@ -489,7 +489,8 @@ describe('futtat: the log', () => {
       ['N=--max-old-space-size=5120', 'A=node --max-old-space-size=5120 x.js', true],
       ['N=--max-old-space-size=976', 'A=node --max-old-space-size=976 x.js', true],
       ['N=--max-old-space-size=512 --enable-source-maps', 'A=node --max-old-space-size=512 x.js', true],
-      ['N=--max-old-space-size=1024', 'A=node --max-old-space-size=5120 x.js', true],
+      // nothing readable: the careful 1536, not the largest
+      ['N=--max-old-space-size=1024', 'A=node --max-old-space-size=1536 x.js', true],
       ['N=--max-old-space-size=1168', 'A=node --max-old-space-size=1168 x.js', true],
       ['N=--max-old-space-size=4096', 'A=node --max-old-space-size=6144 x.js', false],
     ])
@@ -504,6 +505,10 @@ describe('futtat: the log', () => {
       `node --max_old_space_size=6144 ${show}`,
       `NODE_OPTIONS=--max-old-space-size=8192 node ${show}`,
       `node --max-old-space-size=300 ${show}`,
+      // node takes the last flag: a script that appends its own must not get past the ceiling
+      `NODE_OPTIONS="$NODE_OPTIONS --max-old-space-size=6144 --max_old_space_size=300 --max-old-space-size=7000" node ${show}`,
+      // a script that overwrites the value loses the ceiling unless it is put back
+      `NODE_OPTIONS=--no-warnings node ${show}`,
       'echo "NODE=$(command -v node)"',
     ].join('\n'))
     const lines = (kind: string) => {
@@ -522,6 +527,8 @@ describe('futtat: the log', () => {
         `[["--max-old-space-size=5120"],"${given}"]`,
         '[[],"--max-old-space-size=5120"]',
         `[["--max-old-space-size=300"],"${given}"]`,
+        `[[],"${given} ${given} --max_old_space_size=300 ${given}"]`,
+        `[[],"--no-warnings ${given}"]`,
       ],
       true,
       false,
@@ -530,19 +537,24 @@ describe('futtat: the log', () => {
     expect(lines('egyeb')[0], 'FUTTAT-SCRIPT-HEAP').toBe('[["--max-old-space-size=6144"],""]')
   })
 
-  it('FUTTAT-WATCHDOG: under the line the whole process tree is killed and the run says so with exit 137; above it the run finishes', () => {
-    const go = (currentMb: number, seconds: number) => {
+  /** A grandchild that writes its pid to `pidFile` and waits; `bigMb` of it is really resident. */
+  const grandchild = (pidFile: string, seconds: number, bigMb = 0) =>
+    bigMb
+      ? `bash -c 'python3 -c "import os,time; x=bytes([1])*(${bigMb}<<20); open(\\"${pidFile}\\",\\"w\\").write(str(os.getpid())); time.sleep(${seconds})"'; echo VEGE`
+      : `bash -c 'sleep ${seconds} & echo $! > ${pidFile}; wait'; echo VEGE`
+  /** Gone, or a zombie nobody has collected yet. */
+  const alive = (pid: string) => existsSync(`/proc/${pid}/stat`) && !/\) [ZX] /.test(readFileSync(`/proc/${pid}/stat`, 'utf-8'))
+
+  it('FUTTAT-WATCHDOG: under the line a run that holds real memory is killed as a whole tree, with exit 137; a small run, or a big one above the line, finishes', () => {
+    const go = (currentMb: number, seconds: number, bigMb = 0) => {
       const pidFile = join(mkdtempSync(join(root, 'pid-')), 'pid')
       const started = Date.now()
       const result = spawnSync(
         'python3',
         // a grandchild: killing only the direct child would leave it running
-        [SCRIPT, 'run', '--feladat', 'proba', '--fajta', 'egyeb', '--', 'bash', '-c', `bash -c 'sleep ${seconds} & echo $! > ${pidFile}; wait'; echo VEGE`],
+        [SCRIPT, 'run', '--feladat', 'proba', '--fajta', 'egyeb', '--', 'bash', '-c', grandchild(pidFile, seconds, bigMb)],
         { env: { ...env, FUTTAT_CGROUP: cgroup(currentMb) }, encoding: 'utf-8' },
       )
-      const pid = readFileSync(pidFile, 'utf-8').trim()
-      // gone, or a zombie nobody has collected yet
-      const alive = existsSync(`/proc/${pid}/stat`) && !/\) [ZX] /.test(readFileSync(`/proc/${pid}/stat`, 'utf-8'))
       const log = newestLog()
       return {
         code: result.status,
@@ -550,14 +562,51 @@ describe('futtat: the log', () => {
         logged: /^# MEMÓRIA-ŐR: /m.test(log),
         measured: /^# memoria: a parancs csúcsa \d+ MB, a legkisebb szabad hely közben \d+ MB$/m.test(log),
         finished: /^VEGE$/m.test(log),
-        alive,
-        quick: Date.now() - started < 10_000,
+        alive: alive(readFileSync(pidFile, 'utf-8').trim()),
+        quick: Date.now() - started < 15_000,
       }
     }
-    // 8192 - 7680 = 512 MB free, under the 1024 MB line
-    expect(go(7680, 30), 'FUTTAT-WATCHDOG').toEqual({ code: 137, said: true, logged: true, measured: true, finished: false, alive: false, quick: true })
-    expect(go(2000, 3), 'FUTTAT-WATCHDOG').toEqual({ code: 0, said: false, logged: false, measured: true, finished: true, alive: false, quick: true })
+    const ran = { code: 0, said: false, logged: false, measured: true, finished: true, alive: false, quick: true }
+    // 8192 - 7680 = 512 MB free, under the 1024 MB line; the run holds 700 MB
+    expect(go(7680, 30, 700), 'FUTTAT-WATCHDOG').toEqual({ code: 137, said: true, logged: true, measured: true, finished: false, alive: false, quick: true })
+    // the same full container, a run that holds next to nothing: somebody else filled it
+    expect(go(7680, 3), 'FUTTAT-WATCHDOG').toEqual(ran)
+    expect(go(2000, 3, 700), 'FUTTAT-WATCHDOG').toEqual(ran)
+  }, 60_000)
+
+  it('FUTTAT-SIGNAL: a SIGTERM or SIGHUP to the runner stops the command tree, removes the node directory, keeps the log, and exits 128+signal', async () => {
+    const stop = async (signal: 'SIGTERM' | 'SIGHUP') => {
+      const dir = mkdtempSync(join(root, 'jel-'))
+      const pidFile = join(dir, 'pid')
+      const command = `echo "NODE=$(command -v node)"; ${grandchild(pidFile, 30)}`
+      const runner = spawn('python3', [SCRIPT, 'run', '--feladat', 'proba', '--fajta', 'typecheck', '--', 'bash', '-c', command], { env, stdio: 'ignore' })
+      const ended = new Promise<number | null>((resolve) => runner.on('exit', resolve))
+      while (!existsSync(pidFile) || !readFileSync(pidFile, 'utf-8').trim()) await new Promise((r) => setTimeout(r, 50))
+      // the line written before the grandchild started has to reach the runner first
+      await new Promise((r) => setTimeout(r, 300))
+      runner.kill(signal)
+      const code = await ended
+      const log = newestLog()
+      const shim = log.match(/^NODE=(.*)$/m)?.[1] ?? ''
+      return [code, alive(readFileSync(pidFile, 'utf-8').trim()), shim.includes('futtat-node-'), existsSync(shim), log.includes(`# MEGSZAKÍTVA: a futtató ${signal}`)]
+    }
+    expect([await stop('SIGTERM'), await stop('SIGHUP')], 'FUTTAT-SIGNAL').toEqual([
+      [143, false, true, false, true],
+      [129, false, true, false, true],
+    ])
   }, 30_000)
+
+  it('FUTTAT-BLIND: with no readable memory the run goes on under the careful ceiling and says that nobody watches it', () => {
+    spawnSync('python3', [SCRIPT, 'run', '--feladat', 'proba', '--fajta', 'test', '--', 'bash', '-c', 'echo "N=$NODE_OPTIONS"'], {
+      env: { ...env, FUTTAT_MEMINFO: join(root, 'nincs-meminfo'), NODE_OPTIONS: '' },
+      encoding: 'utf-8',
+    })
+    const log = newestLog()
+    expect(
+      [log.match(/^N=.*$/m)?.[0], log.includes('# memoria: nem mérhető, a memória-őr nem figyel')],
+      'FUTTAT-BLIND',
+    ).toEqual(['N=--max-old-space-size=1536', true])
+  })
 
   it('FUTTAT-CORES: the command and its children stay on 3 cores by default; --magok sets another number, 0 lifts it, and a nested run never widens it', () => {
     const mine = Number(execFileSync('nproc', { encoding: 'utf-8' }))
