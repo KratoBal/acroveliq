@@ -89,11 +89,12 @@ const SCHED_BOUNDARY = '[;&|(`]'
 //
 // For these two words ONLY, also require something that looks like an actual
 // invocation: end of segment (a bare `batch` reads stdin -- still a real vector),
-// a flag (a dash GLUED to what follows: `at - x` and `at -= 1` are a variable
-// named `at` in somebody's code, measured 2026-12-23), an input redirect, or an at(1) TIMESPEC (which at(1) requires anyway,
+// a flag (any dash but the two of somebody's code, where `at` is a variable:
+// `at - x`, one space, and `at -= 1`; measured 2026-12-23. A quoted flag, `at -"f"`,
+// is masked to SEVERAL spaces after its dash and stays a flag), an input redirect, or an at(1) TIMESPEC (which at(1) requires anyway,
 // so a real submit can never omit it). crontab/launchctl/systemd-run keep the
 // plain match: they are not English words, so prose cannot collide with them.
-const AT_INVOCATION = String.raw`(?=\s*$|\s+-(?![\s=])|\s*<|\s+(?:now|noon|midnight|teatime|today|tomorrow|next\b|\+\s*\d|\d{1,2}:\d{2}|\d{3,4}\b|\d{1,2}\s*(?:am|pm)\b|\d{1,2}[./]\d{1,2}|(?:mon|tue|wed|thu|fri|sat|sun)|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)))`
+const AT_INVOCATION = String.raw`(?=\s*$|\s+-(?!=|\s(?!\s))|\s*<|\s+(?:now|noon|midnight|teatime|today|tomorrow|next\b|\+\s*\d|\d{1,2}:\d{2}|\d{3,4}\b|\d{1,2}\s*(?:am|pm)\b|\d{1,2}[./]\d{1,2}|(?:mon|tue|wed|thu|fri|sat|sun)|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)))`
 // `launchctl` needed the SAME narrowing, for a different reason than at/batch, and
 // the comment above ("not English words, so prose cannot collide") was measured
 // wrong on 2026-07-26 (found by Hacker). It is not an English word -- but the
@@ -190,7 +191,9 @@ export function splitSegments(command) {
 // never "scan less":
 //   - unterminated quote or heredoc -> null (caller uses the naive split)
 //   - a double-quoted region containing a backtick, or a $(...) that cannot be
-//     shown to end inside the region -> null; the shell runs what is inside, so
+//     shown to end inside the region, or any $(...) in a command that also hands
+//     a string to `eval` or a shell's `-c` (that string runs, and masking would
+//     hide it) -> null; the shell runs what is inside, so
 //     a `;` in there IS a real separator. A $(...) that does end inside keeps
 //     ITS region unmasked (scanned as it stands) and the rest of the command is
 //     still masked: one `echo "n: $(t)"` must not turn every quoted argument
@@ -221,6 +224,9 @@ function substitutionsCloseInside(inner) {
   }
   return depth === 0
 }
+
+// `eval "..."`, `bash -c "..."`: a quoted string that IS a command.
+const RUNS_A_STRING_RX = /\beval\b|\b(?:ba|z|da|k)?sh\b[^\n;|&]*\s-[A-Za-z]*c\b/
 
 export function maskInertLiterals(command) {
   const src = String(command ?? '').replace(/\\\r?\n/g, ' ')
@@ -279,7 +285,7 @@ export function maskInertLiterals(command) {
       if (j >= src.length) return null
       const inner = src.slice(i + 1, j)
       if (/\$\(|`/.test(inner)) { // may run a command -> not inert
-        if (!substitutionsCloseInside(inner)) return null
+        if (RUNS_A_STRING_RX.test(src) || !substitutionsCloseInside(inner)) return null
         cur += src.slice(i, j + 1); i = j + 1; continue
       }
       cur += blank(src.slice(i, j + 1)); i = j + 1; continue
@@ -296,7 +302,9 @@ export function maskInertLiterals(command) {
 // Only what is provably arithmetic: the two closing parens are adjacent (else it
 // is a subshell in a subshell, `((cmd); x)`), and inside there is no command or
 // backtick substitution (that does run), no quote and no newline (a `((` in one
-// string must not pair with a `))` in another and swallow the command between).
+// string must not pair with a `))` in another and swallow the command between),
+// and no backslash or { : `((echo \( ); at now; echo \))` is three commands to
+// bash and one balanced pair to a count of parentheses.
 export function blankArithmetic(command) {
   const src = String(command ?? '')
   let out = ''
@@ -310,7 +318,7 @@ export function blankArithmetic(command) {
         else if (src[j] === ')') depth--
       }
       const inner = src.slice(i + 2, j - 1)
-      if (depth === 1 && src[j] === ')' && !/\$\(|[`'"\n]/.test(inner)) {
+      if (depth === 1 && src[j] === ')' && !/\$\(|[`'"\n\\{]/.test(inner)) {
         out += '((' + ' '.repeat(inner.length) + '))'
         i = j + 1
         continue

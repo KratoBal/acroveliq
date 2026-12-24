@@ -98,6 +98,22 @@ describe('self-pace-gate gateDecision', () => {
     ].join('\n')
     expect(selfPaceDecision('Bash', { command: cmd }).deny).toBe(false)
   })
+  // Three ways the narrowed scan let a real call through (review of 08235d7f).
+  it('STILL denies behind an escaped parenthesis, a quoted flag, and a string that is run', () => {
+    for (const cmd of [
+      '((echo \\( ); at now; echo \\))',
+      '((echo ${x#(} ); at now; echo ${x#)})',
+      'at -"f" /tmp/x now',
+      "at -'f' /tmp/x now",
+      'at -"t" 202601011200',
+      'eval "x; at now"; echo "$(date)"',
+      'bash -c "cd x; crontab f"; echo "$(date)"',
+      'sh -ec "x; at now"; echo "$(date)"',
+      '/bin/zsh -l -c "x; at now"; echo "$(date)"',
+    ]) {
+      expect(selfPaceDecision('Bash', { command: cmd }).deny, cmd).toBe(true)
+    }
+  })
   it('STILL denies what runs in or beside a string with a substitution', () => {
     for (const cmd of [
       'echo "n: $(t)"; at now + 1 minute',
