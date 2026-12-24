@@ -38,11 +38,17 @@ import fcntl
 import bisect
 import grp
 import hashlib
+import importlib.util
 import json
 import os
 import re
+import shlex
+import shutil
+import signal
 import subprocess
 import sys
+import tempfile
+import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -74,14 +80,30 @@ HEAVY_LOCK_MAX_ENV = "FUTTAT_NEHEZ_ZAR_MAX_MP"
 HEAVY_LOCK_MAX_DEFAULT = 1800
 HEAVY_LOCK_TIMEOUT_EXIT = 75  # EX_TEMPFAIL: try again later, nothing ran
 HEAVY_LOCK_POLL_SECONDS = 1.0
-# A heavy run's heap ceiling (task flotta-memoria-or, acrobot 44384): 2026-11-06 12:1x a tsc with
-# --max-old-space-size=3072 ran the box out of memory beside six claude sessions. The lock queues heavy runs; this
-# caps them: half of MemAvailable at the start, never above 1536 MB, never below 512 MB (a run that cannot fit in
-# 512 MB should fail fast, not swap the fleet to a halt). Set in the child's NODE_OPTIONS, and a larger value written
-# on the command line itself is lowered to it (a command-line flag would win over NODE_OPTIONS).
-HEAP_CEILING_MB = 1536
+# A heavy run's heap ceiling (task flotta-memoria-or, acrobot 44384; card 91ab6ff0). Measured 2026-12-24 on acropora-os
+# in the 8 GB fleet container: the database tsc dies at 1792 MB and passes at 2048; the api build dies at 2560; the api
+# typecheck dies at 4096 and passes at 4608 (its package script asks for 6144). The ceiling is what is free above the
+# watchdog's line at the start, at most HEAP_CEILING_MB, and never below HEAP_FLOOR_MB (a run that cannot fit should
+# fail fast, not swap the fleet to a halt). It goes into NODE_OPTIONS, and a larger heap flag somebody wrote, on the
+# command line or inside a package script, is lowered to it.
+HEAP_CEILING_MB = 5120
 HEAP_FLOOR_MB = 512
+# the ceiling of a run whose free memory cannot be read: nobody watches it, so the old, careful number holds
+HEAP_BLIND_MB = 1536
 MEMINFO = Path(os.environ.get("FUTTAT_MEMINFO", "/proc/meminfo"))
+# the container's own limit: /proc/meminfo is the HOST's (scripts/kontener_memoria.py)
+CGROUP = Path(os.environ.get("FUTTAT_CGROUP", "/sys/fs/cgroup"))
+# THE WATCHDOG (card 91ab6ff0). A heap ceiling is per process, and a run is many processes (turbo tasks, vitest
+# workers), so it alone cannot keep the container up. While the command runs, the free memory is sampled; below
+# WATCHDOG_FLOOR_MB, with the run's own tree holding at least WATCHDOG_RUN_MB, on WATCHDOG_STRIKES samples in a row the
+# whole tree is killed. The floor is the memory guard's own "pressure" line, so a heavy run goes before an idle agent is
+# stopped for it. A small run is left alone: killing a git step or a migration because somebody else filled the
+# container frees nothing.
+WATCHDOG_FLOOR_MB = 1024
+WATCHDOG_RUN_MB = 512
+WATCHDOG_STRIKES = 2
+WATCHDOG_SECONDS = 1.0
+WATCHDOG_EXIT = 137
 # A run's core limit (acrobot 78976, 2026-12-23): the fleet container shares the live machine with the OS, and one full
 # commerce suite took its load to 8 and above on 8 cores. The run and every process it starts stay on the same few cores
 # (the highest-numbered ones this process may use), so two runs at once share them instead of taking twice as many.
@@ -438,16 +460,38 @@ def prune(root: Path, days: int, now: float) -> int:
 
 # ---- commands ----------------------------------------------------------------
 
-def heap_ceiling() -> tuple[int, int | None]:
-    """The heap ceiling in MB, and the MemAvailable it came from (None: unreadable, the plain ceiling holds)."""
+_MEMORY = None
+
+
+def memory_module():
+    """scripts/kontener_memoria.py, loaded once, on use and by path: the permission hooks load this file by path too,
+    for its masker alone, and must not need a second module for that."""
+    global _MEMORY
+    if _MEMORY is not None:
+        return _MEMORY
+    spec = importlib.util.spec_from_file_location("kontener_memoria", Path(__file__).resolve().with_name("kontener_memoria.py"))
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    _MEMORY = module
+    return module
+
+
+def free_mb() -> int | None:
+    """Free memory in MB: the smaller of the host's and the container's own; None when unreadable."""
     try:
-        for line in MEMINFO.read_text().splitlines():
-            if line.startswith("MemAvailable:"):
-                available = int(line.split()[1]) // 1024
-                return max(HEAP_FLOOR_MB, min(HEAP_CEILING_MB, available // 2)), available
-    except (OSError, ValueError, IndexError):
-        pass
-    return HEAP_CEILING_MB, None
+        available, _ = memory_module().available_kb(str(MEMINFO), str(CGROUP))
+    except Exception:  # a broken reader must not stop a run, or silently end the watchdog: the caller says it is blind
+        return None
+    return None if available is None else available // 1024
+
+
+def heap_ceiling() -> tuple[int, int | None]:
+    """The heap ceiling in MB, and the free memory it came from (None: unreadable, the careful ceiling holds)."""
+    available = free_mb()
+    if available is None:
+        return HEAP_BLIND_MB, None
+    return max(HEAP_FLOOR_MB, min(HEAP_CEILING_MB, available - WATCHDOG_FLOOR_MB)), available
 
 
 def cap_heap(text: str, ceiling: int) -> str:
@@ -460,6 +504,159 @@ def capped_node_options(current: str, ceiling: int) -> str:
     if HEAP_FLAG.search(current):
         return cap_heap(current, ceiling)
     return f"{current} --max-old-space-size={ceiling}".strip()
+
+
+# A package script's own `node --max-old-space-size=6144 ...` is on a command line this runner never sees, and it
+# wins over NODE_OPTIONS (measured 2026-12-23: the acropora-os api typecheck). So a heavy run gets this `node` first on
+# its PATH: it lowers the flag, on the arguments and in NODE_OPTIONS, and hands over to the real node.
+NODE_SHIM = r"""#!/usr/bin/env bash
+# written by scripts/futtat.py for one run
+ceiling=@CEILING@
+args=()
+for a in "$@"; do
+  if [[ $a =~ ^--max[-_]old[-_]space[-_]size=([0-9]+)$ ]] && (( 10#${BASH_REMATCH[1]} > ceiling )); then
+    a=--max-old-space-size=$ceiling
+  fi
+  args+=("$a")
+done
+# NODE_OPTIONS: node takes the LAST heap flag, so every one is lowered (a script may append to the value); a value
+# without one (a script that overwrote it) gets the ceiling, or node would fall back to its own default
+pattern='--max[-_]old[-_]space[-_]size=([0-9]+)'
+rest=${NODE_OPTIONS-}
+options=
+found=
+while [[ $rest =~ $pattern ]]; do
+  flag=${BASH_REMATCH[0]}
+  found=1
+  options+=${rest%%"$flag"*}
+  if (( 10#${BASH_REMATCH[1]} > ceiling )); then options+=--max-old-space-size=$ceiling; else options+=$flag; fi
+  rest=${rest#*"$flag"}
+done
+options+=$rest
+[[ $found ]] || options="${options:+$options }--max-old-space-size=$ceiling"
+export NODE_OPTIONS="$options"
+exec @NODE@ "${args[@]}"
+"""
+
+
+def node_shim(ceiling: int, path: str) -> str | None:
+    """A directory holding the capping `node`; None when there is no node on `path`."""
+    real = shutil.which("node", path=path)
+    if real is None:
+        return None
+    directory = tempfile.mkdtemp(prefix="futtat-node-")
+    shim = Path(directory) / "node"
+    shim.write_text(NODE_SHIM.replace("@CEILING@", str(ceiling)).replace("@NODE@", shlex.quote(real)))
+    shim.chmod(0o700)
+    return directory
+
+
+def process_tree(root: int) -> list[int]:
+    """Every living descendant of `root` (not `root` itself), from /proc."""
+    children: dict[int, list[int]] = {}
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit():
+            continue
+        try:
+            with open(f"/proc/{entry}/stat", "rb") as handle:
+                # "pid (name) state ppid ...", and the name may hold spaces and brackets
+                parent = int(handle.read().rsplit(b")", 1)[1].split()[1])
+        except (OSError, ValueError, IndexError):
+            continue
+        children.setdefault(parent, []).append(int(entry))
+    found, queue = [], [root]
+    while queue:
+        for child in children.get(queue.pop(), []):
+            found.append(child)
+            queue.append(child)
+    return found
+
+
+def private_mb(pids: list[int]) -> int:
+    pages = 0
+    for pid in pids:
+        try:
+            with open(f"/proc/{pid}/statm", "rb") as handle:
+                fields = handle.read().split()
+            pages += max(0, int(fields[1]) - int(fields[2]))
+        except (OSError, ValueError, IndexError):
+            continue
+    return pages * os.sysconf("SC_PAGE_SIZE") // (1024 * 1024)
+
+
+def kill_tree(root: int) -> None:
+    """Freeze the tree first, so nothing starts a child while it is being listed, then kill all of it."""
+    frozen: set[int] = set()
+    while True:
+        new = [pid for pid in [root, *process_tree(root)] if pid not in frozen]
+        if not new:
+            break
+        for pid in new:
+            frozen.add(pid)
+            try:
+                os.kill(pid, signal.SIGSTOP)
+            except OSError:
+                pass
+    for pid in frozen:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except OSError:
+            pass
+
+
+BLIND_NOTE = "memoria: nem mérhető, a memória-őr nem figyel"
+
+
+class Interrupted(BaseException):
+    """futtat itself was told to stop; a BaseException, so no `except Exception` on the way swallows it."""
+
+    def __init__(self, signum: int):
+        super().__init__(signum)
+        self.signum = signum
+
+
+def interrupt(signum: int, _frame: object) -> None:
+    # once: a second signal must not cut the cleanup that the first one started
+    for each in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(each, signal.SIG_IGN)
+    raise Interrupted(signum)
+
+
+class Watchdog(threading.Thread):
+    """Samples the free memory while the command runs; kills the command's tree before the container is full."""
+
+    def __init__(self, pid: int):
+        super().__init__(daemon=True)
+        self.pid = pid
+        self.done = threading.Event()
+        self.lowest: int | None = None
+        self.peak = 0
+        self.blind = False
+        self.killed_at: int | None = None
+
+    def run(self) -> None:
+        strikes = 0
+        while not self.done.wait(WATCHDOG_SECONDS):
+            free = free_mb()
+            if free is None:
+                self.blind = True
+                strikes = 0
+                continue
+            self.lowest = free if self.lowest is None else min(free, self.lowest)
+            own = private_mb([self.pid, *process_tree(self.pid)])
+            self.peak = max(self.peak, own)
+            strikes = strikes + 1 if free < WATCHDOG_FLOOR_MB and own >= WATCHDOG_RUN_MB else 0
+            if strikes >= WATCHDOG_STRIKES:
+                self.killed_at = free
+                kill_tree(self.pid)
+                return
+
+    def note(self) -> str | None:
+        if self.blind:
+            return BLIND_NOTE
+        if self.lowest is None:
+            return None  # over before the first sample
+        return f"memoria: a parancs csúcsa {self.peak} MB, a legkisebb szabad hely közben {self.lowest} MB"
 
 
 def limit_cores(limit: int) -> str:
@@ -667,6 +864,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     if lock_fd is not None or already_held:
         child_env[HEAVY_LOCK_HELD_ENV] = "1"
     heap_note = None
+    shim = None
     if kind in HEAVY_KINDS:
         ceiling, available = heap_ceiling()
         child_env["NODE_OPTIONS"] = capped_node_options(child_env.get("NODE_OPTIONS", ""), ceiling)
@@ -674,19 +872,52 @@ def cmd_run(args: argparse.Namespace) -> int:
         changed = lowered != command
         command = lowered
         heap_note = (
-            f"heap-plafon {ceiling} MB (MemAvailable {available if available is not None else '?'} MB)"
+            f"heap-plafon {ceiling} MB (szabad memória {available if available is not None else '?'} MB)"
             + ("; a parancssor nagyobb --max-old-space-size erteket a plafonra irtam at" if changed else "")
         )
         print(f"# futtat: {heap_note}", file=sys.stderr)
+        shim = node_shim(ceiling, child_env.get("PATH", os.defpath))
+        if shim:
+            child_env["PATH"] = f"{shim}{os.pathsep}{child_env.get('PATH', os.defpath)}"
     cores = limit_cores(args.magok)
     masker = Masker(hashes)
     started = time.monotonic()
     lines: list[str] = []
-    process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", env=child_env)
-    assert process.stdout is not None
-    for raw in process.stdout:
-        lines.append(masker.line(raw.rstrip("\n")))
-    code = process.wait()
+    blind = free_mb() is None
+    interrupted = None
+    try:
+        # without a handler a SIGTERM or SIGHUP ends futtat on the spot: the command runs on, unwatched, while the
+        # fleet lock is free for the next heavy run, and the node directory stays behind
+        for each in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            signal.signal(each, interrupt)
+        process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", env=child_env)
+        assert process.stdout is not None
+        watchdog = Watchdog(process.pid)
+        watchdog.start()
+        try:
+            for raw in process.stdout:
+                lines.append(masker.line(raw.rstrip("\n")))
+            code = process.wait()
+        except Interrupted as stop:
+            kill_tree(process.pid)
+            process.wait()
+            interrupted = stop.signum
+            code = 128 + stop.signum
+        watchdog.done.set()
+        watchdog.join()
+    finally:
+        if shim:
+            shutil.rmtree(shim, ignore_errors=True)
+    stopped = None
+    if interrupted is not None:
+        stopped = f"MEGSZAKÍTVA: a futtató {signal.Signals(interrupted).name} jelet kapott, a parancsot leállította. A parancs NEM fejeződött be."
+    elif watchdog.killed_at is not None:
+        code = WATCHDOG_EXIT
+        stopped = (
+            f"MEMÓRIA-ŐR: a futást leállítottam, a szabad memória {watchdog.killed_at} MB-ra esett (határ: {WATCHDOG_FLOOR_MB} MB). "
+            "A parancs NEM fejeződött be. Futtasd kisebb darabokban (turbo-nál --concurrency=1), vagy amikor több a szabad memória."
+        )
+    memory_note = BLIND_NOTE if blind else watchdog.note()
     duration = time.monotonic() - started
     if lock_fd is not None:
         os.close(lock_fd)
@@ -694,7 +925,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     header = [
         f"# futtat: {' '.join(masker.line(part) for part in command)}",
         f"# fajta={kind} kilepes={code} ido={duration:.1f}s sorok={len(lines)} cserek={masker.count} magok={cores}",
-    ] + ([f"# figyelem: {hash_warning}"] if hash_warning else []) + ([f"# {heap_note}"] if heap_note else [])
+    ] + ([f"# figyelem: {hash_warning}"] if hash_warning else []) + ([f"# {heap_note}"] if heap_note else []) + [f"# {note}" for note in (memory_note, stopped) if note]
     log_path.write_text("\n".join(header + lines) + "\n")
     grouped = protect_file(log_path, gid)
 
@@ -709,6 +940,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         "kihagyott_sorok": max(0, len(lines) - shown),
         "cserek": masker.count,
         "figyelmeztetes": hash_warning or None,
+        "memoria": memory_note,
         "kivonat": body,
     }
     summary_path = log_path.with_suffix(".summary.json")
@@ -717,6 +949,8 @@ def cmd_run(args: argparse.Namespace) -> int:
     prune(LOG_ROOT / args.projekt, RETENTION_DAYS, time.time())
 
     print(f"kilépés {code} · {duration:.1f} s · {kind} · {len(lines)} sor")
+    if stopped:
+        print(stopped)
     for line in body:
         print(line)
     print(f"napló: {log_path} ({summary['kihagyott_sorok']} sor kihagyva; cserék: {masker.count})")
