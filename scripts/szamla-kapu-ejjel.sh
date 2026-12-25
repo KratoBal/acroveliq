@@ -196,7 +196,7 @@ case "$EREDMENY" in
   zold) say "ZOLD a teszt ${S:0:12} commitjan: $LAPSZO"; exit 0 ;;
   mozdult)
     # set aside, but not silently: a red step may be a fault that depends on timing
-    [ "$PIROSAK" = - ] || szol "Piros lepes egy futasban, ami nem szamit, mert alatta a teszt elmozdult (teszt ${S:0:12}). Lepesek: $PIROSAK. Miert nem szamit: $LAPSZO. Naplo: ${NAPLO:-nincs}. A kovetkezo tizperces kor ujrafuttatja; ha akkor zold, a kiadas mehet, de ezt a lepest erdemes megnezni."
+    [ "$PIROSAK" = - ] || szol "Piros lepes egy futasban, ami nem szamit, mert alatta a teszt elmozdult (teszt ${S:0:12}). Lepesek: $PIROSAK. Miert nem szamit: $LAPSZO. Naplo: ${NAPLO:-nincs}. Ha indul meg futas ma ejjel, ujrafuttatja; ha akkor zold, a kiadas mehet, de ezt a lepest erdemes megnezni."
     megse "a teszt a futas alatt elmozdult, ez a futas nem szamit: $LAPSZO" ;;
   piros) MI="PIROS a szamlazasi kapu a teszt ${S:0:12} commitjan" ;;
   *) MI="A szamlazasi kapu futasa felbeszakadt a teszt ${S:0:12} commitjan (kilepes $RC; 124: letelt az idokorlat, $((IDOKORLAT / 60)) perc; 137: idokorlat vagy memoria-or, a naplo megmondja)" ;;
