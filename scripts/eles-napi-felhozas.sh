@@ -58,10 +58,11 @@
 #      a lelet a KESZ sor mellett all. A jelszo a store/.os-flotta-jelszo fajlbol jon futaskor, soha nem irodik ki.
 #   7. (KAPU, a 4c utan, a telepites elott az utolso) SZAMLAZAST ERINTO KIADAS CSAK A FELULET-KAPU ZOLD FUTASA UTAN (Balazs rendje,
 #      2026-12-16; kartya 8397a6af: 12-23 es 12-25 kozott tobb szamlazasi kiadas ment ki futas nelkul). P az eles, S a kiadando, G a
-#      kapu lapjanak commitja (agents/barracuda/szamla-ui/utolso-kapu.json). Ha P..S nem erint szamlazasi fajlt: nem kell. Kulonben a
+#      kapu lapjanak commitja (store/szamla-kapu/utolso-kapu.json: csak a marveen irja, az agensek nem, kulonben barki zoldre
+#      irhatna; oda a scripts/szamla-kapu-ejjel.sh futasa ir, ejjel magatol, kezzel --most). Ha P..S nem erint szamlazasi fajlt: nem kell. Kulonben a
 #      lap `green` mezoje true (NEM a kapu.mjs kilepesi kodja: az a 9.3 miatt zold lapnal is 1), G a P..S uton van vagy maga S, es
 #      G..S mar nem erint szamlazasi fajlt. Hianyzo, olvashatatlan vagy hibas alaku lap: nem zold. A fajlok listaja es a lap olvasasa
-#      EGY helyen all: scripts/lib/szamla_kapu.py. A megallas megnevezi a commitokat, a fajlokat es a lap allapotat; a --nez ugyanezt
+#      EGY helyen all: scripts/lib/szamla_kapu.py, az itelet a szamla-itelet.sh-ban. A megallas megnevezi a commitokat, a fajlokat es a lap allapotat; a --nez ugyanezt
 #      irja ki, tehat este latszik, kell-e meg futas. Azert az utolso, hogy a tobbi kapu megallasat ne takarja el.
 #      KEZI FELOLDAS NINCS, szandekosan (acrobot 82027): Balazs rendje szerint kapu nelkul szamlazas nem megy ki; surgos esetben az o
 #      szava kell, es kezi telepites, nem egy sor egy fajlban. A pnpm-lock.yaml szandekosan nincs a listan, pedig egy PDF-konyvtar uj
@@ -295,10 +296,11 @@ fi
 
 # 7. a release that touches billing needs a green run of the billing UI gate that speaks for S (see 7 above). It stands before the
 # state below is saved: a release it stops leaves no new baseline behind. SZAMLA_KAPU_LAP: only the test points it at another page.
-SZAMLA_LAP=${SZAMLA_KAPU_LAP:-$ROOT/agents/barracuda/szamla-ui/utolso-kapu.json}
-szamla() { python3 -B "$HERE/lib/szamla_kapu.py" "$@" 2> "$WORK/szamla-hiba.txt"; }
-# $1 why, $2 the compare whose commits need the gate, $3 its billing files: every commit with its files goes to the log, the stop
-# names the commits and the first files (it is also a message and a line of the daily log)
+# The judgement itself is scripts/lib/szamla-itelet.sh, shared with the night run of the gate (szamla-kapu-ejjel.sh).
+SZAMLA_LAP=${SZAMLA_KAPU_LAP:-$ROOT/store/szamla-kapu/utolso-kapu.json}
+. "$HERE/lib/szamla-itelet.sh" || stop "a szamla-kapu itelete nem toltheto be (scripts/lib/szamla-itelet.sh)"
+# every commit that needs the gate goes to the log with its files; the stop names the commits and the first files (it is also a
+# message and a line of the daily log)
 szamla_stop() {
   local sha i=0 sor nf commitok fajlok
   mkdir -p "$WORK/szamla-commitok"
@@ -306,41 +308,24 @@ szamla_stop() {
     i=$((i + 1))
     gh "https://api.github.com/repos/$REPO/commits/$sha" > "$WORK/szamla-commitok/$(printf '%03d' "$i").json"
   done < <(python3 -c "import json,sys
-for c in json.load(open(sys.argv[1])).get('commits') or []: print(c['sha'])" "$2")
+for c in json.load(open(sys.argv[1])).get('commits') or []: print(c['sha'])" "$SZAMLA_CMP")
   szamla commitok "$WORK/szamla-commitok" > "$WORK/szamla-commitok.txt" \
     || echo "? a commitok fajljai nem olvashatok: $(cat "$WORK/szamla-hiba.txt")" > "$WORK/szamla-commitok.txt"
   while read -r sor; do say "szamla-kapu kell: $sor"; done < "$WORK/szamla-commitok.txt"
   # "<sha8> #<PR>", or the sha alone
   commitok=$(sed -E 's/^([^ ]+( #[0-9]+)?).*/\1/' "$WORK/szamla-commitok.txt" | paste -sd ',' | sed 's/,/, /g')
-  nf=$(wc -l < "$3")
-  fajlok=$(head -n 8 "$3" | paste -sd ' ')
+  nf=$(wc -l < "$SZAMLA_FAJLOK")
+  fajlok=$(head -n 8 "$SZAMLA_FAJLOK" | paste -sd ' ')
   [ "$nf" -le 8 ] || fajlok="$fajlok (es meg $((nf - 8)), a naploban)"
-  stop "szamlazast erinto kiadas a felulet-kapu ervenyes zold futasa nelkul: $1. Commitok: ${commitok:-nem olvashatok}. Fajlok ($nf): $fajlok. A lap: $LAP. Teendo: teljes kapu-futas (barracuda, agents/barracuda/szamla-ui/kapu.mjs) a teszt ${S:0:12} commitjan"
+  stop "szamlazast erinto kiadas a felulet-kapu ervenyes zold futasa nelkul: $SZAMLA_MIERT. Commitok: ${commitok:-nem olvashatok}. Fajlok ($nf): $fajlok. A lap: $SZAMLA_LAPSZO. Teendo: teljes kapu-futas a teszt ${S:0:12} commitjan (marveenkent: scripts/szamla-kapu-ejjel.sh --most)"
 }
-szamla fajlok "$WORK/cmp.json" > "$WORK/szamla-ps.txt" || stop "nem tudni, erint-e szamlazast a kiadas (P..S): $(cat "$WORK/szamla-hiba.txt")"
-{ read -r G; read -r LAP; } < <(szamla lap "$SZAMLA_LAP")
-[ -n "${G:-}" ] && [ -n "${LAP:-}" ] || { G=-; LAP="a kapu lapja nem ertekelheto: $(cat "$WORK/szamla-hiba.txt")"; }
-if [ ! -s "$WORK/szamla-ps.txt" ]; then
-  say "szamla-kapu: nem kell, a P..S nem erint szamlazasi fajlt ($LAP)"
-else
-  [ "$G" != - ] || szamla_stop "nincs zold lap" "$WORK/cmp.json" "$WORK/szamla-ps.txt"
-  if [ "$G" != "$S" ]; then
-    gh "https://api.github.com/repos/$REPO/compare/$P...$G?per_page=1" > "$WORK/cmp-pg.json"
-    gh "https://api.github.com/repos/$REPO/compare/$G...$S?per_page=100" > "$WORK/cmp-gs.json"
-    # identical or ahead with nothing behind on both legs: G lies on the way from P to S
-    UTON=$(python3 -c "import json,sys
-def leg(p):
-  try: d=json.load(open(p))
-  except Exception: return 'olvashatatlan'
-  st=str(d.get('status') or d.get('message') or 'olvashatatlan')
-  return 'ok' if st in ('identical','ahead') and d.get('behind_by')==0 else st
-print('P..G', leg(sys.argv[1])+',', 'G..S', leg(sys.argv[2]))" "$WORK/cmp-pg.json" "$WORK/cmp-gs.json")
-    [ "$UTON" = "P..G ok, G..S ok" ] || szamla_stop "a zold lap commitja ${G:0:12} nincs a P..S uton ($UTON)" "$WORK/cmp.json" "$WORK/szamla-ps.txt"
-    szamla fajlok "$WORK/cmp-gs.json" > "$WORK/szamla-gs.txt" || stop "nem tudni, erint-e szamlazast, ami a kapu ota jott (G..S): $(cat "$WORK/szamla-hiba.txt")"
-    [ ! -s "$WORK/szamla-gs.txt" ] || szamla_stop "a zold lap commitja ${G:0:12} ota ujabb szamlazasi valtozas jott" "$WORK/cmp-gs.json" "$WORK/szamla-gs.txt"
-  fi
-  say "szamla-kapu: rendben, a P..S $(wc -l < "$WORK/szamla-ps.txt") szamlazasi fajlt erint, es a zold lap ${S:0:12}-re ervenyes ($LAP)"
-fi
+szamla_itelet "$P" "$S" "$WORK/cmp.json" "$SZAMLA_LAP"
+case "$SZAMLA_ITELET" in
+  nem-kell) say "szamla-kapu: nem kell, $SZAMLA_MIERT ($SZAMLA_LAPSZO)" ;;
+  ervenyes) say "szamla-kapu: rendben, $SZAMLA_MIERT ($SZAMLA_LAPSZO)" ;;
+  kell) szamla_stop ;;
+  *) stop "${SZAMLA_MIERT:-a szamla-kapu itelete ismeretlen: '$SZAMLA_ITELET'}" ;;
+esac
 echo "$MREF" > "$ALLAPOT/medusa-ref.txt"
 
 say "kapuk rendben: $AHEAD commit, $NFILES fajl, $NMIG migracio (mind bovito), CI zold, a fo agon; nincs uj eles kapcsolo, Medusa $MREF"

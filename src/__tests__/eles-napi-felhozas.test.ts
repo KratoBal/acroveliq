@@ -313,7 +313,7 @@ describe('eles-napi-felhozas.sh', () => {
     const scripts = join(dir, 'scripts')
     mkdirSync(join(scripts, 'lib'), { recursive: true })
     mkdirSync(join(scripts, 'host'), { recursive: true })
-    for (const f of ['eles-napi-felhozas.sh', 'lib/migracio_kapu.py', 'lib/szamla_kapu.py', 'lib/github-token.sh', 'host/known_hosts'])
+    for (const f of ['eles-napi-felhozas.sh', 'lib/migracio_kapu.py', 'lib/szamla_kapu.py', 'lib/szamla-itelet.sh', 'lib/github-token.sh', 'host/known_hosts'])
       writeFileSync(join(scripts, f), readFileSync(join(process.cwd(), 'scripts', f)))
     const msgs = join(dir, 'msgs.txt')
     writeFileSync(join(scripts, 'agent-msg.sh'), `echo "agent-msg.sh $*" >> '${calls}'\ncat >> '${msgs}'\n`)
@@ -671,7 +671,7 @@ exit 0
     it('ELES-FELHOZAS-SZAMLA-MEGALL: the stop names the commits, the files and the page; the log has every commit with its files', () => {
       const r = run({ ...billing, page: red })
       const live = run({ ...billing, page: red, live: true, medusa: '0|-' })
-      const stop = `MEGALLT: szamlazast erinto kiadas a felulet-kapu ervenyes zold futasa nelkul: nincs zold lap. Commitok: 1eeeeeee #3733, 3eeeeeee. Fajlok (2): ${INVOICE} apps/api/src/pos/pos.controller.ts. A lap: a kapu lapja NEM zold: nem futott le: 20 (piros lepesek: 4.2 a sztorno; commit ${S}, kezdete 2026-12-25T10:00:13.150Z, vege 2026-12-25T10:07:39.802Z). Teendo: teljes kapu-futas (barracuda, agents/barracuda/szamla-ui/kapu.mjs) a teszt ${s12} commitjan`
+      const stop = `MEGALLT: szamlazast erinto kiadas a felulet-kapu ervenyes zold futasa nelkul: nincs zold lap. Commitok: 1eeeeeee #3733, 3eeeeeee. Fajlok (2): ${INVOICE} apps/api/src/pos/pos.controller.ts. A lap: a kapu lapja NEM zold: nem futott le: 20 (piros lepesek: 4.2 a sztorno; commit ${S}, kezdete 2026-12-25T10:00:13.150Z, vege 2026-12-25T10:07:39.802Z). Teendo: teljes kapu-futas a teszt ${s12} commitjan (marveenkent: scripts/szamla-kapu-ejjel.sh --most)`
       expect(
         {
           nez: brief(r),

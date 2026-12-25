@@ -43,6 +43,11 @@
 # A production release during the day still needs his yes. The script refuses without --kiadas (#522), so the flag must stay.
 # Keep the line byte for byte equal to the live one: crontab-ensure matches whole lines and would append a second copy.
 30 5 * * * /home/marveen/marveen/scripts/eles-napi-felhozas.sh --kiadas >>/home/marveen/marveen/store/eles-napi-felhozas-cron.log 2>&1
+# The billing UI gate at night (task t-20261225-kiadas-szamla-kapu, acrobot 82012, 82027), not an LLM: the 05:30 release above stops when
+# it touches billing and no green gate run speaks for it, so from 02:00 to 05:00 this looks every ten minutes and runs the gate on the
+# test OS when the release needs it. It tells acrobot of a red or cut run, and at 05:00 of whatever still stands in the way.
+*/10 2-4 * * * /home/marveen/marveen/scripts/szamla-kapu-ejjel.sh >>/home/marveen/marveen/store/szamla-kapu-ejjel.log 2>&1
+0 5 * * * /home/marveen/marveen/scripts/szamla-kapu-ejjel.sh >>/home/marveen/marveen/store/szamla-kapu-ejjel.log 2>&1
 # The Facebook mirror (task fb-tukor-kep, acrobot 71572; Balazs allowed the Facebook row on the test storefront 2026-12-13 16:40 UTC):
 # every 15 minutes it reads the page's posts (Graph GET only) and mirrors them into the TEST OS's content menu, idempotently; the OS
 # address is pinned to the test OS in the script. FB_TUKOR_KEP=1 since 2026-12-13 (the OS accepts imageUrl since acropora-os #3477): the OS copies only the

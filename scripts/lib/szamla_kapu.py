@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """ANSWERS: Does this Acropora OS release touch billing, and does the last billing UI gate run speak for it?
 
-Used by scripts/eles-napi-felhozas.sh (card 8397a6af). Balazs's order (2026-12-16): every release that touches billing
-goes out after a green run of the billing UI gate (agents/barracuda/szamla-ui/kapu.mjs). Nothing enforced it, and
+Used by scripts/eles-napi-felhozas.sh and szamla-kapu-ejjel.sh (card 8397a6af). Balazs's order (2026-12-16): every release that touches billing
+goes out after a green run of the billing UI gate (scripts/szamla-ui/kapu.mjs). Nothing enforced it, and
 several billing releases went live without a run between 12-23 and 12-25.
 
 P is the live commit, S the one to release, G the commit of the gate's page (utolso-kapu.json).
@@ -15,6 +15,11 @@ A missing, unreadable or malformed page is not green.
     szamla_kapu.py commitok <commits folder>      one line per commit that touches billing, oldest first
                                                   (<nnn>.json files: the answers of GET /repos/.../commits/<sha>)
     szamla_kapu.py lap <utolso-kapu.json>         first line: G if the page is green, or "-"; second line: its state in words
+    szamla_kapu.py futas <utolso-kapu.json> <S> <ISO time the run was started>
+                                                  what that run came to: zold | piros | mozdult (it measured another commit, or the
+                                                  commit moved under it) | felbeszakadt (the page is not this run's, or has no end);
+                                                  second line: the page in words, with the run's folder; third line: the red
+                                                  steps that are no known fault of the test environment, or "-"
     exit 0: answered (an empty list is an answer); exit 2: the input cannot be judged, the reason on stderr.
 
 The caller must stop on every exit code but 0.
@@ -44,6 +49,7 @@ FILE_LIMIT = 300
 #   - packages/jev: it suggests which bank payment belongs to an incoming invoice, and a person accepts it
 #   - the dashboard and the search: they only read billing rows to show them
 #   - lib/api/attendance.ts and rentals.ts: they take only the file download helper from the billing client
+#   - apps/api/src/documents: it reaches the documents through shared tables, and its clean-up leaves the billing ones alone
 #   - pnpm-lock.yaml, though a PDF library's new version comes in there too: it moves with every dependency (acrobot's decision)
 #   - packages/types/src/index.ts, which only re-exports: the file it names is in the same diff
 BILLING = (
@@ -299,12 +305,39 @@ def page_state(path: str) -> tuple:
     return commit, f"a kapu lapja zold ({says})"
 
 
+def run_result(path: str, sha: str, since: str) -> tuple:
+    """(what the run started at `since` on commit `sha` came to, in words, its red steps). From the page alone, never the exit code."""
+    green, words = page_state(path)
+    try:
+        page = load(path)
+    except Unreadable:
+        page = None
+    page = page if isinstance(page, dict) else {}
+    if isinstance(page.get("folder"), str):
+        words += f"; kepek: {one_line(page['folder'], 200)}"
+    started, finished = page.get("started_at"), page.get("finished_at")
+    # both are the gate's UTC ISO times, which compare as text; an older page is another run's
+    if not isinstance(started, str) or started < since or not isinstance(finished, str) or not finished:
+        return "felbeszakadt", words, "-"
+    known = tuple(f"{k} KÖRNYEZET:" for k in page.get("known_environment_failures") or [])
+    red = [str(f) for f in page.get("failed") or [] if not str(f).startswith(known)] if isinstance(page.get("failed") or [], list) else []
+    steps = one_line("; ".join(red), 400) or "-"
+    if green == sha:
+        return "zold", words, steps
+    commit = page.get("commit")
+    if (isinstance(commit, str) and commit != sha) or any("commit a futás alatt megváltozott" in str(r) for r in page.get("reasons") or []):
+        return "mozdult", words, steps
+    return "piros", words, steps
+
+
 def main(argv: list) -> int:
-    if len(argv) != 2 or argv[0] not in ("fajlok", "commitok", "lap"):
-        print("hasznalat: szamla_kapu.py fajlok <compare.json> | commitok <mappa> | lap <utolso-kapu.json>", file=sys.stderr)
+    if len(argv) != {"fajlok": 2, "commitok": 2, "lap": 2, "futas": 4}.get(argv[0] if argv else ""):
+        print("hasznalat: szamla_kapu.py fajlok <compare.json> | commitok <mappa> | lap <utolso-kapu.json> | futas <utolso-kapu.json> <S> <kezdet>", file=sys.stderr)
         return 2
     try:
-        if argv[0] == "lap":
+        if argv[0] == "futas":
+            print("\n".join(run_result(*argv[1:])))
+        elif argv[0] == "lap":
             commit, words = page_state(argv[1])
             print(f"{commit or '-'}\n{words}")
         else:
