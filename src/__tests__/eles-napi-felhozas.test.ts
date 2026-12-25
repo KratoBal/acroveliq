@@ -5,7 +5,8 @@
 // DROP without COLUMN, ADD COLUMN NOT NULL without DEFAULT, a DROP CONSTRAINT not added back); a keyword in a comment,
 // a string or an identifier stopping it; the rollout going on when the test web runs another commit than the test
 // API, or does not say which; the cron line missing; the Mediatar smoke in the live shape (a shared-only Immich account) red or
-// unable to run and the rollout going on, or running after a gate that saves state.
+// unable to run and the rollout going on, or running after a gate that saves state; a release that touches billing going out
+// without a green billing UI gate run that speaks for it (scripts/lib/szamla_kapu.py), or one that does not touch it stopping.
 import { describe, it, expect, afterAll } from 'vitest'
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
@@ -15,6 +16,7 @@ import { createHash } from 'node:crypto'
 
 const SCRIPT = join(process.cwd(), 'scripts', 'eles-napi-felhozas.sh')
 const GATE = join(process.cwd(), 'scripts', 'lib', 'migracio_kapu.py')
+const BILLING_GATE = join(process.cwd(), 'scripts', 'lib', 'szamla_kapu.py')
 const FIXTURES = join(process.cwd(), 'scripts', '__tests__', 'fixtures', 'migracio-kapu')
 const root = mkdtempSync(join(tmpdir(), 'eles-felhozas-'))
 afterAll(() => rmSync(root, { recursive: true, force: true }))
@@ -138,6 +140,88 @@ describe('migracio_kapu.py', () => {
   })
 })
 
+describe('szamla_kapu.py', () => {
+  const ask = (cmd: string, content: unknown) => {
+    const f = join(root, `sz-${Math.random().toString(36).slice(2)}.json`)
+    writeFileSync(f, typeof content === 'string' ? content : JSON.stringify(content))
+    const r = spawnSync('python3', ['-B', BILLING_GATE, cmd, f], { encoding: 'utf-8' })
+    return { code: r.status, out: r.stdout.trim().split('\n').filter(Boolean) }
+  }
+  const G = 'd'.repeat(40)
+  const page = { commit: G, started_at: '2026-12-25T10:00:13.150Z', finished_at: '2026-12-25T10:07:39.802Z', steps: [1], total: 110, failed: ['9.3 KORNYEZET: x'], known_environment_failures: ['9.3'], green: true, reasons: [] }
+
+  it('SZAMLA-KAPU-FAJLOK: billing files hit, a renamed one under its old name too; the nearest others do not', () => {
+    const files = (...names: string[]) => ask('fajlok', { files: names.map((filename) => ({ filename, status: 'modified' })) })
+    const hits = [
+      'apps/api/src/billing/billing-draft-lines.ts',
+      'apps/api/src/orders/webshop-orders/webshop-order-invoice.rules.ts',
+      'apps/api/src/integrations/szamlazz/szamlazz-agent-xml.ts',
+      'apps/web/src/app/(shell)/penzugy/szamlazas/[id]/page.tsx',
+      'apps/web/src/components/webshop-orders/webshop-order-detail-page.tsx',
+      'packages/database/prisma/schema.prisma',
+      'packages/types/src/billing-document-draft.ts',
+      'packages/ui/src/rich-text-editor.tsx', // #3530: a billing screen broke here
+      // none of these lives where one would look for billing (barracuda on #566)
+      'packages/types/src/percent-text.ts', // the percent on the invoice line (#2654: 60% became 6%)
+      'apps/api/src/partner-duplicates/partner-duplicate-groups.ts', // the tax number match of a webshop invoice's buyer
+      'apps/api/src/integrations/webshop-live-invoices.ts', // which invoice a GLS cash-on-delivery payment marks paid
+      'apps/web/src/components/contracts/pilot/pilot-contract-detail-page.tsx',
+    ]
+    const others = [
+      'apps/api/src/billing/billing-draft-lines.spec.ts',
+      'apps/web/src/components/billing/billing-editor.component.test.tsx',
+      'apps/api/src/billing/README.md',
+      'apps/api/src/billing-notes/x.ts',
+      'docs/apps/api/src/billing/x.ts',
+      'apps/api/src/integrations/ai-product-search/x.ts',
+      'packages/types/src/index.ts',
+      'pnpm-lock.yaml',
+    ]
+    const renamed = ask('fajlok', { files: [{ filename: 'apps/api/src/uj-hely/x.ts', previous_filename: 'apps/api/src/billing/x.ts', status: 'renamed' }] })
+    expect({ hits: files(...hits), others: files(...others), renamed, none: files() }, 'SZAMLA-KAPU-FAJLOK').toEqual({
+      hits: { code: 0, out: hits },
+      others: { code: 0, out: [] },
+      renamed: { code: 0, out: ['apps/api/src/uj-hely/x.ts'] },
+      none: { code: 0, out: [] },
+    })
+  })
+
+  it('SZAMLA-KAPU-OLVASHATATLAN: an answer without a file list, or one GitHub may have cut, is exit 2, never "no billing files"', () => {
+    const many = Array.from({ length: 300 }, (_, i) => ({ filename: `docs/${i}.txt` }))
+    const code = (c: unknown) => ask('fajlok', c).code
+    expect(
+      { noList: code({ message: 'Not Found' }), list: code([]), notJson: code('<html>'), nameless: code({ files: [{}] }), cut: code({ files: many }), justUnder: code({ files: many.slice(1) }) },
+      'SZAMLA-KAPU-OLVASHATATLAN',
+    ).toEqual({ noList: 2, list: 2, notJson: 2, nameless: 2, cut: 2, justUnder: 0 })
+  })
+
+  it('SZAMLA-KAPU-LAP: only a whole green page gives its commit; every other says "-" and why', () => {
+    const lap = (over: object) => ask('lap', { ...page, ...over })
+    const bad: Record<string, object> = {
+      red: { green: false, reasons: ['nem futott le: 20'] },
+      greenText: { green: 'true' },
+      greenOne: { green: 1 },
+      noReasons: { reasons: undefined },
+      greenWithReasons: { reasons: ['a commit a futas alatt megvaltozott'] },
+      noCommit: { commit: null },
+      shortCommit: { commit: 'd'.repeat(12) },
+      notFinished: { finished_at: null },
+    }
+    const missing = spawnSync('python3', ['-B', BILLING_GATE, 'lap', join(root, 'nincs-lap.json')], { encoding: 'utf-8' })
+    expect(
+      {
+        green: lap({}).out[0],
+        ...Object.fromEntries(Object.entries(bad).map(([k, over]) => [k, lap(over).out[0]])),
+        why: lap(bad.red).out[1].includes('NEM zold: nem futott le: 20 (piros lepesek: 9.3 KORNYEZET: x;'),
+        cutFile: ask('lap', '{"green": tr').out[0],
+        list: ask('lap', []).out[0],
+        missing: missing.stdout.split('\n')[0],
+      },
+      'SZAMLA-KAPU-LAP',
+    ).toEqual({ green: G, ...Object.fromEntries(Object.keys(bad).map((k) => [k, '-'])), why: true, cutFile: '-', list: '-', missing: '-' })
+  })
+})
+
 describe('eles-napi-felhozas.sh', () => {
   // The script runs as written, from a copy of the scripts folder whose agent-msg.sh and daily-log.sh are stand-ins
   // (a stop of a live run must not reach acrobot from a test). curl, ssh and sudo are stand-ins on PATH. curl answers
@@ -146,6 +230,8 @@ describe('eles-napi-felhozas.sh', () => {
   // psql-ro line; sudo is the token broker.
   const S = 'a'.repeat(40)
   const P = 'b'.repeat(40)
+  const G = 'd'.repeat(40)
+  const greenPage = (commit: string) => ({ commit, started_at: '2026-12-25T10:00:13.150Z', finished_at: '2026-12-25T10:07:39.802Z', steps: [1], total: 110, failed: [], green: true, reasons: [] })
   const GH = 'api.github.com/repos/KratoBal/acropora-os'
   const ENVS = '162.55.216.28:8000/api/v1/applications/t9gxx94ecwekwruxngps5i6v/envs'
   const MIG = 'packages/database/prisma/migrations/20261120000000_x/migration.sql'
@@ -171,6 +257,10 @@ describe('eles-napi-felhozas.sh', () => {
     webAfter?: string | null // the production web's /health commit after its deploy
     smoke?: { code: number; out: string } // the Mediatar smoke's stand-in: its exit code and what it prints; default green
     uto?: { code: number; out: string } // the LIVE Mediatar check's stand-in (after the rollout); default green
+    files?: object[] // the files of P..S instead of the one migration
+    commits?: { sha: string; subject: string; files: string[] }[] // the commits of P..S, and GitHub's answer for each
+    page?: object | string | null // the billing gate's page; default green on S
+    gate?: { pg?: object; gs?: object } // GitHub's answers for P...G and G...S
   }
   let n = 0
   const run = (w: World = {}) => {
@@ -184,9 +274,15 @@ describe('eles-napi-felhozas.sh', () => {
     put('api-staging.acropora.hu/health', { application: { commit: S } })
     put('staging.acropora.hu/health', { application: { commit: web } })
     put('api.acropora.hu/health', { application: { commit: w.eles ?? P } })
-    const files: object[] = [{ filename: MIG, status: w.migrationStatus ?? 'added' }]
+    const files: object[] = w.files ? [...w.files] : [{ filename: MIG, status: w.migrationStatus ?? 'added' }]
     if (w.envPatch !== undefined) files.push({ filename: '.env.production.example', status: 'modified', patch: w.envPatch })
-    put(`${GH}/compare/${P}...${S}`, { status: 'ahead', ahead_by: 3, behind_by: 0, files })
+    put(`${GH}/compare/${P}...${S}`, { status: 'ahead', ahead_by: 3, behind_by: 0, files, commits: (w.commits ?? []).map(({ sha }) => ({ sha })) })
+    for (const c of w.commits ?? []) put(`${GH}/commits/${c.sha}`, { sha: c.sha, commit: { message: `${c.subject}\n\nbody` }, files: c.files.map((filename) => ({ filename })) })
+    if (w.gate?.pg) put(`${GH}/compare/${P}...${G}`, w.gate.pg)
+    if (w.gate?.gs) put(`${GH}/compare/${G}...${S}`, w.gate.gs)
+    const lap = join(dir, 'utolso-kapu.json')
+    const page = w.page === undefined ? greenPage(S) : w.page
+    if (page !== null) writeFileSync(lap, typeof page === 'string' ? page : JSON.stringify(page))
     put(`${GH}/compare/main...${S}`, { status: w.onMain ?? 'behind' })
     put(`${GH}/commits/${S}/check-runs`, { check_runs: [{ name: 'verify', conclusion: 'success', started_at: '2026-11-20T05:00:00Z' }] })
     put(`${GH}/contents/${MIG}`, w.migration ?? 'ALTER TABLE "Order" ADD COLUMN "note" TEXT;\n')
@@ -217,7 +313,7 @@ describe('eles-napi-felhozas.sh', () => {
     const scripts = join(dir, 'scripts')
     mkdirSync(join(scripts, 'lib'), { recursive: true })
     mkdirSync(join(scripts, 'host'), { recursive: true })
-    for (const f of ['eles-napi-felhozas.sh', 'lib/migracio_kapu.py', 'lib/github-token.sh', 'host/known_hosts'])
+    for (const f of ['eles-napi-felhozas.sh', 'lib/migracio_kapu.py', 'lib/szamla_kapu.py', 'lib/github-token.sh', 'host/known_hosts'])
       writeFileSync(join(scripts, f), readFileSync(join(process.cwd(), 'scripts', f)))
     const msgs = join(dir, 'msgs.txt')
     writeFileSync(join(scripts, 'agent-msg.sh'), `echo "agent-msg.sh $*" >> '${calls}'\ncat >> '${msgs}'\n`)
@@ -245,7 +341,7 @@ exit 0
     const utoRan = join(dir, 'uto-ran.txt')
     writeFileSync(join(dir, 'uto-standin.sh'), `echo ran >> '${utoRan}'\ncat <<'KESZ'\n${uto.out}\nKESZ\nexit ${uto.code}\n`)
     const log = join(dir, 'log.txt')
-    const env: NodeJS.ProcessEnv = { ...process.env, PATH: `${bin}:${process.env.PATH}`, ELES_FELHOZAS_LOG: log, ELES_FELHOZAS_ALLAPOT: allapot, MEDIATAR_SMOKE_STANDIN: join(dir, 'smoke-standin.sh'), MEDIATAR_ELES_UTO_STANDIN: join(dir, 'uto-standin.sh') }
+    const env: NodeJS.ProcessEnv = { ...process.env, PATH: `${bin}:${process.env.PATH}`, ELES_FELHOZAS_LOG: log, ELES_FELHOZAS_ALLAPOT: allapot, MEDIATAR_SMOKE_STANDIN: join(dir, 'smoke-standin.sh'), MEDIATAR_ELES_UTO_STANDIN: join(dir, 'uto-standin.sh'), SZAMLA_KAPU_LAP: lap }
     delete env.FLEET_GITHUB_APP
     const r = spawnSync('bash', [join(scripts, 'eles-napi-felhozas.sh'), ...(w.args ?? (w.live ? ['--kiadas'] : ['--nez']))], { env, encoding: 'utf-8' })
     const lines = existsSync(log) ? readFileSync(log, 'utf-8').trim().split('\n') : ['']
@@ -530,6 +626,98 @@ exit 0
     ).toEqual({
       ...Object.fromEntries(Object.keys(saved).map((k) => [k, { code: 1, kept: true, named: true }])),
       badAnswer: { code: 1, savedNothing: true, named: true },
+    })
+  })
+
+  // A RELEASE THAT TOUCHES BILLING needs a green run of the billing UI gate that speaks for S (card 8397a6af; the order is Balazs's,
+  // 2026-12-16; several billing releases went out without one between 12-23 and 12-25). WHAT TURNS IT RED: a billing release going
+  // out on a red, missing or malformed page, on a green page from before P or off the way, or on one a later billing change made
+  // stale; a green page stopped because later commits touch no billing; a release without billing files stopped; the stop not
+  // naming the commits, the files or the state of the page; an unreadable GitHub answer passing as "no billing files"; the
+  // stopped release saving the new Medusa state.
+  describe('billing gate', () => {
+    const INVOICE = 'apps/api/src/billing/billing-draft-lines.ts'
+    const C1 = `1${'e'.repeat(39)}`
+    const C2 = `2${'e'.repeat(39)}`
+    const C3 = `3${'e'.repeat(39)}`
+    const commits = [
+      { sha: C1, subject: 'fix(billing): one line (#3733)', files: [INVOICE, 'docs/x.md'] },
+      { sha: C2, subject: 'fix(ai-search): a word (#3721)', files: ['apps/api/src/integrations/ai-product-search/x.ts'] },
+      { sha: C3, subject: 'the till, pushed by hand', files: ['apps/api/src/pos/pos.controller.ts'] },
+    ]
+    const files = [{ filename: INVOICE, status: 'modified' }, { filename: 'apps/api/src/pos/pos.controller.ts', status: 'modified' }, { filename: 'apps/api/src/integrations/ai-product-search/x.ts', status: 'modified' }]
+    const billing = { files, commits }
+    const ahead = { status: 'ahead', behind_by: 0 }
+    const quiet = { ...ahead, files: [files[2]], commits: [{ sha: C2 }] }
+    const red = { ...greenPage(S), green: false, reasons: ['nem futott le: 20'], failed: ['4.2 a sztorno'] }
+    const PASSED = `--nez: itt telepitene ${s12}-t (api, web, partner); a rogzites most: api=HEAD web=HEAD partner=HEAD`
+
+    it('ELES-FELHOZAS-SZAMLA-ATMEGY: no billing file, a green page on S, or one on the way that only non-billing followed', () => {
+      const none = run({ files: [files[2]], page: red })
+      const onS = run({ ...billing })
+      const onTheWay = run({ ...billing, page: greenPage(G), gate: { pg: ahead, gs: quiet } })
+      const sameAsS = run({ ...billing, page: greenPage(G), gate: { pg: ahead, gs: { status: 'identical', behind_by: 0, files: [] } } })
+      expect(
+        {
+          none: { ...brief(none), said: none.log.includes('szamla-kapu: nem kell, a P..S nem erint szamlazasi fajlt (a kapu lapja NEM zold: nem futott le: 20') },
+          onS: { ...brief(onS), said: onS.log.includes(`szamla-kapu: rendben, a P..S 2 szamlazasi fajlt erint, es a zold lap ${s12}-re ervenyes (a kapu lapja zold (commit ${S}`) },
+          onTheWay: brief(onTheWay),
+          sameAsS: sameAsS.code,
+        },
+        'ELES-FELHOZAS-SZAMLA-ATMEGY',
+      ).toEqual({ none: { code: 0, last: PASSED, said: true }, onS: { code: 0, last: PASSED, said: true }, onTheWay: { code: 0, last: PASSED }, sameAsS: 0 })
+    })
+
+    it('ELES-FELHOZAS-SZAMLA-MEGALL: the stop names the commits, the files and the page; the log has every commit with its files', () => {
+      const r = run({ ...billing, page: red })
+      const live = run({ ...billing, page: red, live: true, medusa: '0|-' })
+      const stop = `MEGALLT: szamlazast erinto kiadas a felulet-kapu ervenyes zold futasa nelkul: nincs zold lap. Commitok: 1eeeeeee #3733, 3eeeeeee. Fajlok (2): ${INVOICE} apps/api/src/pos/pos.controller.ts. A lap: a kapu lapja NEM zold: nem futott le: 20 (piros lepesek: 4.2 a sztorno; commit ${S}, kezdete 2026-12-25T10:00:13.150Z, vege 2026-12-25T10:07:39.802Z). Teendo: teljes kapu-futas (barracuda, agents/barracuda/szamla-ui/kapu.mjs) a teszt ${s12} commitjan`
+      expect(
+        {
+          nez: brief(r),
+          perCommit: r.log.split('\n').filter((l) => l.includes('szamla-kapu kell: ')).map((l) => l.replace(/^\S+ \S+ /, '')),
+          live: { ...brief(live), writes: live.writes, told: live.msgs.includes('1eeeeeee #3733'), medusa: readFileSync(join(live.allapot, 'medusa-ref.txt'), 'utf-8') },
+        },
+        'ELES-FELHOZAS-SZAMLA-MEGALL',
+      ).toEqual({
+        nez: { code: 1, last: stop },
+        perCommit: [`szamla-kapu kell: 1eeeeeee #3733 fix(billing): one line :: ${INVOICE}`, 'szamla-kapu kell: 3eeeeeee the till, pushed by hand :: apps/api/src/pos/pos.controller.ts'],
+        live: { code: 1, last: stop, writes: 0, told: true, medusa: '1|2026-09-04T16:02:00.000\n' },
+      })
+    })
+
+    it('ELES-FELHOZAS-SZAMLA-LAP-HELYE: a missing page, one off the way, one a billing change made stale, and an unreadable answer stop', () => {
+      const why = (w: World) => {
+        const r = run({ ...billing, page: greenPage(G), ...w })
+        return { code: r.code, last: r.last.replace(/^MEGALLT: (szamlazast erinto kiadas a felulet-kapu ervenyes zold futasa nelkul: )?/, '').replace(/\. (Fajlok|A lap:) .*/, '') }
+      }
+      const all = 'Commitok: 1eeeeeee #3733, 3eeeeeee'
+      const off = (legs: string) => ({ code: 1, last: `a zold lap commitja dddddddddddd nincs a P..S uton (${legs}). ${all}` })
+      const stale = { ...ahead, files: [files[1]], commits: [{ sha: C3 }] }
+      expect(
+        {
+          missing: why({ page: null }),
+          notJson: why({ page: '{' }),
+          beforeLive: why({ gate: { pg: { status: 'behind', behind_by: 4 }, gs: quiet } }),
+          otherBranch: why({ gate: { pg: { status: 'diverged', behind_by: 1 }, gs: { ...quiet, status: 'diverged', behind_by: 2 } } }),
+          unknownCommit: why({ gate: { pg: { message: 'Not Found' }, gs: { message: 'Not Found' } } }),
+          noAnswer: why({}),
+          stale: why({ gate: { pg: ahead, gs: stale } }),
+          gsUnreadable: why({ gate: { pg: ahead, gs: ahead } }),
+          manyFiles: run({ ...billing, page: null, files: Array.from({ length: 11 }, (_, i) => ({ filename: `apps/api/src/billing/f${i}.ts` })) }).last.includes('apps/api/src/billing/f7.ts (es meg 3, a naploban)'),
+        },
+        'ELES-FELHOZAS-SZAMLA-LAP-HELYE',
+      ).toEqual({
+        missing: { code: 1, last: `nincs zold lap. ${all}` },
+        notJson: { code: 1, last: `nincs zold lap. ${all}` },
+        beforeLive: off('P..G behind, G..S ok'),
+        otherBranch: off('P..G diverged, G..S diverged'),
+        unknownCommit: off('P..G Not Found, G..S Not Found'),
+        noAnswer: off('P..G olvashatatlan, G..S olvashatatlan'),
+        stale: { code: 1, last: 'a zold lap commitja dddddddddddd ota ujabb szamlazasi valtozas jott. Commitok: 3eeeeeee' },
+        gsUnreadable: { code: 1, last: 'nem tudni, erint-e szamlazast, ami a kapu ota jott (G..S): no file list in the GitHub answer' },
+        manyFiles: true,
+      })
     })
   })
 
