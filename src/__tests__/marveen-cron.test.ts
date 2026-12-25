@@ -2,7 +2,7 @@
 // idle and fleet-lock watchdog (tetlen-or.sh) missing from it again (acrobot 43759: lost since the 2026-10-13 recreate,
 // because it lived only in the live crontab), or pointing at a script that is not in the repo.
 import { describe, it, expect } from 'vitest'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 
 const CRON = join(process.cwd(), 'scripts', 'crontab', 'marveen.cron')
@@ -45,6 +45,18 @@ describe('marveen.cron', () => {
     ).toEqual({
       live: ['*/15 * * * * FB_TUKOR_KEP=1 /usr/bin/python3 /home/marveen/marveen/scripts/fb-tukor.py apply >>/home/marveen/marveen/store/fb-tukor.log 2>&1'],
       script: true,
+    })
+  })
+
+  // both read the hour: the 05:00 line is the one that tells what still stands in the way of the 05:30 release
+  it('MARVEEN-CRON-SZAMLA-KAPU: the billing gate looks every ten minutes from 02:00 to 04:50 and a last time at 05:00, and its script can run', () => {
+    const live = readFileSync(CRON, 'utf-8')
+      .split('\n')
+      .filter((l) => l.includes('szamla-kapu-ejjel.sh') && !l.startsWith('#'))
+    const script = join(process.cwd(), 'scripts', 'szamla-kapu-ejjel.sh')
+    expect({ live, runs: existsSync(script) && (statSync(script).mode & 0o100) !== 0 }, 'MARVEEN-CRON-SZAMLA-KAPU').toEqual({
+      live: ['*/10 2-4 * * *', '0 5 * * *'].map((t) => `${t} /home/marveen/marveen/scripts/szamla-kapu-ejjel.sh >>/home/marveen/marveen/store/szamla-kapu-ejjel.log 2>&1`),
+      runs: true,
     })
   })
 })
