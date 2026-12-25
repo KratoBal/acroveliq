@@ -48,6 +48,24 @@ describe('marveen.cron', () => {
     })
   })
 
+  // task t-20261225-ondemand-cron: the film scripts exist only in that database, so both the copy and its reader must come back
+  it('MARVEEN-CRON-ONDEMAND: the OnDemand backup runs every four hours, its reader every hour, and both scripts can run', () => {
+    const live = readFileSync(CRON, 'utf-8')
+      .split('\n')
+      .filter((l) => /mentes-cron\.sh ondemand|ondemand-mentes-or\.sh/.test(l) && !l.startsWith('#'))
+    const runs = ['mentes-cron.sh', 'ondemand-mentes-or.sh'].map((name) => {
+      const script = join(process.cwd(), 'scripts', name)
+      return existsSync(script) && (statSync(script).mode & 0o100) !== 0
+    })
+    expect({ live, runs }, 'MARVEEN-CRON-ONDEMAND').toEqual({
+      live: [
+        '10 */4 * * * /home/marveen/marveen/scripts/mentes-cron.sh ondemand',
+        '25 * * * * /home/marveen/marveen/scripts/ondemand-mentes-or.sh >>/home/marveen/marveen/store/ondemand-mentes-or.log 2>&1',
+      ],
+      runs: [true, true],
+    })
+  })
+
   // both read the hour: the 05:00 line is the one that tells what still stands in the way of the 05:30 release
   it('MARVEEN-CRON-SZAMLA-KAPU: the billing gate looks every ten minutes from 02:00 to 04:50 and a last time at 05:00, and its script can run', () => {
     const live = readFileSync(CRON, 'utf-8')
