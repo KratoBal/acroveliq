@@ -342,8 +342,8 @@ describe('memoria-or', () => {
 
   // a test run that is killed cleans nothing up, so a stand-in ends by itself within the half minute; the rest is ended here
   const standIns: ChildProcess[] = []
-  const ownRun = (script: string) => {
-    const child = spawn('bash', ['-c', `node '${script}'; sleep 5`], { detached: true, stdio: ['ignore', 'pipe', 'ignore'] })
+  const ownRun = (script: string, before = '') => {
+    const child = spawn('bash', ['-c', `${before}node '${script}'; sleep 5`], { detached: true, stdio: ['ignore', 'pipe', 'ignore'] })
     standIns.push(child)
     return child
   }
@@ -356,21 +356,27 @@ describe('memoria-or', () => {
       }
   })
 
-  it('MEMORIA-OR-OWN-STUCK: an own run that nothing ends is tried once, then the idle agents come, and what is said names it', async () => {
+  // a run inside futtat has no group the guard may stop: it is known by its own process then
+  it.each([['in its own group', false], ['inside futtat', true]])('MEMORIA-OR-OWN-STUCK: own runs %s that nothing ends are tried once each, then the idle agents come, and what is said names them', async (_name, inFuttat) => {
     const t = tree({ korall: BUSY, polip: IDLE })
-    const at = join(t.dir, 'jest.js')
-    writeFileSync(at, 'const b = Buffer.alloc(600 * 1048576, 1); console.log("kesz", b.length); setTimeout(() => {}, 30_000)')
-    const child = ownRun(at)
-    await new Promise((done) => child.stdout!.once('data', done))
-    const round = (i: number) => t.run({ availMb: 500, now: T0 + i * 60, procs: { own_pgids: [child.pid!] }, stuck: true })
-    round(0)
-    expect(t.verbs(), 'MEMORIA-OR-OWN-STUCK-FIRST').toEqual([])
-    for (let i = 1; i < 4; i++) round(i)
-    expect(t.verbs(), 'MEMORIA-OR-OWN-STUCK').toEqual(['polip/stop'])
+    writeFileSync(join(t.dir, 'futtat.py'), 'import subprocess,sys\nsubprocess.run(sys.argv[1:])\n')
+    const start = async (mb: number) => {
+      const at = join(t.dir, `${mb}`, 'jest.js')
+      mkdirSync(join(t.dir, `${mb}`))
+      writeFileSync(at, `const b = Buffer.alloc(${mb} * 1048576, 1); console.log(process.pid); setTimeout(() => b.length, 30_000)`)
+      const child = ownRun(at, inFuttat ? `python3 '${join(t.dir, 'futtat.py')}' ` : '')
+      const pid = await new Promise((done) => child.stdout!.once('data', (d) => done(String(d).trim())))
+      return { group: child.pid!, number: inFuttat ? pid : child.pid! }
+    }
+    const both = [await start(580), await start(530)]
+    const round = (i: number) => t.run({ availMb: 500, now: T0 + i * 60, procs: { own_pgids: both.map((r) => r.group) }, stuck: true }).stdout
+    const tried = [0, 1].map((i) => round(i).includes('Nem halt meg minden folyamata'))
+    expect({ tried, verbs: t.verbs() }, 'MEMORIA-OR-OWN-STUCK-EACH').toEqual({ tried: [true, true], verbs: [] })
+    const later = [2, 3].map((i) => round(i).includes('Nem halt meg minden folyamata'))
+    expect({ later, verbs: t.verbs() }, 'MEMORIA-OR-OWN-STUCK').toEqual({ later: [false, false], verbs: ['polip/stop'] })
     const said = t.discord().join('\n')
-    expect(said.match(/Nem halt meg minden folyamata/g), 'MEMORIA-OR-OWN-STUCK-ONCE').toHaveLength(1)
-    expect(said, 'MEMORIA-OR-OWN-STUCK-SAID').toContain(`a leállítás nem sikerült (a fő ágens futása: ${child.pid})`)
-  }, 20_000)
+    for (const { number } of both) expect(said, 'MEMORIA-OR-OWN-STUCK-SAID').toContain(`a fő ágens futása: ${number}`)
+  }, 25_000)
 
   it('MEMORIA-OR-OWN-RUN: the main agent\'s own heavy run is stopped here, script and all', async () => {
     const t = tree({ korall: IDLE })
@@ -378,9 +384,10 @@ describe('memoria-or', () => {
     writeFileSync(at, 'const b = Buffer.alloc(600 * 1048576, 1); console.log("kesz", b.length); setTimeout(() => {}, 30_000)')
     const child = ownRun(at)
     await new Promise((done) => child.stdout!.once('data', done))
-    const ended = new Promise((done) => child.once('exit', done))
+    // a script that went on would end by itself, with a code: it has to die of a signal
+    const ended = new Promise((done) => child.once('exit', (_code, signal) => done(signal)))
     t.run({ availMb: 500, now: T0, procs: { own_pgids: [child.pid!] } })
-    await ended
+    expect(await ended, 'MEMORIA-OR-OWN-RUN-SCRIPT').toBe('SIGTERM')
     expect({ verbs: t.verbs(), said: t.discord().length, whose: t.discord()[0]!.includes('a fő ágens nehéz futását (jest, ') }, 'MEMORIA-OR-OWN-RUN').toEqual({ verbs: [], said: 1, whose: true })
   }, 20_000)
 
