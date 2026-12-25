@@ -13,8 +13,8 @@
 // somebody's work stopped for a swap-in with room left; a refused stop asked again every minute, or hidden; an agent's file
 // (a list for a word, a pipe, a link) that ends or holds up the round;
 // a run longer than its limit; no minute line, or one file that grows for ever.
-import { describe, it, expect, afterAll } from 'vitest'
-import { spawn, spawnSync } from 'node:child_process'
+import { describe, it, expect, afterAll, afterEach } from 'vitest'
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -52,7 +52,7 @@ function tree(panes: Record<string, string>) {
       `code="\${FAKE_CODE:-200}"\nif [ "$code" = 200 ]; then [ "$verb" = stop ] && rm -f '${dir}/panes/'"$agent"; [ "$verb" = start ] && printf '%s' '${IDLE}' > '${dir}/panes/'"$agent"; fi\n` +
       `[ "$FAKE_SLOW" = curl ] && exec sleep 5\nprintf '%s' "$code"\n`,
   )
-  const run = (o: { availMb: number; now: number; pswpin?: number; dry?: boolean; code?: string; cgroup?: { max: string; currentMb: number; fileMb: number }; slow?: 'pane:korall' | 'curl' | 'daily'; procs?: Procs; limitS?: number; logBytes?: number }) => {
+  const run = (o: { availMb: number; now: number; pswpin?: number; dry?: boolean; code?: string; cgroup?: { max: string; currentMb: number; fileMb: number }; slow?: 'pane:korall' | 'curl' | 'daily'; procs?: Procs; limitS?: number; logBytes?: number; stuck?: boolean }) => {
     // without this file the guard would look at the real process table, and under the fake pressure stop this test run
     writeFileSync(join(dir, 'procs.json'), JSON.stringify(o.procs ?? {}))
     const cg = join(dir, 'cgroup')
@@ -65,7 +65,9 @@ function tree(panes: Record<string, string>) {
     }
     writeFileSync(join(dir, 'proc/meminfo'), `MemTotal:        8000000 kB\nMemAvailable:    ${o.availMb * 1024} kB\n`)
     writeFileSync(join(dir, 'proc/vmstat'), `pgpgin 1\npswpin ${o.pswpin ?? 0}\npswpout 0\n`)
-    return spawnSync('python3', [SCRIPT], {
+    // stuck: no run can be stopped (a process no signal ends cannot be made here)
+    const stuck = ['-c', 'import runpy,sys;sys.path.insert(0,sys.argv[1]);import nehez_futas;nehez_futas.stop=lambda r:False;runpy.run_path(sys.argv[1]+"/memoria-or.py",run_name="__main__")', join(process.cwd(), 'scripts')]
+    return spawnSync('python3', o.stuck ? stuck : [SCRIPT], {
       timeout: 25_000, // a round that hangs is a red test, not a hanging one
       env: {
         ...process.env,
@@ -338,11 +340,43 @@ describe('memoria-or', () => {
     expect(t.discord().map((m) => m.slice(0, 65)), 'MEMORIA-OR-LASTING').toEqual(['42|🟠 Memória-őr: Fogy a flotta memóriája: 3 perce tart, most 500'])
   })
 
+  // a test run that is killed cleans nothing up, so a stand-in ends by itself within the half minute; the rest is ended here
+  const standIns: ChildProcess[] = []
+  const ownRun = (script: string) => {
+    const child = spawn('bash', ['-c', `node '${script}'; sleep 5`], { detached: true, stdio: ['ignore', 'pipe', 'ignore'] })
+    standIns.push(child)
+    return child
+  }
+  afterEach(() => {
+    for (const child of standIns.splice(0))
+      try {
+        process.kill(-child.pid!, 'SIGKILL')
+      } catch {
+        // gone already
+      }
+  })
+
+  it('MEMORIA-OR-OWN-STUCK: an own run that nothing ends is tried once, then the idle agents come, and what is said names it', async () => {
+    const t = tree({ korall: BUSY, polip: IDLE })
+    const at = join(t.dir, 'jest.js')
+    writeFileSync(at, 'const b = Buffer.alloc(600 * 1048576, 1); console.log("kesz", b.length); setTimeout(() => {}, 30_000)')
+    const child = ownRun(at)
+    await new Promise((done) => child.stdout!.once('data', done))
+    const round = (i: number) => t.run({ availMb: 500, now: T0 + i * 60, procs: { own_pgids: [child.pid!] }, stuck: true })
+    round(0)
+    expect(t.verbs(), 'MEMORIA-OR-OWN-STUCK-FIRST').toEqual([])
+    for (let i = 1; i < 4; i++) round(i)
+    expect(t.verbs(), 'MEMORIA-OR-OWN-STUCK').toEqual(['polip/stop'])
+    const said = t.discord().join('\n')
+    expect(said.match(/Nem halt meg minden folyamata/g), 'MEMORIA-OR-OWN-STUCK-ONCE').toHaveLength(1)
+    expect(said, 'MEMORIA-OR-OWN-STUCK-SAID').toContain(`a leállítás nem sikerült (a fő ágens futása: ${child.pid})`)
+  }, 20_000)
+
   it('MEMORIA-OR-OWN-RUN: the main agent\'s own heavy run is stopped here, script and all', async () => {
     const t = tree({ korall: IDLE })
     const at = join(t.dir, 'jest.js')
-    writeFileSync(at, 'const b = Buffer.alloc(600 * 1048576, 1); console.log("kesz", b.length); setInterval(() => {}, 1000)')
-    const child = spawn('bash', ['-c', `node '${at}'; sleep 60`], { detached: true, stdio: ['ignore', 'pipe', 'ignore'] })
+    writeFileSync(at, 'const b = Buffer.alloc(600 * 1048576, 1); console.log("kesz", b.length); setTimeout(() => {}, 30_000)')
+    const child = ownRun(at)
     await new Promise((done) => child.stdout!.once('data', done))
     const ended = new Promise((done) => child.once('exit', done))
     t.run({ availMb: 500, now: T0, procs: { own_pgids: [child.pid!] } })

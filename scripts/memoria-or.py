@@ -93,6 +93,7 @@ HIGH_KB = 2560 * 1024  # 2.5 GB
 RECOVER_SECONDS = 600
 HEAVY_MB = 512  # a smaller run frees nothing worth a stop
 REFUSED_S = 600  # an agent whose stop was refused is left out this long
+OWN = "a fő ágens futása:"  # and the main agent's own run that did not die, with its process group
 WATCHER_FILE_BYTES = 65536  # twenty events are about 3 kB
 WATCHER_SILENT_S = 180
 # cause: (seconds between two messages, messages a day)
@@ -381,12 +382,15 @@ def main() -> int:
         state["pressed"] = state.get("pressed", 0) + 1
         # a heavy run goes only for room: with memory left, a swap-in is not cured by stopping somebody's work
         large = [(a, r) for a, r in heavy if short and r.mb >= HEAVY_MB]
-        own = next((r for a, r in large if a is None), None)
+        # one that could not be stopped is left out like a refused agent, by its group: a newer run of ours is still tried
+        own = next((r for a, r in large if a is None and f"{OWN} {r.pgid}" not in refused), None)
         owner, run = next(((a, r) for a, r in large if a in PRIORITY and a not in stopped and a not in refused), (None, None))
         waited = state.get("run_waited", 0) if owner else 0
         state["run_waited"] = waited + 1 if owner else 0
         if own is not None and (run is None or own.mb >= run.mb):
             helped = DRY_RUN or nehez_futas.stop(own)
+            if not helped:
+                refused[f"{OWN} {own.pgid}"] = t
             line = run_text(None, {"kind": own.kind, "mb": own.mb, "free_mb": mb, "done": helped})
             print(f"{measured}: {'DRY RUN, ' if DRY_RUN else ''}{line}")
             if not DRY_RUN:

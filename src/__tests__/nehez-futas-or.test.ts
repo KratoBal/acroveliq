@@ -37,7 +37,7 @@ const alive = (pid: number) => {
   }
 }
 
-const HOLD = 'const b=Buffer.alloc((+process.env.MB||80)*1048576,1);process.env.DEAF&&process.on("SIGTERM",()=>{});console.log(process.pid);setInterval(()=>b.length,1000)'
+const HOLD = 'const b=Buffer.alloc((+process.env.MB||80)*1048576,1);process.env.DEAF&&process.on("SIGTERM",()=>{});console.log(process.pid);setTimeout(()=>process.exit(b.length&&0),60000)'
 
 function world() {
   const dir = mkdtempSync(join(root, 'v-'))
@@ -58,7 +58,8 @@ function world() {
     return { child, tool: Number(line.split('\n')[0]), group: child.pid! }
   }
   const guard = (groups: number[], env: Record<string, string> = {}) => {
-    const child = spawn('python3', [join(dir, 'scripts/nehez-futas-or.py')], {
+    // a test run that is killed cleans nothing up: every stand-in, and this watcher, ends by itself within a minute
+    const child = spawn('timeout', ['-k', '1', '60', 'python3', join(dir, 'scripts/nehez-futas-or.py')], {
       detached: true,
       stdio: 'ignore',
       env: {
@@ -174,7 +175,7 @@ print(json.dumps([[k.of(P(c))[7] for c in ("bash", "bash", "node", "node", "Main
     const w = world()
     // a program is known by its name in the process table, which is the name of the file it was started as
     symlinkSync(process.execPath, join(w.dir, 'claude'))
-    writeFileSync(join(w.dir, 'agens.js'), `const c=require('child_process').spawn('node',['jest.js'],{stdio:['ignore','pipe','ignore']});c.stdout.once('data',d=>process.stdout.write(d));setInterval(()=>{},1000)`)
+    writeFileSync(join(w.dir, 'agens.js'), `const c=require('child_process').spawn('node',['jest.js'],{stdio:['ignore','pipe','ignore']});c.stdout.once('data',d=>process.stdout.write(d));setTimeout(()=>{},60000)`)
     const run = await w.run('exec ./claude agens.js')
     expect(readFileSync(`/proc/${run.group}/comm`, 'utf-8').trim(), 'the stand-in carries the name').toBe('claude')
     w.guard([run.group])
