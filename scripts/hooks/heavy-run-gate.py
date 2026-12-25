@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
-"""PreToolUse hook (Bash): a heavy run (tsc, a full vitest, turbo/pnpm test, build, typecheck) only through futtat.
+"""PreToolUse hook (Bash): a heavy run (tsc, a full vitest or jest, turbo/pnpm test, build, typecheck) only through futtat.
 
-NOT WIRED: THIS SCRIPT DOES NOTHING UNTIL A PROFILE TEMPLATE REGISTERS IT. Wiring it into
-templates/profiles is a permission_change (locked, level 1): acrobot lists it for Balazs (acrobot 44403,
-2026-11-06). Until then no agent's command passes through it.
+WIRED by src/web/agent-scaffold.ts (injectHeavyRunGate) into every agent but the main one, the way the deny gate is.
+Balazs approved this one wiring on 2026-12-25 10:37:00 UTC (Discord msg 1585969608731656224, answering msg
+1585969408050987090: heavy runs only through the limited runner); it covers no other right. A running session reads its
+hooks at its next start.
 
 WHY (task flotta-memoria-or, acrobot 44384): on 2026-11-06 12:1x the fleet box ran out of memory (144 MB free,
 3.4 GB swap, si/so 30-60k/s, load 100) after a `tsc` with `--max-old-space-size=3072` started OUTSIDE the futtat
 lock, beside six claude sessions; 2026-10-20 four OOM kills, 2026-11-04 a freeze. The futtat lock queues heavy runs
-one at a time and (since this task) caps their heap, but nothing made a run go through it.
+one at a time and (since this task) caps their heap, but nothing made a run go through it. On 2026-12-25 about 11:20 the
+box froze during a full `npx jest` started outside futtat; the gate did not know jest, and it was not wired.
 
 WHAT IT DOES: it takes the call apart with the deny gate's own normaliser (scripts/hooks/deny-normalizing-gate.py:
 `bash -c`, `env`, `$(...)`, `&&`, `;`, absolute paths unwrapped), and denies a simple command that is a heavy run:
@@ -16,6 +18,7 @@ WHAT IT DOES: it takes the call apart with the deny gate's own normaliser (scrip
   - `vitest` with no file filter (a run naming a spec file or a path stays allowed: that is not the whole suite);
     a `-t <pattern>` alone is NOT a filter here, and that is deliberate: it filters test NAMES, every file is still
     loaded and transformed, so its memory is the whole run's (barracuda 44438);
+  - `jest` with no file filter, by the same rule (a bare word is a name pattern, not a file: it stays denied);
   - `turbo run build|test|typecheck` (and `turbo build|test|typecheck`);
   - `pnpm|npm|yarn [run] test*|build*|typecheck*`, with pnpm's `--filter X`/`-C dir` before the script name.
 A heavy run INSIDE futtat is an argument of `futtat.sh run ... --`, not a simple command of its own, so it passes.
@@ -24,7 +27,8 @@ WHAT IT DELIBERATELY DOES NOT DO (the same condition as the deny gate: a false b
 denies what it could not take apart, never allows, never asks. Unreadable input, not a Bash call, an exception:
 no output, exit 0, the normal permission flow decides.
 
-NOT COVERED: a heavy run inside a script file the command names (`bash my-build.sh`), an alias, `xargs tsc`.
+NOT COVERED: a heavy run inside a script file the command names (`bash my-build.sh`; the 2026-12-25 run was started this
+way), an alias, a variable holding the command, `xargs tsc`.
 """
 import importlib.util
 import json
@@ -35,6 +39,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 FUTTAT = "bash /home/marveen/marveen/scripts/futtat.sh run --projekt <projekt> --feladat <task_id> --fajta test -- <parancs>"
 HEAVY_SCRIPTS = ("test", "build", "typecheck")
 INFO_FLAGS = {"--version", "-v", "--help", "-h", "--showConfig"}
+TOOLS = ("tsc", "vitest", "jest", "turbo")
+# test runner options whose value is a path or a name, but not a filter: `--config x.ts` still runs everything
+RUNNER_VALUE_FLAGS = {"--config", "-c", "--root", "--rootDir", "--dir", "--outputFile", "--reporter", "--reporters",
+                      "--coverageDirectory", "--cacheDirectory", "--maxWorkers", "-w", "-t", "--testNamePattern"}
 # pnpm/npm/yarn options before the script name that take a value
 VALUE_FLAGS = {"--filter", "-F", "-C", "--dir", "--prefix", "-w", "--workspace", "--reporter"}
 
@@ -55,6 +63,12 @@ def _launcher_stripped(tokens):
         prog = tokens[0]
         if prog == "corepack":
             tokens = tokens[1:]
+        elif prog == "flock":
+            # `flock [options] <file> <command>`; `flock 9` holds a descriptor and names no command
+            rest = tokens[1:]
+            while rest and rest[0].startswith("-"):
+                rest = rest[2:] if rest[0] in ("-w", "--timeout", "-E") else rest[1:]
+            tokens = rest[1:]
         elif prog in ("npx", "bunx"):
             rest = tokens[1:]
             while rest and rest[0].startswith("-"):
@@ -66,13 +80,34 @@ def _launcher_stripped(tokens):
             rest = tokens[1:]
             while rest and rest[0].startswith("-"):
                 rest = rest[1:]
-            if rest and os.path.basename(rest[0]) in ("tsc", "vitest", "turbo", "vitest.mjs", "tsc.js"):
+            if rest and os.path.basename(rest[0]) in (*TOOLS, "vitest.mjs", "tsc.js", "jest.js"):
                 tokens = [os.path.basename(rest[0]).split(".")[0]] + rest[1:]
             else:
                 return tokens
         else:
             return tokens
     return tokens
+
+
+def _targeted(args):
+    """Does the test run name a file or a path? An option's own value is not one."""
+    for before, a in zip([None, *args], args):
+        if before in RUNNER_VALUE_FLAGS or a.startswith("-") or a in ("run", "watch", "related"):
+            continue
+        if "/" in a or ".test." in a or ".spec." in a or a.endswith((".ts", ".tsx", ".js", ".mjs")):
+            return True
+    return False
+
+
+def _tool_call(args):
+    """`pnpm [options] exec jest ...` or `pnpm [options] jest ...` -> the tool and its arguments, or None."""
+    i = 0
+    while i < len(args) and args[i].startswith("-"):
+        i += 2 if args[i] in VALUE_FLAGS else 1
+    if i < len(args) and args[i] in ("exec", "dlx"):
+        rest = args[i + 1:]
+        return rest[1:] if rest[:1] == ["--"] else rest
+    return args[i:] if i < len(args) and args[i] in TOOLS else None
 
 
 def _script_name(args):
@@ -105,9 +140,11 @@ def heavy(tokens):
     if prog == "vitest":
         if any(a in INFO_FLAGS for a in args):
             return None
-        targeted = [a for a in args if not a.startswith("-") and a not in ("run", "watch", "related")
-                    and ("/" in a or ".test." in a or ".spec." in a or a.endswith((".ts", ".tsx", ".js", ".mjs")))]
-        return None if targeted else "vitest szuro nelkul (a teljes tesztsor)"
+        return None if _targeted(args) else "vitest szuro nelkul (a teljes tesztsor)"
+    if prog == "jest":
+        if any(a in INFO_FLAGS or a in ("--listTests", "--clearCache") for a in args):
+            return None
+        return None if _targeted(args) else "jest szuro nelkul (a teljes tesztsor)"
     if prog == "turbo":
         words = [a for a in args if not a.startswith("-")]
         task = words[1] if words[:1] == ["run"] and len(words) > 1 else (words[0] if words else None)
@@ -115,6 +152,9 @@ def heavy(tokens):
             return f"turbo {task}"
         return None
     if prog in ("pnpm", "npm", "yarn"):
+        tool = _tool_call(args)
+        if tool is not None:
+            return heavy(tool)
         name = _script_name(args)
         if name and name.split(":")[0] in HEAVY_SCRIPTS:
             return f"{prog} {name}"

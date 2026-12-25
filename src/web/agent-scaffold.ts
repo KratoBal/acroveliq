@@ -527,6 +527,7 @@ export function writeAgentSettingsFromProfile(name: string, profile: ProfileTemp
   injectEgressGate(existing)
   if (agentGetsReadonlyCommandGate(profile)) injectReadonlyCommandGate(existing)
   if (name !== MAIN_AGENT_ID) injectDenyNormalizingGate(existing)
+  if (name !== MAIN_AGENT_ID) injectHeavyRunGate(existing)
   if (name !== MAIN_AGENT_ID) injectMeasureStatusLine(existing, name, true)
   atomicWriteFileSync(settingsPath, JSON.stringify(existing, null, 2))
 }
@@ -859,6 +860,48 @@ export function ensureDenyNormalizingGate(name: string): boolean {
   if (JSON.stringify(ptu).includes('deny-normalizing-gate.py')) return false
   if (isUnsafeHookCommand(DENY_NORMALIZING_GATE_CMD)) return false
   injectDenyNormalizingGate(settings)
+  mkdirSync(join(agentDir(name), '.claude'), { recursive: true })
+  atomicWriteFileSync(settingsPath, JSON.stringify(settings, null, 2))
+  return true
+}
+
+// The heavy-run gate (task flotta-memoria-or, card 5fd8fefe; Balazs 2026-12-25 10:37:00 UTC, msg 1585969608731656224):
+// a full jest or vitest, a tsc, a build only through scripts/futtat.sh, which queues them and caps their memory. It denies
+// only those, never allows or asks. Wired as the deny gate is: every non-main agent, whatever its profile.
+const _heavyRunGateScript = join(PROJECT_ROOT, 'scripts', 'hooks', 'heavy-run-gate.py')
+const HEAVY_RUN_GATE_CMD = `bash -c '[ -r ${_heavyRunGateScript} ] && python3 ${_heavyRunGateScript}; exit 0'`
+
+export function injectHeavyRunGate(existing: Record<string, unknown>): void {
+  const hooks = (existing.hooks && typeof existing.hooks === 'object'
+    ? existing.hooks
+    : (existing.hooks = {})) as Record<string, unknown>
+  if (isUnsafeHookCommand(HEAVY_RUN_GATE_CMD)) return
+  const entry = {
+    matcher: 'Bash',
+    hooks: [{ type: 'command', command: HEAVY_RUN_GATE_CMD, timeout: 10 }],
+  }
+  const prev = Array.isArray(hooks.PreToolUse) ? (hooks.PreToolUse as unknown[]) : []
+  hooks.PreToolUse = [
+    ...prev.filter((e) => !JSON.stringify(e).includes('heavy-run-gate.py')),
+    entry,
+  ]
+}
+
+// Idempotent migration at the dashboard's start: a non-main agent's settings.json carries the heavy-run gate.
+export function ensureHeavyRunGate(name: string): boolean {
+  if (name === MAIN_AGENT_ID) return false
+  const settingsPath = agentSettingsPath(name)
+  let settings: Record<string, unknown> = {}
+  if (existsSync(settingsPath)) {
+    try { settings = JSON.parse(readFileSync(settingsPath, 'utf-8')) } catch { return false }
+  }
+  const hooks = (settings.hooks && typeof settings.hooks === 'object')
+    ? settings.hooks as Record<string, unknown>
+    : {}
+  const ptu = Array.isArray(hooks.PreToolUse) ? hooks.PreToolUse as unknown[] : []
+  if (JSON.stringify(ptu).includes('heavy-run-gate.py')) return false
+  if (isUnsafeHookCommand(HEAVY_RUN_GATE_CMD)) return false
+  injectHeavyRunGate(settings)
   mkdirSync(join(agentDir(name), '.claude'), { recursive: true })
   atomicWriteFileSync(settingsPath, JSON.stringify(settings, null, 2))
   return true
