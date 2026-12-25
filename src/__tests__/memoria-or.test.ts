@@ -43,6 +43,7 @@ function tree(panes: Record<string, string>) {
   put('agent-pane.sh', `#!/usr/bin/env bash\n[ "$FAKE_SLOW" = "pane:$1" ] && exec sleep 5\n[ -f '${dir}/panes/'"$1" ] || exit 1\ncat '${dir}/panes/'"$1"\n`)
   put('daily-log.sh', `#!/usr/bin/env bash\n[ "$FAKE_SLOW" = daily ] && exec sleep 5\nprintf '%s|%s|%s\\n' "$1" "$2" "$3" >> '${dir}/daily.txt'\n`)
   put('lib/send-discord.sh', `discord_bot_token() { echo bot; }\nsend_discord_message() { [ -f '${dir}/discord-down' ] && { echo down >&2; return 1; }; printf '%s|%s\\0' "$2" "$3" >> '${dir}/discord.txt'; echo 1; }\n`)
+  put('agent-msg.sh', `#!/usr/bin/env bash\nbody=$(cat)\n[ -f '${dir}/queue-down' ] && { echo 'FAIL no id' >&2; exit 1; }\nprintf '%s|%s|%s|%s\\0' "$1" "$2" "$3" "$body" >> '${dir}/acrobot.txt'\necho 'OK id=1'\n`)
   // the fake API: records the call (argv and the header read from stdin); a stop takes the agent's panel away, a start
   // brings back an idle one; FAKE_CODE overrides the answer
   put(
@@ -82,6 +83,7 @@ function tree(panes: Record<string, string>) {
         MEMORIA_OR_RUN_LIMIT_S: String(o.limitS ?? 20),
         MEMORIA_OR_NAPLO_BYTES: String(o.logBytes ?? ''),
         ALERT_DISCORD_CHANNEL_ID: '42',
+        TZ: 'UTC',
         MEMORIA_OR_PANE_WAIT_S: '0.7',
         MEMORIA_OR_API_WAIT_S: '0.7',
         FAKE_SLOW: o.slow ?? '',
@@ -97,6 +99,7 @@ function tree(panes: Record<string, string>) {
   const stopped = () => JSON.parse(readFileSync(join(dir, 'store/memoria-or.state'), 'utf-8')).stopped
   const setPane = (agent: string, pane: string) => writeFileSync(join(dir, 'panes', agent), pane)
   const discord = () => (existsSync(join(dir, 'discord.txt')) ? readFileSync(join(dir, 'discord.txt'), 'utf-8').split('\0').filter(Boolean) : [])
+  const acrobot = () => (existsSync(join(dir, 'acrobot.txt')) ? readFileSync(join(dir, 'acrobot.txt'), 'utf-8').split('\0').filter(Boolean) : [])
   // the agent's own watcher: its file, touched at `at`, with what it stopped
   const setWatcher = (agent: string, at: number, events: object[] = []) => {
     mkdirSync(join(dir, 'agents', agent), { recursive: true })
@@ -104,7 +107,7 @@ function tree(panes: Record<string, string>) {
     writeFileSync(file, JSON.stringify({ pid: 1, events }))
     utimesSync(file, at, at)
   }
-  return { dir, run, calls, verbs, daily, stopped, setPane, discord, setWatcher }
+  return { dir, run, calls, verbs, daily, stopped, setPane, discord, acrobot, setWatcher }
 }
 type Procs = { runs?: { agent: string | null; kind: string; mb: number }[]; own_pgids?: number[]; agents?: string[] }
 
@@ -195,9 +198,9 @@ describe('memoria-or', () => {
     t.run({ availMb: 3000, now: T0 + 60 })
     for (let i = 0; i < 6; i++) t.run({ availMb: 3000, now: T0 + 660 + i * 60, code: '500' })
     expect(
-      { starts: t.verbs().filter((v) => v.endsWith('/start')).length, stopped: t.stopped(), said: t.daily().filter((l) => l.includes('otodszor')).length },
+      { starts: t.verbs().filter((v) => v.endsWith('/start')).length, stopped: t.stopped(), said: t.daily().filter((l) => l.includes('otodszor')).length, acrobot: t.acrobot() },
       'MEMORIA-OR-START-FAILING',
-    ).toEqual({ starts: 6, stopped: ['korall'], said: 1 })
+    ).toEqual({ starts: 6, stopped: ['korall'], said: 1, acrobot: ['acrobot|acrobot|-|🟠 Memória-őr: korall ágenst leállítottam, és a visszaindítása ötször nem sikerült. Percenként próbálom tovább, de nézd meg, miért nem indul.'] })
   })
 
   it('MEMORIA-OR-CONTAINER: the container at its own limit is pressure although the host has memory; its file cache is room, "max" is no limit', () => {
@@ -283,7 +286,7 @@ describe('memoria-or', () => {
     expect(t.verbs(), 'MEMORIA-OR-RUN-SMALL').toEqual(['korall/stop'])
   })
 
-  it('MEMORIA-OR-WATCHER: an agent whose watcher is silent is named once, and beside a heavy run it is said on Discord and does not get the round', () => {
+  it('MEMORIA-OR-WATCHER: an agent whose watcher is silent is named once, and beside a heavy run acrobot is told, not Discord, and it does not get the round', () => {
     const t = tree({ nautilus: BUSY })
     t.setWatcher('nautilus', T0 - 600)
     t.setWatcher('murena', T0)
@@ -293,7 +296,24 @@ describe('memoria-or', () => {
     expect(t.run({ availMb: 5000, now: T0 + 60, procs: { agents: ['nautilus', 'murena'] } }).stdout, 'MEMORIA-OR-WATCHER-ONCE').toBe('')
     t.run({ availMb: 500, now: T0 + 120, procs: { runs: [JEST], agents: ['nautilus'] } })
     expect(t.verbs(), 'MEMORIA-OR-WATCHER-NO-ROUND').toEqual(['nautilus/stop'])
-    expect(t.discord().some((m) => m.includes('nautilus nehéz futása mellett nem él a saját memória-őre')), 'MEMORIA-OR-WATCHER-DISCORD').toBe(true)
+    expect({ acrobot: t.acrobot().map((m) => m.split('.')[0]), discord: t.discord().filter((m) => m.includes('memória-őre')) }, 'MEMORIA-OR-WATCHER-ACROBOT').toEqual({
+      acrobot: ['acrobot|acrobot|-|🟠 Memória-őr: nautilus nehéz futása mellett nem él a saját memória-őre'],
+      discord: [],
+    })
+  })
+
+  // 2026-12-25: nautilus made no Bash call after the rollout until 13:33, so its watcher was silent until then, and the message about it went out at 14:24, when the hour was over
+  it('MEMORIA-OR-WATCHER-BACK: a silent watcher that came back meanwhile is not told; one that is still silent is, once an hour', () => {
+    const t = tree({})
+    const at = (minute: number, silent: boolean) => {
+      t.setWatcher('nautilus', T0 + minute * 60 - (silent ? 600 : 0))
+      t.run({ availMb: 5000, now: T0 + minute * 60, procs: { runs: [JEST], agents: ['nautilus'] } })
+    }
+    for (const [minute, silent] of [[0, true], [8, true], [11, false], [61, false]] as const) at(minute, silent)
+    expect(t.acrobot(), 'MEMORIA-OR-WATCHER-BACK').toHaveLength(1)
+    at(62, true)
+    expect(t.acrobot(), 'MEMORIA-OR-WATCHER-STILL').toHaveLength(2)
+    expect(t.discord(), 'MEMORIA-OR-WATCHER-NOT-DISCORD').toEqual([])
   })
 
   it('MEMORIA-OR-EVENTS: what an agent\'s watcher stopped goes to Discord once, within the limits; only known words of the agent\'s file go out', () => {
@@ -302,16 +322,19 @@ describe('memoria-or', () => {
     t.setWatcher('nautilus', T0, [ev(T0 - 9000), ev(T0 - 5)])
     t.run({ availMb: 5000, now: T0, procs: { agents: ['nautilus'] } })
     t.run({ availMb: 5000, now: T0 + 60, procs: { agents: ['nautilus'] } })
-    expect(t.discord(), 'MEMORIA-OR-EVENTS').toEqual(['42|🟠 Memória-őr: Leállítottam nautilus nehéz futását (jest, 1802 MB). A flotta konténerében 900 MB szabad memória maradt.'])
-    // two more inside five minutes wait, and then go out in one message
+    expect(t.discord(), 'MEMORIA-OR-EVENTS').toEqual(['42|🟠 Memória-őr: Leállítottam nautilus nehéz futását (jest, 1802 MB). A flotta konténerében 900 MB szabad memória maradt.\nNeked nincs teendőd.'])
+    // two more inside five minutes wait, and then go out in one message, with the time they happened
+    const late = new Date((T0 + 120) * 1000).toISOString().slice(11, 16)
     t.setWatcher('nautilus', T0 + 60, [ev(T0 - 5), ev(T0 + 70, { kind: '@everyone <x>', mb: 'sok' }), ev(T0 + 80, { why: 'arva', done: false })])
     t.run({ availMb: 5000, now: T0 + 120, procs: { agents: ['nautilus'] } })
     expect(t.discord(), 'MEMORIA-OR-EVENTS-GAP').toHaveLength(1)
     t.run({ availMb: 5000, now: T0 + 360, procs: { agents: ['nautilus'] } })
     expect(t.discord().slice(1), 'MEMORIA-OR-EVENTS-TOGETHER').toEqual([
-      '42|🟠 Memória-őr: Leállítottam nautilus nehéz futását (futás, ? MB). A flotta konténerében 900 MB szabad memória maradt.\n' +
-        'Leállítottam nautilus nehéz futását (jest, 1802 MB). nautilus már nem futott, de a futása ottmaradt. Nem halt meg minden folyamata, kézi ellenőrzés kell.',
+      `42|🟠 Memória-őr: (${late}) Leállítottam nautilus nehéz futását (futás, ? MB). A flotta konténerében 900 MB szabad memória maradt.\n` +
+        `(${late}) Leállítottam nautilus nehéz futását (jest, 1802 MB). nautilus már nem futott, de a futása ottmaradt. Nem halt meg minden folyamata, acrobot nézi meg.\nNeked nincs teendőd.`,
     ])
+    // the hand it needs is asked of acrobot, at once
+    expect(t.acrobot(), 'MEMORIA-OR-EVENTS-HAND').toEqual(['acrobot|acrobot|-|🟠 Memória-őr: Egy nehéz futás a leállítás után is él (nautilus). Nézd meg a folyamatait, és állítsd le kézzel.'])
     expect(t.discord().join(''), 'MEMORIA-OR-EVENTS-DASH').not.toMatch(/—|–| -- /)
   })
 
@@ -329,15 +352,20 @@ describe('memoria-or', () => {
       t.setWatcher('murena', T0, [ev(T0 + i * 600)])
       t.run({ availMb: 5000, now: T0 + i * 600 })
     }
-    expect({ sent: t.discord().length, last: t.discord().at(-1)!.endsWith('Erről ma több üzenetet nem küldök, a többi a naplóban van.') }, 'MEMORIA-OR-ALERT-DAY').toEqual({ sent: 10, last: true })
+    expect({ sent: t.discord().length, last: t.discord().at(-1)!.endsWith('Erről ma több üzenetet nem küldök, a többi a naplóban van.\nNeked nincs teendőd.') }, 'MEMORIA-OR-ALERT-DAY').toEqual({ sent: 10, last: true })
   }, 30_000)
 
   it('MEMORIA-OR-LASTING: pressure with nothing to stop is said after three minutes, then not again for an hour', () => {
     const t = tree({ korall: BUSY })
     for (let i = 0; i < 2; i++) t.run({ availMb: 500, now: T0 + i * 60 })
-    expect(t.discord(), 'MEMORIA-OR-LASTING-EARLY').toEqual([])
-    for (let i = 2; i < 6; i++) t.run({ availMb: 500, now: T0 + i * 60 })
-    expect(t.discord().map((m) => m.slice(0, 65)), 'MEMORIA-OR-LASTING').toEqual(['42|🟠 Memória-őr: Fogy a flotta memóriája: 3 perce tart, most 500'])
+    expect(t.acrobot(), 'MEMORIA-OR-LASTING-EARLY').toEqual([])
+    // the queue is down in the third minute: the message is not lost
+    writeFileSync(join(t.dir, 'queue-down'), '')
+    expect(t.run({ availMb: 500, now: T0 + 120 }).stdout, 'MEMORIA-OR-LASTING-FAILED').toContain('acrobot was not told, tried again next minute')
+    rmSync(join(t.dir, 'queue-down'))
+    for (let i = 3; i < 6; i++) t.run({ availMb: 500, now: T0 + i * 60 })
+    expect(t.acrobot().map((m) => m.slice(0, 80)), 'MEMORIA-OR-LASTING').toEqual(['acrobot|acrobot|-|🟠 Memória-őr: Fogy a flotta memóriája: 3 perce tart, most 500'])
+    expect(t.discord(), 'MEMORIA-OR-LASTING-NOT-DISCORD').toEqual([])
   })
 
   // a test run that is killed cleans nothing up, so a stand-in ends by itself within the half minute; the rest is ended here
@@ -374,7 +402,8 @@ describe('memoria-or', () => {
     expect({ tried, verbs: t.verbs() }, 'MEMORIA-OR-OWN-STUCK-EACH').toEqual({ tried: [true, true], verbs: [] })
     const later = [2, 3].map((i) => round(i).includes('Nem halt meg minden folyamata'))
     expect({ later, verbs: t.verbs() }, 'MEMORIA-OR-OWN-STUCK').toEqual({ later: [false, false], verbs: ['polip/stop'] })
-    const said = t.discord().join('\n')
+    const said = t.acrobot().join('\n')
+    expect(said, 'MEMORIA-OR-OWN-STUCK-HAND').toContain('Egy nehéz futás a leállítás után is él (a fő ágens futása: ')
     for (const { number } of both) expect(said, 'MEMORIA-OR-OWN-STUCK-SAID').toContain(`a fő ágens futása: ${number}`)
   }, 25_000)
 
@@ -399,7 +428,7 @@ describe('memoria-or', () => {
       t.run({ availMb: 3000, now: T0 + i * 60, pswpin: i * 60 * 3000, procs })
     }
     expect(t.verbs(), 'MEMORIA-OR-SWAP-ONLY').toEqual(['korall/stop'])
-    const said = t.discord().join('\n')
+    const said = [...t.discord(), ...t.acrobot()].join('\n')
     expect(said, 'MEMORIA-OR-SWAP-ONLY-SAID').toMatch(/Leállítottam korall ágenst, mert tétlen volt, és a gép erősen lapoz \(swap\)\./)
     expect(said).toMatch(/Erősen lapoz a gép \(swap\): 3 perce tart, közben 3000 MB szabad, és nincs mit leállítanom/)
     expect(said).not.toContain('szabad memória maradt')
@@ -411,8 +440,8 @@ describe('memoria-or', () => {
     for (let i = 0; i < 3; i++) t.run({ availMb: 500, now: T0 + i * 60, procs, code: '400' })
     // the first round is its own watcher's
     expect(t.verbs(), 'MEMORIA-OR-REFUSED').toEqual(['nautilus/stop', 'korall/stop'])
-    expect(t.discord(), 'MEMORIA-OR-REFUSED-SAID').toHaveLength(1)
-    expect(t.discord()[0]).toMatch(/3 perce tart, most 500 MB szabad, és a leállítás nem sikerült \(korall, nautilus\)/)
+    expect({ acrobot: t.acrobot().length, discord: t.discord() }, 'MEMORIA-OR-REFUSED-SAID').toEqual({ acrobot: 1, discord: [] })
+    expect(t.acrobot()[0]).toMatch(/3 perce tart, most 500 MB szabad, és a leállítás nem sikerült \(korall, nautilus\)/)
     t.run({ availMb: 500, now: T0 + 180, procs })
     expect({ verbs: t.verbs().slice(2), stopped: t.stopped() }, 'MEMORIA-OR-REFUSED-NEXT').toEqual({ verbs: ['polip/stop'], stopped: ['polip'] })
     // ten minutes later the owner of the run is asked again

@@ -38,16 +38,22 @@ WHAT IT DOES, one step per run (a step changes the memory, the next run measures
     That takes the run along: measured on an offline Claude Code 2.1.353, a background command was gone within a second
     of the kill-session; what detached itself is stopped by the watcher once claude is gone.
   THE WATCHERS ARE WATCHED: every minute, a running agent whose watcher gave no sign for 3 minutes is named in the log.
-    The agent's next Bash call starts it. It goes to Discord only while that agent has a heavy run.
-  DISCORD, with no language model (scripts/lib/send-discord.sh into ALERT_DISCORD_CHANNEL_ID, set in the crontab): what was
-    stopped and whose it was; pressure that lasts three minutes while nothing could be stopped, for whatever reason. Limited per cause (ALERT_LIMITS);
-    what falls between two messages goes out together in the next one, a failed send is tried again.
+    The agent's next Bash call starts it. It goes to acrobot only while that agent has a heavy run.
+  WHO IS TOLD (card df59b0a5; Balazs 2026-12-25 16:52, msg 1586048903743017085, to a message about a silent watcher: "? Mit
+    kell csinalnom?"). DISCORD, with no language model (scripts/lib/send-discord.sh into ALERT_DISCORD_CHANNEL_ID, set in the
+    crontab): only what was really stopped and whose it was, and every message ends by saying that he has nothing to do.
+    ACROBOT (scripts/agent-msg.sh), who can act: a running agent without its watcher; pressure that lasts three minutes while
+    nothing could be stopped, for whatever reason; a run that did not die; an agent that cannot be started back. Limited per
+    cause (ALERT_LIMITS); what falls between two messages goes out together in the next one, a failed send is tried again.
+    What is told later than two minutes carries the time it happened. A silent watcher is told only while it is silent: the
+    message of 14:24 that day had been waiting for its hour since 13:24, and the watcher had been alive since 13:33.
   A RUN IS OVER IN 55 SECONDS: every wait is cut to what is left, so the next minute starts clean. A panel that was silent
     is asked last in the next round, or the same slow one would use up every round.
   THE MINUTE LINE (store/memoria-naplo.log, one line a minute, two files of 5 MB): the free room, what the container uses,
     swap, the stall figure, the three largest processes. After the freeze nobody could say what had taken the memory.
 Every stop and start is recorded in store/memoria-or.state and goes to acrobot's daily log as one line (not a
-message: a message would wake a language-model turn under memory pressure). Idempotent: an agent already stopped
+message: a message would wake a language-model turn under memory pressure; the few that go to acrobot are the ones only
+acrobot can act on). Idempotent: an agent already stopped
 by it is not stopped again; one it did not stop is never started.
 MEMORIA_OR_DRY_RUN=on: it measures and says what it would do, and touches neither an agent nor the state's list.
 
@@ -97,7 +103,10 @@ OWN = "a fő ágens futása:"  # and the main agent's own run that did not die, 
 WATCHER_FILE_BYTES = 65536  # twenty events are about 3 kB
 WATCHER_SILENT_S = 180
 # cause: (seconds between two messages, messages a day)
-ALERT_LIMITS = {"futas": (300, 10), "agens": (300, 10), "nyomas": (3600, 6), "or": (3600, 4)}
+ALERT_LIMITS = {"futas": (300, 10), "agens": (300, 10), "nyomas": (3600, 6), "or": (3600, 4), "kezi": (300, 10)}
+TO_ACROBOT = {"nyomas", "or", "kezi"}  # somebody has to look; the others say what was done, on Discord
+NOTHING_TO_DO = "Neked nincs teendőd."
+ALERT_LATE_S = 120
 ALERT_KEPT_S = 7200
 SWAPIN_PAGES_PER_S = 2500  # about 10 MB/s with 4 kB pages; 12:1x showed 30-60k kB/s
 # lowest priority first; acrobot is never on it
@@ -178,12 +187,19 @@ def run_text(agent: str | None, event: dict) -> str:
     mb, free = (v if type(v) is int and 0 <= v < 10_000_000 else "?" for v in (event.get("mb"), event.get("free_mb")))
     whose = f"{agent} nehéz futását" if agent else "a fő ágens nehéz futását"
     why = f"{agent} már nem futott, de a futása ottmaradt." if event.get("why") == "arva" else f"A flotta konténerében {free} MB szabad memória maradt."
-    end = "" if event.get("done") else " Nem halt meg minden folyamata, kézi ellenőrzés kell."
+    end = "" if event.get("done") else " Nem halt meg minden folyamata, acrobot nézi meg."
     return f"Leállítottam {whose} ({kind}, {mb} MB). {why}{end}"
 
 
 def alert(state: dict, cause: str, text: str) -> None:
     state.setdefault("alerts", []).append({"cause": cause, "text": text, "t": now()})
+
+
+def run_alert(state: dict, whose: str, event: dict, line: str) -> None:
+    """A stopped run is told on Discord; one that did not die needs a hand, and that is acrobot's."""
+    alert(state, "futas", line)
+    if not event.get("done"):
+        alert(state, "kezi", f"Egy nehéz futás a leállítás után is él ({whose}). Nézd meg a folyamatait, és állítsd le kézzel.")
 
 
 def send_alerts(state: dict) -> None:
@@ -196,14 +212,18 @@ def send_alerts(state: dict) -> None:
         times = sent.get(cause, [])
         if not mine or len(times) >= a_day or times and t - times[-1] < gap:
             continue
-        text = "🟠 Memória-őr: " + "\n".join(dict.fromkeys(a["text"] for a in mine[-6:]))
+        last = {a["text"]: a["t"] for a in mine[-6:]}
+        text = "🟠 Memória-őr: " + "\n".join((time.strftime("(%H:%M) ", time.localtime(at)) if t - at > ALERT_LATE_S else "") + line for line, at in last.items())
         if len(mine) > 6:
             text += f"\nEzen kívül még {len(mine) - 6} ilyen eset volt."
         if len(times) == a_day - 1:
             text += "\nErről ma több üzenetet nem küldök, a többi a naplóban van."
-        if DRY_RUN or not CHANNEL:
-            print(f"DISCORD {'(proba)' if DRY_RUN else '(nincs csatorna megadva)'}: {text}")
-        elif not send(text):
+        acrobot = cause in TO_ACROBOT
+        if not acrobot:
+            text += f"\n{NOTHING_TO_DO}"
+        if DRY_RUN or not acrobot and not CHANNEL:
+            print(f"{'ACROBOT' if acrobot else 'DISCORD'} {'(proba)' if DRY_RUN else '(nincs csatorna megadva)'}: {text}")
+        elif not (tell_acrobot(text) if acrobot else send(text)):
             continue
         queue = [a for a in queue if a["cause"] != cause]
         sent[cause] = [*times, t]
@@ -220,6 +240,18 @@ def send(text: str) -> bool:
         return False
     if result.returncode != 0:
         print(f"FAIL: Discord alert not sent, tried again next minute: {(result.stderr or result.stdout).strip()[:300]}")
+    return result.returncode == 0
+
+
+def tell_acrobot(text: str) -> bool:
+    try:
+        result = subprocess.run(["bash", os.path.join(ROOT, "scripts", "agent-msg.sh"), "acrobot", "acrobot", "-"],
+                                input=text, capture_output=True, text=True, timeout=left(20))
+    except subprocess.TimeoutExpired:
+        print("FAIL: the message queue did not answer, acrobot is told next minute")
+        return False
+    if result.returncode != 0:
+        print(f"FAIL: acrobot was not told, tried again next minute: {(result.stderr or result.stdout).strip()[:300]}")
     return result.returncode == 0
 
 
@@ -373,12 +405,14 @@ def main() -> int:
                 line = run_text(agent, event)
                 print(f"{measured}: {agent} ore: {line}")
                 said.append(line)
-                alert(state, "futas", line)
+                run_alert(state, agent, event, line)
                 seen[agent] = event["id"]
     silent = sorted(a for a, (alive, _) in watchers.items() if not alive)
     if silent != state.get("no_watcher", []):
         print(f"{measured}: futo agens elo memoria-or nelkul: {', '.join(silent) or 'nincs, mindegyike el'}")
     state["no_watcher"] = silent
+    # what waits from an earlier minute is no longer news: it is said again below while it is still so
+    state["alerts"] = [a for a in state.get("alerts", []) if a["cause"] != "or"]
     for agent in {a for a, r in heavy if a in silent and r.mb >= HEAVY_MB}:
         alert(state, "or", f"{agent} nehéz futása mellett nem él a saját memória-őre. A következő Bash-hívása elindítja; ha nem, a kapu bekötését kell megnézni.")
 
@@ -396,11 +430,12 @@ def main() -> int:
             helped = DRY_RUN or nehez_futas.stop(own)
             if not helped:
                 refused[own_name(own)] = t
-            line = run_text(None, {"kind": own.kind, "mb": own.mb, "free_mb": mb, "done": helped})
+            event = {"kind": own.kind, "mb": own.mb, "free_mb": mb, "done": helped}
+            line = run_text(None, event)
             print(f"{measured}: {'DRY RUN, ' if DRY_RUN else ''}{line}")
             if not DRY_RUN:
                 said.append(line)
-                alert(state, "futas", line)
+                run_alert(state, own_name(own), event, line)
         elif owner and (waited or owner in silent):
             action, busy_owner = ("stop", owner), run
         elif owner:
@@ -474,6 +509,7 @@ def main() -> int:
             state["start_failures"] = failures
             if failures == 5:
                 said.append(f"{measured}: {agent} visszainditasa otodszor sem sikerult (az API hibat ad), leallitva marad")
+                alert(state, "kezi", f"{agent} ágenst leállítottam, és a visszaindítása ötször nem sikerült. Percenként próbálom tovább, de nézd meg, miért nem indul.")
     if pressure:
         state["refused"] = refused
         if not helped and state["pressed"] >= 3:
