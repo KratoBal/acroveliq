@@ -4,7 +4,8 @@
 mentes-megorzes.py <the copy just stored> < names -- prints the names that may go, one per line (scripts/ai-db-nas-mentes.sh ondemand).
 
 The moment is the just stored copy's own name, not the clock: an old copy only goes when a newer one is there.
-Kept: every copy of the last 48 hours; of an older day its last copy, for 30 days. A name without a readable time is never printed.
+Kept: every copy of the last 48 hours; of an older day its last copy, for 30 days; and the newest 12 whatever their age, so that the
+first copy after a long outage, or a clock that jumped ahead, does not take every good one with it (barracuda 82372). A name without a readable time is never printed.
 """
 import re
 import sys
@@ -12,6 +13,7 @@ from datetime import datetime, timedelta
 
 ALL = timedelta(hours=48)
 DAILY = timedelta(days=30)
+ALWAYS = 12
 
 
 def moment(name):
@@ -28,9 +30,9 @@ def removable(names, stored):
         raise ValueError("no time in the stored copy's name: %s" % stored)
     dated = sorted(((moment(n), n) for n in set(names) if moment(n)), reverse=True)
     out, days = [], set()
-    for taken, name in dated:
+    for place, (taken, name) in enumerate(dated):
         age = newest - taken
-        if age <= ALL:
+        if age <= ALL or place < ALWAYS:
             days.add(taken.date())
         elif age > DAILY or taken.date() in days:
             out.append(name)

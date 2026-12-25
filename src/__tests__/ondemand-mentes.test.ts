@@ -27,6 +27,8 @@ describe('mentes-megorzes.py: which copies may go', () => {
   }
   const at = (day: string, h: number) => `acropora-ondemand-${day}_${pad(h)}-10-00.dump`
   const stored = at('2026-12-25', 20)
+  /** the twelve newest, which always stay */
+  const RECENT = [24, 25].flatMap((d) => [0, 4, 8, 12, 16, 19].map((h) => at(`2026-12-${d}`, h)))
 
   it('a month and more of a copy every 4 hours: all of 48 hours, then the last of each day, nothing older than 30 days', () => {
     const all: string[] = []
@@ -47,8 +49,15 @@ describe('mentes-megorzes.py: which copies may go', () => {
   })
 
   it('keeps the day\'s last copy even if it is an early one, and never names a file it cannot read a time from', () => {
-    const { out } = removable([at('2026-12-10', 4), at('2026-12-10', 0), 'acropora-ondemand-kezi.dump', 'acropora-ondemand-2026-13-40_00-00-00.dump'], stored)
+    const { out } = removable([...RECENT, at('2026-12-10', 4), at('2026-12-10', 0), 'acropora-ondemand-kezi.dump', 'acropora-ondemand-2026-13-40_00-00-00.dump'], stored)
     expect(out).toEqual([at('2026-12-10', 0)])
+  })
+
+  it('after an outage of two months the first new copy leaves the newest twelve of the old ones', () => {
+    const old = [1, 2, 3].flatMap((d) => [0, 4, 8, 12, 16, 20].map((h) => at(`2026-10-0${d}`, h)))
+    const { out } = removable(old, stored)
+    expect(out.sort()).toEqual(old.slice(0, 6))
+    expect(removable(old.slice(6), stored).out).toEqual([])
   })
 
   it('without a time in the stored name it fails and names nothing', () => {
@@ -135,12 +144,13 @@ describe('ai-db-nas-mentes.sh: which database goes where', () => {
     const day = hoursAgo(24 * 10)
     const early = new Date(day); early.setHours(4, 0, 0)
     const late = new Date(day); late.setHours(20, 0, 0)
-    seed([name(early), name(late), name(hoursAgo(24 * 60)), name(hoursAgo(5)), 'kezi.dump'])
+    const recent = Array.from({ length: 12 }, (_, i) => name(hoursAgo(1 + i)))
+    seed([name(early), name(late), name(hoursAgo(24 * 60)), ...recent, 'kezi.dump'])
     const r = backup('ondemand')
     expect(r.code, r.out).toBe(0)
     const left = stored('acropora-ondemand')
-    expect(left).toHaveLength(4)
-    expect(left).toEqual(expect.arrayContaining([name(late), name(hoursAgo(5)), 'kezi.dump']))
+    expect(left).toHaveLength(15)
+    expect(left).toEqual(expect.arrayContaining([name(late), ...recent, 'kezi.dump']))
     expect(left).not.toContain(name(early))
   })
 
