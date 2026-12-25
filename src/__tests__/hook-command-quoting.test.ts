@@ -18,6 +18,8 @@ import {
   agentGetsReadonlyCommandGate,
   injectDenyNormalizingGate,
   ensureDenyNormalizingGate,
+  injectHeavyRunGate,
+  ensureHeavyRunGate,
   ensureAgentStalenessHook,
   ensureAgentProvenanceHook,
   ensurePermissionApprovalHook,
@@ -27,7 +29,9 @@ import {
   upgradeLegacyHookCommands,
   resolveTemplatePlaceholders,
   ensureMeasureStatusLineUpgrade,
+  writeAgentSettingsFromProfile,
 } from '../web/agent-scaffold.js'
+import { loadProfileTemplate } from '../web/profiles.js'
 import { writeAgentSecurityProfile } from '../web/agent-config.js'
 import { PROJECT_ROOT, MAIN_AGENT_ID } from '../config.js'
 import { removeTrustedRecord } from '../web/agent-profile-store.js'
@@ -376,6 +380,41 @@ describe('the deny-rule gate (tiltott-osszetett-parancs)', () => {
 
   it('never wires the gate for MAIN_AGENT_ID', () => {
     expect(ensureDenyNormalizingGate(MAIN_AGENT_ID)).toBe(false)
+  })
+})
+
+/*
+  THE HEAVY-RUN GATE'S WIRING (task flotta-memoria-or). Red when an agent starts without it, when it takes the place of another
+  hook, is written twice, reaches the main agent, or its launcher can end in the exit code that blocks every Bash call.
+*/
+describe('the heavy-run gate', () => {
+  it('is one fail-open Bash entry beside the other gates, however often it is injected', () => {
+    const s: Record<string, unknown> = {}
+    injectDenyNormalizingGate(s)
+    injectHeavyRunGate(s)
+    injectHeavyRunGate(s)
+    const cmds = ptuCommands(s).filter((c) => c.includes('heavy-run-gate.py'))
+    expect(cmds).toHaveLength(1)
+    expect(cmds[0]).toMatch(/^bash -c '\[ -r .*heavy-run-gate\.py ] && python3 .*heavy-run-gate\.py; exit 0'$/)
+    expect(ptuCommands(s).some((c) => c.includes('deny-normalizing-gate.py'))).toBe(true)
+    const ptu = (s.hooks as Record<string, unknown>).PreToolUse as { matcher: string }[]
+    expect(ptu.find((e) => JSON.stringify(e).includes('heavy-run-gate.py'))!.matcher).toBe('Bash')
+  })
+
+  it('wires a non-main agent whatever its profile, then settles; never the main agent', () => {
+    mkdirSync(join(testAgentDir, '.claude'), { recursive: true })
+    writeAgentSecurityProfile(TEST_AGENT, 'default')
+    expect(ensureHeavyRunGate(TEST_AGENT)).toBe(true)
+    expect(ensureHeavyRunGate(TEST_AGENT)).toBe(false)
+    const written = JSON.parse(readFileSync(join(testAgentDir, '.claude', 'settings.json'), 'utf-8'))
+    expect(ptuCommands(written).filter((c) => c.includes('heavy-run-gate.py'))).toHaveLength(1)
+    expect(ensureHeavyRunGate(MAIN_AGENT_ID)).toBe(false)
+  })
+
+  it('is written at every start of an agent, with the settings its profile gives', () => {
+    writeAgentSettingsFromProfile(TEST_AGENT, loadProfileTemplate('default'))
+    const written = JSON.parse(readFileSync(join(testAgentDir, '.claude', 'settings.json'), 'utf-8'))
+    expect(ptuCommands(written).filter((c) => c.includes('heavy-run-gate.py'))).toHaveLength(1)
   })
 })
 
