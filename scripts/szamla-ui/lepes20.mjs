@@ -4,9 +4,13 @@
 // kept; a return whose answer is lost is recorded once; the invoice then says it holds returned goods; at last everything comes back.
 // Refuses to write unless the issuer is the stub, the UNAS stock worker is off and UNAS writing is blocked. The stock goes back at the end;
 // the sale, its returns and the cancelled invoice stay on the test OS. NOT measured: older sales (`wholeOnly`), points, two tills at once.
-import { writeFileSync } from "node:fs";
-import { browser, run, api, apiLogin, WEB } from "./kozos.mjs";
+import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { browser, run, runDir, newStamp, OUT_ROOT, api, apiLogin, WEB } from "./kozos.mjs";
 const P1 = "teszt0002", PKG = "FaunamarinColorsPack250", VEVO = "Teszt Elek";
+// The stock as it was before the step, from the first write until it is put back. A run killed halfway leaves the file, and the next one
+// puts the stock back from it first; without it the next run would take the leftover for the original. After the test OS gets a fresh copy
+// of the live data an old file would be wrong: delete it by hand then.
+const PENDING = `${OUT_ROOT}/keszlet-fuggo.json`;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const must = (r, what) => { if (r.status >= 300) throw new Error(`${what}: ${r.status} ${JSON.stringify(r.body).slice(0, 300)}`); return r.body; };
 const textOf = async (loc) => (await loc.innerText().catch(() => "")).replace(/\s+/g, " ");
@@ -31,10 +35,22 @@ const all = [P1, ...parts.map((p) => p.sku)];
 const stock = async () => { const o = {}; for (const s of all) o[s] = Number((await product(s)).d.stockOnHand ?? 0); return o; };
 const setTo = async (sku, n) => { const p = await product(sku), now = p.d.stockOnHand ?? "0"; if (Number(now) !== n) must(await api("POST", "/inventory/stock-corrections", { variantId: p.v.id, expectedOnHand: String(now), onHand: String(n), reason: "Kapu20 proba" }), "correction " + sku); };
 const price = (p) => { const g = Number(p.v.sellingGrossPrice ?? p.d.grossPrice); if (!(g > 0)) throw new Error("no price " + p.v.sku); return g; };
+if (existsSync(PENDING)) {
+  try {
+    const left = JSON.parse(readFileSync(PENDING, "utf8"));
+    for (const [sku, n] of Object.entries(left)) await setTo(sku, n);
+    console.log("félbeszakadt futás után visszaállított készlet", JSON.stringify(left));
+  } catch (e) {
+    throw new Error(`the stock a cut run left behind could not be put back from ${PENDING}: ${e.message}`);
+  }
+  rmSync(PENDING);
+}
 const baseline = await stock();
 writeFileSync(`${OUT}/eredeti-keszlet.json`, JSON.stringify(baseline));
 console.log("eredeti készlet", JSON.stringify(baseline));
 if (Object.values(baseline).some((n) => n < 0)) throw new Error("negative baseline: it could not be restored, nothing written");
+writeFileSync(`${PENDING}.tmp`, JSON.stringify(baseline));
+renameSync(`${PENDING}.tmp`, PENDING);
 /** `one`: the change of the product; `packs`: the change of the package's parts, in packages. */
 async function expectMove(label, one, packs, action) {
   const before = await stock(), result = await action();
@@ -149,12 +165,12 @@ try {
 } finally {
   for (const s of all) await setTo(s, baseline[s]).catch((e) => check(`visszaállítás ${s}`, false, e.message));
   const end = await stock();
-  check("20.20 a készlet visszaállt az eredetire", all.every((s) => end[s] === baseline[s]), JSON.stringify(end));
+  if (check("20.20 a készlet visszaállt az eredetire", all.every((s) => end[s] === baseline[s]), JSON.stringify(end))) rmSync(PENDING);
 }
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
-  const stamp = new Date().toISOString().replace(/[-:]/g, "").slice(0, 15), OUT = `/home/marveen/marveen/agents/barracuda/szamla-ui/futasok/${stamp}-20`;
+  const stamp = newStamp(), OUT = runDir(`${stamp}-20`);
   const { shot, check, finish } = run(OUT);
   await apiLogin();
   console.log(`teszt OS commit ${(await api("GET", "/health")).body?.application?.commit ?? "?"}`);

@@ -3,7 +3,7 @@
 // Wanted after the fix: (a) the test window says no real invoice is made; (b) the empty partner fields fill from the order and
 // Kiállítom is on; (c) the invoice goes to the order's company and tax number; (d) a partner field with a DIFFERENT value still
 // shows the difference, and „Partner frissítése a rendelés adataival” resolves it. Own test orders only; Balázs's are never touched.
-import { SHOP, WEB, api, shopPage } from "./kozos.mjs";
+import { SHOP, WEB, api, runDir, seedOf, shopPage } from "./kozos.mjs";
 import { takarit } from "./kapu11-takarit.mjs";
 
 /*
@@ -23,7 +23,7 @@ export async function placeOrder(b, { company, tax, email, shipping = /GLS házh
     return await orderOn(shop, { company, tax, email, shipping, payment, also });
   } catch (e) {
     // where the shop stopped: the step (no query beyond it) and a picture, so a deploy or a changed label is told apart
-    const file = `/home/marveen/marveen/agents/barracuda/szamla-ui/futasok/bolt-hiba-${Date.now()}.png`;
+    const file = runDir(`bolt-hiba-${Date.now()}.png`);
     await shop.screenshot({ path: file, fullPage: true }).catch(() => undefined);
     throw new Error(`bolt: ${new URL(shop.url()).pathname} ${new URL(shop.url()).searchParams.get("step") ?? ""}: ${String(e.message).replace(/\s+/g, " ").slice(0, 200)}; kép: ${file}`);
   }
@@ -92,7 +92,7 @@ async function openInvoiceWindow(page, orderId) {
 const textOf = async (loc) => (await loc.innerText().catch(() => "")).replace(/\s+/g, " ");
 
 export async function lepes11({ b, page, check, shot, stamp }) {
-  const seed = stamp.slice(-6);
+  const seed = seedOf(stamp);
   // (A) the partner with the order's tax number and NO address (Balázs's case)
   const clean = await takarit();
   if (clean.failed) throw new Error(`11: a korábbi Kapu11 partnerek adószámát nem sikerült levenni (${clean.failed})`);

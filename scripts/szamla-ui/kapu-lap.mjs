@@ -1,8 +1,9 @@
 // The machine page of the last FULL gate run (acrobot 81688, card 8397a6af): utolso-kapu.json. The release reads `green` from it.
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
+import { OUT_ROOT } from "./kozos.mjs";
 
 export const FULL = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 20];
-export const PAGE = "/home/marveen/marveen/agents/barracuda/szamla-ui/utolso-kapu.json";
+export const PAGE = `${OUT_ROOT}/utolso-kapu.json`;
 // By NAME, not by the number alone: "9.3" is also the name of a real check when the test OS runs on the Számlázz.hu test account.
 const KNOWN = [{ step: "9.3", starts: "9.3 KÖRNYEZET:" }];
 
@@ -10,13 +11,13 @@ const KNOWN = [{ step: "9.3", starts: "9.3 KÖRNYEZET:" }];
 export const isFull = (want, env = process.env) =>
   !env.KAPU_ELONEZET_NELKUL && new Set(want).size === FULL.length && FULL.every((n) => want.includes(n));
 
-/** The page at the start: never green, so a run that stops halfway leaves no old green behind. */
-export const startPage = (startedAt) => ({
-  commit: null, started_at: startedAt, finished_at: null, steps: [], total: 0, failed: [],
+/** The page at the start: never green, so a run that stops halfway leaves no old green behind. `folder`: the run's pictures. */
+export const startPage = (startedAt, folder) => ({
+  commit: null, started_at: startedAt, finished_at: null, folder, steps: [], total: 0, failed: [],
   known_environment_failures: KNOWN.map((k) => k.step), green: false, reasons: ["a futás még nem ért véget, vagy félbeszakadt"],
 });
 
-export function endPage({ startedAt, finishedAt, commitBefore, commitAfter, results }) {
+export function endPage({ startedAt, finishedAt, folder, commitBefore, commitAfter, results }) {
   const ran = new Set(results.map((r) => Number((r.step.match(/^(\d+)\./) ?? [])[1])).filter(Boolean));
   const failed = results.filter((r) => !r.ok).map((r) => r.step);
   const unknown = failed.filter((name) => !KNOWN.some((k) => name.startsWith(k.starts)));
@@ -27,7 +28,7 @@ export function endPage({ startedAt, finishedAt, commitBefore, commitAfter, resu
   if (missing.length) reasons.push(`nem futott le: ${missing.join(", ")}`);
   if (unknown.length) reasons.push(`piros, és nem ismert környezeti kivétel: ${unknown.length} állítás`);
   return {
-    commit: commitBefore ?? null, started_at: startedAt, finished_at: finishedAt, steps: FULL.filter((n) => ran.has(n)), total: results.length, failed,
+    commit: commitBefore ?? null, started_at: startedAt, finished_at: finishedAt, folder, steps: FULL.filter((n) => ran.has(n)), total: results.length, failed,
     known_environment_failures: KNOWN.map((k) => k.step), green: reasons.length === 0, reasons,
   };
 }

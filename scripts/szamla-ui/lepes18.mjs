@@ -5,7 +5,7 @@
 //     made for it: #345, order_01MAP8NNSS1CYVW00GJYAFK9VY, total -8 500 Ft (16 500 points, then 4 pieces cut to 1 in the OS)
 // The orders were made by murena for this gate (81642, 81650). Nothing goes to the buyer: the confirmation is sent without notice, the invoice
 // without "Elküldöm e-mailben". NOT measured: `fizetve=true` in the outgoing XML (the stub's page does not show it).
-import { browser, run, api, apiLogin, WEB } from "./kozos.mjs";
+import { browser, run, runDir, newStamp, api, apiLogin, WEB } from "./kozos.mjs";
 
 const ORDERS = {
   fedezett: { id: "order_01MAN84NBGPAHVCZHZ344K458P", number: 332, returned: 0 },
@@ -99,8 +99,7 @@ export async function lepes18negative({ page, check, shot, id }) {
 if (import.meta.url === `file://${process.argv[1]}`) {
   const [which, id] = process.argv.slice(2);
   if (!ORDERS[which] && !(which === "negativ" && /^order_[A-Z0-9]+$/.test(id ?? ""))) throw new Error("fedezett | visszairt | negativ order_...");
-  const stamp = new Date().toISOString().replace(/[-:]/g, "").slice(0, 15);
-  const { shot, check, finish } = run(`/home/marveen/marveen/agents/barracuda/szamla-ui/futasok/${stamp}-18-${which}`);
+  const { shot, check, finish } = run(runDir(`${newStamp()}-18-${which}`));
   await apiLogin();
   console.log(`teszt OS commit ${(await api("GET", "/health")).body?.application?.commit ?? "?"}`);
   if ((await api("GET", "/billing/issue-mode")).body?.testIssuer !== true) throw new Error("the issuer is not the stub");

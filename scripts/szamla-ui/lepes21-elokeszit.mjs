@@ -5,11 +5,11 @@
 // not what the step measures. One letter (the proforma) goes to the test collector, to an @example.test address; and the test OS tells its
 // own "Webshop befizetés-felelős" users that a transfer came in, as at every recorded transfer.
 import { randomUUID } from "node:crypto";
-import { browser, api, apiLogin } from "./kozos.mjs";
+import { browser, newStamp, seedOf, api, apiLogin } from "./kozos.mjs";
 import { placeOrder, TAX_A } from "./lepes11.mjs";
 import { takarit } from "./kapu11-takarit.mjs";
 
-const seed = new Date().toISOString().replace(/[-:]/g, "").slice(9, 15);
+const seed = seedOf(newStamp());
 const must = (r, what) => { if (r.status >= 300) throw new Error(`${what}: ${r.status} ${JSON.stringify(r.body).slice(0, 300)}`); return r.body; };
 await apiLogin();
 console.log(`teszt OS commit ${(await api("GET", "/health")).body?.application?.commit ?? "?"}`);
@@ -30,7 +30,7 @@ if (!id) {
   }
 }
 let o = must(await api("GET", `/webshop-orders/${id}`), "order");
-if (!/^kapu21\.\d{6}@example\.test$/.test(o.customer?.email ?? "")) throw new Error("not an order of this script: nothing done");
+if (!/^kapu21\.(?:\d{6}|\d{12})@example\.test$/.test(o.customer?.email ?? "")) throw new Error("not an order of this script: nothing done");
 console.log(`rendelés #${o.displayId} ${id}`);
 if (o.proforma?.status !== "ISSUED") {
   // the window's values first, then the send with them, as the page does

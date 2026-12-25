@@ -1,15 +1,16 @@
 // (16) THE WEBSHOP ORDER'S INVOICE: the line's unit (#3653), and a new invoice from the order page after a storno (#3652). TEST OS only.
 // In the gate it runs right after step 11, on that step's order A. Standalone:
-//   node lepes16.mjs "Kapu11A Kft 214238"    the company of an order that step 11 of THIS gate invoiced
-import { browser, run, api, apiLogin, WEB } from "./kozos.mjs";
+//   node lepes16.mjs "Kapu11A Kft 261225214238"    the company of an order that step 11 of THIS gate invoiced
+import { browser, run, runDir, newStamp, api, apiLogin, WEB } from "./kozos.mjs";
 const read = async (id) => (await api("GET", `/billing/documents/${encodeURIComponent(id)}`)).body;
 
 export async function lepes16({ page, check, shot, company }) {
-  if (!/^Kapu11A Kft \d{6}$/.test(company)) throw new Error("only the gate's own order: \"Kapu11A Kft <stamp>\"");
+  const seed = (company.match(/^Kapu11A Kft (\d{6}|\d{12})$/) ?? [])[1];
+  if (!seed) throw new Error("only the gate's own order: \"Kapu11A Kft <stamp>\"");
   if ((await api("GET", "/billing/issue-mode")).body?.testIssuer !== true) throw new Error("the issuer is not the stub");
   const issueWindow = () => page.getByTestId("billing-issue-confirm").or(page.getByRole("dialog")).first();
   // the gate's own order by its unique test e-mail; its invoice comes from the order's own data
-  const email = `kapu11a.${company.slice(-6)}@example.test`;
+  const email = `kapu11a.${seed}@example.test`;
   const orders = (await api("GET", "/webshop-orders")).body, order = (orders?.items ?? orders?.orders ?? []).find((o) => o.customer?.email === email);
   if (!order) throw new Error(`no order for ${email}: ${JSON.stringify(orders).slice(0, 200)}`);
   const orderId = order.id, invoiceId = (await api("GET", `/webshop-orders/${orderId}`)).body?.invoice?.id;
@@ -67,8 +68,7 @@ export async function lepes16({ page, check, shot, company }) {
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
-  const stamp = new Date().toISOString().replace(/[-:]/g, "").slice(0, 15);
-  const { shot, check, finish } = run(`/home/marveen/marveen/agents/barracuda/szamla-ui/futasok/${stamp}-16`);
+  const { shot, check, finish } = run(runDir(`${newStamp()}-16`));
   await apiLogin();
   console.log(`teszt OS commit ${(await api("GET", "/health")).body?.application?.commit ?? "?"}`);
   const { b, page } = await browser();

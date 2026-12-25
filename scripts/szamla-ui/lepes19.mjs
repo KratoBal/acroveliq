@@ -3,13 +3,12 @@
 //   node lepes19.mjs order_...
 // Made for it (acrobot 81646): #327, order_01MAMS8FFBGRJWBPJT4SZ4DPMM, invoice TESZT-2026-6241A009. murena takes a picture of it first.
 // The parcel's lock is checked on the page only: a call that got through would ask the carrier for a label.
-import { browser, run, api, apiLogin, WEB } from "./kozos.mjs";
+import { browser, run, runDir, newStamp, api, apiLogin, WEB } from "./kozos.mjs";
 
 const textOf = async (loc) => (await loc.innerText().catch(() => "")).replace(/\s+/g, " ");
 const id = process.argv[2] ?? "";
 if (!/^order_[A-Z0-9]+$/.test(id)) throw new Error("order_...");
-const stamp = new Date().toISOString().replace(/[-:]/g, "").slice(0, 15);
-const { shot, check, finish } = run(`/home/marveen/marveen/agents/barracuda/szamla-ui/futasok/${stamp}-19`);
+const { shot, check, finish } = run(runDir(`${newStamp()}-19`));
 await apiLogin();
 console.log(`teszt OS commit ${(await api("GET", "/health")).body?.application?.commit ?? "?"}`);
 if ((await api("GET", "/billing/issue-mode")).body?.testIssuer !== true) throw new Error("the issuer is not the stub");
