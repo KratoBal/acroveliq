@@ -48,7 +48,9 @@ TOOLS = ("tsc", "vitest", "jest", "turbo")
 # test runner options whose value is a path or a name, but not a filter: `--config x.ts` still runs everything
 RUNNER_VALUE_FLAGS = {"--config", "-c", "--root", "--rootDir", "--dir", "--outputFile", "--reporter", "--reporters",
                       "--coverageDirectory", "--cacheDirectory", "--maxWorkers", "-w", "-t", "--testNamePattern",
-                      "--globalSetup", "--globalTeardown", "--setupFiles", "--setupFilesAfterEnv", "--project", "--environment"}
+                      "--globalSetup", "--globalTeardown", "--setupFiles", "--setupFilesAfterEnv", "--project", "--environment",
+                      "--exclude", "--testPathIgnorePatterns", "--coveragePathIgnorePatterns", "--modulePathIgnorePatterns",
+                      "--watchPathIgnorePatterns", "--selectProjects", "--ignoreProjects", "--shard"}
 # pnpm/npm/yarn options before the script name that take a value; npm's -w names a workspace, pnpm's is a plain switch
 VALUE_FLAGS = {"--filter", "-F", "-C", "--dir", "--prefix", "--workspace", "--reporter"}
 NPM_VALUE_FLAGS = VALUE_FLAGS | {"-w"}
@@ -59,7 +61,7 @@ NODE_VALUE_FLAGS = {"-r", "--require", "--import", "--loader", "--experimental-l
 REDIRECTION = re.compile(r"^(?:\d+|&)?(?:>>|>\||>&|<>|<<<|<<-?|<&|>|<)(.*)$", re.S)
 # a redirection joined to its target BEFORE the command (`2>/dev/null npx jest`): the normaliser would take the end of the
 # path for the program's name
-LEADING = re.compile(r"(^|[;&|(\n]\s*)(?:(?:\d+|&)?(?:>>|>\||>|<)[^\s;&|()<>]+\s+)+")
+LEADING = re.compile(r"(^|[;&|(\n])([ \t]*)(?:(?:\d+|&)?(?:>>|>\||>|<)[^\s;&|()<>]+[ \t]+)+")
 TEST_FILE = re.compile(r"\.(?:test|spec)\.|\.(?:[cm]?[jt]sx?)$")
 
 
@@ -206,7 +208,7 @@ def heavy(tokens):
 
 def find_heavy(command: str):
     # the normaliser splits the call itself, and a part it cannot take apart is dropped, never denied on
-    for tokens in _normaliser().normalise(LEADING.sub(r"\1", command)):
+    for tokens in _normaliser().normalise(LEADING.sub(r"\1\2", command)):
         if tokens and tokens[0] == "flock" and "-c" in tokens[:-1]:
             # `flock <file> -c '<command line>'`
             inner = find_heavy(tokens[tokens.index("-c") + 1])

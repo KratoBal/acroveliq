@@ -10,10 +10,12 @@
 // And (2026-12-25, a jest froze the box): a panel stopped while a heavy run is there; an agent stopped before its own watcher
 // had a round, or never when the watcher is dead or did not manage; marveen's own run left alive; a stopped run, a stopped
 // agent or a lasting pressure without a Discord message, twice the same one, or one over the limits; a failed message lost;
+// somebody's work stopped for a swap-in with room left; a refused stop asked again every minute, or hidden; an agent's file
+// (a list for a word, a pipe, a link) that ends or holds up the round;
 // a run longer than its limit; no minute line, or one file that grows for ever.
 import { describe, it, expect, afterAll } from 'vitest'
 import { spawn, spawnSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 
@@ -64,6 +66,7 @@ function tree(panes: Record<string, string>) {
     writeFileSync(join(dir, 'proc/meminfo'), `MemTotal:        8000000 kB\nMemAvailable:    ${o.availMb * 1024} kB\n`)
     writeFileSync(join(dir, 'proc/vmstat'), `pgpgin 1\npswpin ${o.pswpin ?? 0}\npswpout 0\n`)
     return spawnSync('python3', [SCRIPT], {
+      timeout: 25_000, // a round that hangs is a red test, not a hanging one
       env: {
         ...process.env,
         MEMORIA_OR_ROOT: dir,
@@ -346,6 +349,58 @@ describe('memoria-or', () => {
     await ended
     expect({ verbs: t.verbs(), said: t.discord().length, whose: t.discord()[0]!.includes('a fő ágens nehéz futását (jest, ') }, 'MEMORIA-OR-OWN-RUN').toEqual({ verbs: [], said: 1, whose: true })
   }, 20_000)
+
+  it('MEMORIA-OR-SWAP-ONLY: a lasting swap-in with room left stops no run and no working agent, only an idle one', () => {
+    const t = tree({ korall: IDLE, nautilus: BUSY })
+    const procs = { runs: [{ agent: null, kind: 'tsc', mb: 4000 }, JEST], agents: ['nautilus'] }
+    for (let i = 0; i < 7; i++) {
+      t.setWatcher('nautilus', T0 + i * 60)
+      t.run({ availMb: 3000, now: T0 + i * 60, pswpin: i * 60 * 3000, procs })
+    }
+    expect(t.verbs(), 'MEMORIA-OR-SWAP-ONLY').toEqual(['korall/stop'])
+    const said = t.discord().join('\n')
+    expect(said, 'MEMORIA-OR-SWAP-ONLY-SAID').toMatch(/Leállítottam korall ágenst, mert tétlen volt, és a gép erősen lapoz \(swap\)\./)
+    expect(said).toMatch(/Erősen lapoz a gép \(swap\): 3 perce tart, közben 3000 MB szabad, és nincs mit leállítanom/)
+    expect(said).not.toContain('szabad memória maradt')
+  })
+
+  it('MEMORIA-OR-REFUSED: a refused stop is not asked again, the idle agents come next, and a pressure nobody could help is said', () => {
+    const t = tree({ korall: IDLE, polip: IDLE, nautilus: BUSY })
+    const procs = { runs: [JEST], agents: [] }
+    for (let i = 0; i < 3; i++) t.run({ availMb: 500, now: T0 + i * 60, procs, code: '400' })
+    // the first round is its own watcher's
+    expect(t.verbs(), 'MEMORIA-OR-REFUSED').toEqual(['nautilus/stop', 'korall/stop'])
+    expect(t.discord(), 'MEMORIA-OR-REFUSED-SAID').toHaveLength(1)
+    expect(t.discord()[0]).toMatch(/3 perce tart, most 500 MB szabad, és a leállítás nem sikerült \(korall, nautilus\)/)
+    t.run({ availMb: 500, now: T0 + 180, procs })
+    expect({ verbs: t.verbs().slice(2), stopped: t.stopped() }, 'MEMORIA-OR-REFUSED-NEXT').toEqual({ verbs: ['polip/stop'], stopped: ['polip'] })
+    // ten minutes later the owner of the run is asked again
+    t.run({ availMb: 500, now: T0 + 60 + 660, procs })
+    t.run({ availMb: 500, now: T0 + 60 + 720, procs })
+    expect(t.verbs().at(-1), 'MEMORIA-OR-REFUSED-AGAIN').toBe('nautilus/stop')
+  })
+
+  it("MEMORIA-OR-BAD-FILE: nothing in an agent's file ends or holds up the round; the others are heard and the pressure is handled", () => {
+    const t = tree({ korall: IDLE })
+    const ev = (id: number, more: object = {}) => ({ id, why: 'nyomas', kind: 'jest', mb: 900, free_mb: 800, done: true, ...more })
+    const at = (agent: string) => join(t.dir, 'agents', agent, '.nehez-futas-or.json')
+    const good = join(t.dir, 'masik.json')
+    writeFileSync(good, JSON.stringify({ events: [ev(T0 - 3, { mb: 777 })] }))
+    for (const a of ['polip', 'picasso', 'barracuda', 'x']) mkdirSync(join(t.dir, 'agents', a), { recursive: true })
+    spawnSync('mkfifo', [at('polip')])
+    symlinkSync(good, at('picasso'))
+    writeFileSync(at('barracuda'), `{"events": [${' '.repeat(70_000)}]}`)
+    writeFileSync(at('x'), '[1, 2]')
+    t.setWatcher('murena', T0, [ev(T0 - 2, { kind: ['jest'], mb: { x: 1 }, free_mb: true })])
+    t.setWatcher('nautilus', T0, [ev(T0 - 1), { id: 'x' }, 7] as object[])
+    const out = t.run({ availMb: 500, now: T0, procs: { agents: ['polip', 'picasso', 'barracuda', 'x', 'murena', 'nautilus'] } })
+    expect({ code: out.status, verbs: t.verbs(), err: out.stderr }, 'MEMORIA-OR-BAD-FILE').toEqual({ code: 0, verbs: ['korall/stop'], err: '' })
+    expect(out.stdout, 'MEMORIA-OR-BAD-FILE-NAMED').toContain('elo memoria-or nelkul: barracuda, picasso, polip, x\n')
+    const said = t.discord().join('\n')
+    expect(said).toContain('nautilus nehéz futását (jest, 900 MB)')
+    expect(said).toContain('murena nehéz futását (futás, ? MB). A flotta konténerében ? MB')
+    expect(said).not.toContain('777')
+  })
 
   it('MEMORIA-OR-TIME-LIMIT: silent panels do not carry a run over its limit, and the next run asks them last', () => {
     const t = tree({ korall: IDLE, polip: IDLE })

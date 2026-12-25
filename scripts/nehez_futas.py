@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Heavy runs (jest, vitest, tsc, turbo, next build) as PROCESSES, however they were started; and stopping one.
+"""Heavy runs (jest, vitest, tsc, turbo, next build, medusa build) as PROCESSES, however they were started; and stopping one.
 
 Shared by scripts/nehez-futas-or.py (an agent's own watcher) and scripts/memoria-or.py (the minute guard). On 2026-12-25
 about 11:20 a jest started from a script file froze the box: the gate on the command line (heavy-run-gate.py) cannot see
@@ -70,7 +70,7 @@ def read_argv(pid: int) -> list[str]:
 
 
 def classify(argv: list[str]) -> str:
-    """"jest", "vitest", "tsc", "turbo", "next build", "futtat", "watcher" or "". Only the program itself counts, never a word further on: a
+    """"jest", "vitest", "tsc", "turbo", "next build", "medusa build", "futtat", "watcher" or "". Only the program itself counts, never a word further on: a
     `bash -c "npx jest"` or a `grep jest` names a tool and is not one."""
     if not argv or not argv[0]:
         return ""
@@ -91,38 +91,40 @@ def classify(argv: list[str]) -> str:
             return "jest"
         if "/vitest/dist/" in path or "/tinypool/dist/" in path:
             return "vitest"
-        name = os.path.basename(path)
+        name = "medusa" if "/@medusajs/cli/" in path else os.path.basename(path)
     elif name.startswith("python3"):
         script = next((os.path.basename(a) for a in rest if a and not a.startswith("-")), "")
         return "futtat" if script == RUNNER else "watcher" if script == WATCHER else ""
-    if name == "next":
-        return "next build" if "build" in rest[:3] else ""
+    if name in ("next", "medusa"):
+        return f"{name} build" if "build" in rest[:3] else ""
     return TOOLS.get(name, "")
 
 
 class Kinds:
-    """classify(), once per process: reading a command line can wait on swapped memory, so it is not repeated. Holds only the living."""
+    """classify(), once per process AND name: reading a command line can wait on swapped memory, so it is not repeated. Holds only
+    the living. The name is in the key because a shell runs its last command in its own place (`bash -c "sleep 20 && node tsc.js"`):
+    the pid and the start time stay the shell's, only the name tells that another program stands there (barracuda 81830)."""
 
     def __init__(self, argv=read_argv):
         self.argv = argv
-        self.known: dict[tuple[int, int], str] = {}
+        self.known: dict[tuple[int, int, str], str] = {}
 
     def of(self, procs: dict[int, Process]) -> dict[int, str]:
-        kept = {}
+        kept, out = {}, {}
         for p in procs.values():
-            key = (p.pid, p.start)
             if not p.comm.startswith(CANDIDATES):
-                kept[key] = ""
+                out[p.pid] = ""
                 continue
+            key = (p.pid, p.start, p.comm)
             # a process between fork and exec still carries its parent's command line: a very young one is asked again
             kind = self.known.get(key)
-            kept[key] = classify(self.argv(p.pid)) if kind is None or not kind and young(p) else kind
+            out[p.pid] = kept[key] = classify(self.argv(p.pid)) if kind is None or not kind and young(p) else kind
         self.known = kept
-        return {pid: kept[(pid, p.start)] for pid, p in procs.items()}
+        return out
 
 
 # the names under which a tool, a runner or a watcher can stand in the process table
-CANDIDATES = ("node", "Main", "python3", "turbo", "tsc", "jest", "vitest", "next")
+CANDIDATES = ("node", "Main", "python3", "turbo", "tsc", "jest", "vitest", "next", "medusa")
 TICKS = os.sysconf("SC_CLK_TCK")
 
 
@@ -159,7 +161,7 @@ class Run:
         self.kind, self.uid, self.root, self.pgid, self.in_runner, self.members, self.mb = kind, uid, root, pgid, in_runner, members, mb
 
 
-HEAVY = {"jest", "vitest", "tsc", "turbo", "next build"}
+HEAVY = {"jest", "vitest", "tsc", "turbo", "next build", "medusa build"}
 
 
 def runs(procs: dict[int, Process], kinds: dict[int, str]) -> list[Run]:

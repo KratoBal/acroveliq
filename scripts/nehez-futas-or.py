@@ -12,11 +12,11 @@ WHAT IT DOES, once a second: reads the free memory (scripts/kontener_memoria.py,
 memoria-or use). Below 1 GB on two readings in a row it stops this user's LARGEST heavy run (scripts/nehez_futas.py),
 if that holds at least 512 MB: a small one frees nothing. A run inside futtat has its own watchdog and gets six readings.
 When claude is gone for 30 seconds the agent was stopped: a heavy run that outlived it is stopped too, then this ends.
-It also ends when its own file changed: the next Bash call of the agent starts the new version.
+It also ends when one of its three files changed: the next Bash call of the agent starts the new version.
 
 FIXED SIZE: nothing grows with time (the known processes are the living ones, the event list holds 20). It starts no
-process. WHO WATCHES IT: it touches agents/<name>/.nehez-futas-or.json every 20 seconds; memoria-or.py reads that every
-minute, says when it goes stale beside a running claude, and sends the events of the file to Discord.
+process. WHO WATCHES IT: it touches agents/<name>/.nehez-futas-or.json every 20 seconds, only while it can read the free
+memory (without that number it guards nothing); memoria-or.py reads that every minute, says when it goes stale beside a running claude, and sends the events of the file to Discord.
 
 The test hands in NEHEZ_OR_* (folder, fake memory files, times, sizes, the name of claude, and NEHEZ_OR_PGIDS: the only
 process groups it may touch, or it would stop the test runner itself); in production all are empty.
@@ -33,6 +33,12 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import nehez_futas  # noqa: E402
 from kontener_memoria import available_kb  # noqa: E402
+
+
+def versions() -> list[int]:
+    """The three files the rules are in: this one, what a heavy run is and how it is stopped, how the free room is read."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    return [os.stat(os.path.join(here, name)).st_mtime_ns for name in ("nehez-futas-or.py", "nehez_futas.py", "kontener_memoria.py")]
 
 
 def number(name: str, default: float) -> float:
@@ -108,7 +114,7 @@ def main() -> int:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         return 0
-    own = os.stat(__file__).st_mtime_ns
+    own = versions()
     state = State(os.path.join(home, ".nehez-futas-or.json"))
     state.save()
     kinds = nehez_futas.Kinds()
@@ -124,9 +130,13 @@ def main() -> int:
         minute = clock - beat >= HEARTBEAT_S
         if minute:
             beat = clock
-            state.beat()
-            if os.stat(__file__).st_mtime_ns != own:
-                return 0
+            if free is not None:
+                state.beat()
+            try:
+                if versions() != own:
+                    return 0
+            except OSError:
+                return 0  # taken away: the hook starts what stands there next
         if not (minute or free is not None and free < LOOK_MB or clock - seen >= GONE_S):
             continue
         procs = nehez_futas.table(uid)

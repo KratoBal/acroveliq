@@ -3,7 +3,8 @@
 // the memory left alive, or its script going on; a run stopped with room left, or for one low reading, or although it is
 // small; a program that only names a tool taken for one; claude, tmux, an MCP server or this watcher stopped; a run that
 // ignores SIGTERM left alive; futtat's own run stopped before futtat's watchdog had its turn; a run left over by a stopped
-// agent; two watchers of one user; a watcher without a sign of life, or one that outlives its agent or its own old version.
+// agent; two watchers of one user; a watcher without a sign of life, or with one while it is blind, or one that outlives its agent or any of its
+// three files' old version; a tool that a shell started in its own place taken for the shell.
 import { afterAll, describe, expect, it } from 'vitest'
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
@@ -93,6 +94,8 @@ describe('nehez-futas-or', () => {
       [['node', '/x/node_modules/.bin/next', 'build'], 'next build'],
       [['/x/node_modules/turbo-linux-64/bin/turbo', 'run', 'test'], 'turbo'],
       [['node', '/x/node_modules/.bin/next', 'dev'], ''],
+      [['node', '/x/node_modules/.bin/../@medusajs/cli/cli.js', 'build'], 'medusa build'],
+      [['node', '/x/node_modules/@medusajs/cli/cli.js', 'develop'], ''],
       [['bash', '-c', 'npx jest --silent'], ''],
       [['grep', 'jest'], ''],
       [['node', '/x/mcp-server.js', 'jest'], ''],
@@ -105,6 +108,18 @@ describe('nehez-futas-or', () => {
       encoding: 'utf-8',
     })
     expect(JSON.parse(out.stdout), 'NEHEZ-OR-KINDS').toEqual(cases.map(([, kind]) => kind))
+  })
+
+  it('NEHEZ-OR-SAME-PLACE: a tool a shell runs in its own place is seen, however old the shell is; a program known already is not asked again', () => {
+    const code = `
+import sys, json
+sys.path.insert(0, "scripts")
+import nehez_futas as n
+asked = []
+k = n.Kinds(lambda pid: asked.append(pid) or ["node", "/x/tsc.js"])
+P = lambda comm: {7: n.Process(7, 1, 7, 0, 1, comm, 1)}  # started with the machine
+print(json.dumps([[k.of(P(c))[7] for c in ("bash", "bash", "node", "node", "MainThread")], len(asked)]))`
+    expect(JSON.parse(spawnSync('python3', ['-c', code], { encoding: 'utf-8' }).stdout), 'NEHEZ-OR-SAME-PLACE').toEqual([['', '', 'tsc', 'tsc', 'tsc'], 2])
   })
 
   it('NEHEZ-OR-STOP: the largest run is stopped with its whole script when the room is gone; a smaller run and other programs stay', async () => {
@@ -197,8 +212,20 @@ describe('nehez-futas-or', () => {
     expect(alive(first.pid!), 'NEHEZ-OR-ONE-FIRST').toBe(true)
     utimesSync(w.file, 1000, 1000)
     expect(await until(() => statSync(w.file).mtimeMs > 1_000_000_000), 'NEHEZ-OR-SIGN').toBe(true)
-    utimesSync(join(w.dir, 'scripts/nehez-futas-or.py'), 1000, 1000)
-    expect(await until(() => !alive(first.pid!)), 'NEHEZ-OR-NEW-VERSION').toBe(true)
+    // without a number for the free memory it guards nothing, so it must not look alive
+    rmSync(join(w.dir, 'meminfo'))
+    await wait(300)
+    utimesSync(w.file, 1000, 1000)
+    await wait(900)
+    expect({ alive: alive(first.pid!), sign: statSync(w.file).mtimeMs }, 'NEHEZ-OR-BLIND').toEqual({ alive: true, sign: 1_000_000 })
+    let running = first
+    for (const f of ['nehez-futas-or.py', 'nehez_futas.py', 'kontener_memoria.py']) {
+      utimesSync(join(w.dir, 'scripts', f), 1000, 1000)
+      expect(await until(() => !alive(running.pid!)), `NEHEZ-OR-NEW-VERSION ${f}`).toBe(true)
+      running = w.guard([])
+      await wait(400)
+      expect(alive(running.pid!), 'NEHEZ-OR-NEW-VERSION-RUNS').toBe(true)
+    }
   }, 20_000)
 
   it('NEHEZ-OR-GATE: a Bash call starts the watcher if there is none, starts no second one, and is not held up or changed by it', async () => {

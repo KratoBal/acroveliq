@@ -32,12 +32,15 @@ WHAT IT DOES, one step per run (a step changes the memory, the next run measures
     (scripts/nehez_futas.py). An agent's run is stopped by that agent's own watcher (scripts/nehez-futas-or.py), because
     marveen may not signal another user (EPERM, measured 2026-12-25 12:02): this guard waits one round for it, then, or at
     once when that watcher is not alive, stops the AGENT the largest run belongs to, busy or not, by the same stop call.
+    Only below 1 GB: a lasting swap-in with room left (3 GB free was measured beside it) is no reason to stop somebody's
+    work, there only the idle agents go (barracuda 81830). A refused stop is not asked again for 10 minutes, so the guard
+    goes on to the next one.
     That takes the run along: measured on an offline Claude Code 2.1.353, a background command was gone within a second
     of the kill-session; what detached itself is stopped by the watcher once claude is gone.
   THE WATCHERS ARE WATCHED: every minute, a running agent whose watcher gave no sign for 3 minutes is named in the log.
     The agent's next Bash call starts it. It goes to Discord only while that agent has a heavy run.
   DISCORD, with no language model (scripts/lib/send-discord.sh into ALERT_DISCORD_CHANNEL_ID, set in the crontab): what was
-    stopped and whose it was; pressure that lasts three minutes with nothing to stop. Limited per cause (ALERT_LIMITS);
+    stopped and whose it was; pressure that lasts three minutes while nothing could be stopped, for whatever reason. Limited per cause (ALERT_LIMITS);
     what falls between two messages goes out together in the next one, a failed send is tried again.
   A RUN IS OVER IN 55 SECONDS: every wait is cut to what is left, so the next minute starts clean. A panel that was silent
     is asked last in the next round, or the same slow one would use up every round.
@@ -59,6 +62,7 @@ import json
 import os
 import pwd
 import re
+import stat
 import subprocess
 import sys
 import time
@@ -88,6 +92,8 @@ LOW_KB = 1024 * 1024  # 1 GB
 HIGH_KB = 2560 * 1024  # 2.5 GB
 RECOVER_SECONDS = 600
 HEAVY_MB = 512  # a smaller run frees nothing worth a stop
+REFUSED_S = 600  # an agent whose stop was refused is left out this long
+WATCHER_FILE_BYTES = 65536  # twenty events are about 3 kB
 WATCHER_SILENT_S = 180
 # cause: (seconds between two messages, messages a day)
 ALERT_LIMITS = {"futas": (300, 10), "agens": (300, 10), "nyomas": (3600, 6), "or": (3600, 4)}
@@ -140,21 +146,30 @@ def look() -> tuple[list[tuple[str | None, nehez_futas.Run]], list[str], str]:
 
 
 def watcher(agent: str) -> tuple[bool, list[dict]]:
-    """Is the agent's own watcher alive (its file is touched every 20 s), and what it has stopped."""
+    """Is the agent's own watcher alive (its file is touched every 20 s), and what it has stopped. The file is the AGENT's: a
+    pipe in its place must not hold this run up, a link must not lead elsewhere, and nothing in it may end the round."""
     path = os.path.join(ROOT, "agents", agent, ".nehez-futas-or.json")
     try:
-        alive = now() - os.stat(path).st_mtime < WATCHER_SILENT_S
-        with open(path, encoding="utf-8") as fh:
-            events = json.load(fh).get("events", [])
-        return alive, [e for e in events if isinstance(e, dict) and isinstance(e.get("id"), int)]
-    except (OSError, ValueError, AttributeError):
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC)
+        with open(fd, "rb") as fh:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode):
+                return False, []
+            # a longer file is cut, and so no JSON
+            events = json.loads(fh.read(WATCHER_FILE_BYTES)).get("events", [])
+        events = [e for e in events[-20:] if isinstance(e, dict) and type(e.get("id")) is int]
+        return now() - info.st_mtime < WATCHER_SILENT_S, events
+    except Exception as e:  # noqa: BLE001  whatever is in the file, the other agents still have to be looked after
+        if not isinstance(e, FileNotFoundError):
+            print(f"{agent} orenek fajlja nem olvashato: {type(e).__name__}")
         return False, []
 
 
 def run_text(agent: str | None, event: dict) -> str:
     """One stopped run for Discord. The file it comes from is the agent's: only known words and numbers go out."""
-    kind = event.get("kind") if event.get("kind") in nehez_futas.HEAVY else "futás"
-    mb, free = (v if isinstance(v, int) else "?" for v in (event.get("mb"), event.get("free_mb")))
+    kind = event.get("kind")
+    kind = kind if isinstance(kind, str) and kind in nehez_futas.HEAVY else "futás"
+    mb, free = (v if type(v) is int and 0 <= v < 10_000_000 else "?" for v in (event.get("mb"), event.get("free_mb")))
     whose = f"{agent} nehéz futását" if agent else "a fő ágens nehéz futását"
     why = f"{agent} már nem futott, de a futása ottmaradt." if event.get("why") == "arva" else f"A flotta konténerében {free} MB szabad memória maradt."
     end = "" if event.get("done") else " Nem halt meg minden folyamata, kézi ellenőrzés kell."
@@ -326,12 +341,15 @@ def main() -> int:
 
     mb = available // 1024
     measured = f"{source} {mb} MB" + (f", swap-in {rate:.0f} lap/s" if rate is not None else "")
-    pressure = available < LOW_KB or hot >= 2
+    short = available < LOW_KB
+    pressure = short or hot >= 2
     if pressure:
         measured = f"{time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(t))} {measured}" + (f" [{stall()}]" if stall() else "")
     action = None
     said: list[str] = []
     busy_owner: nehez_futas.Run | None = None
+    helped = False  # this round something was stopped, or somebody has the round to do it
+    refused = {a: at for a, at in state.get("refused", {}).items() if t - at < REFUSED_S}
 
     try:
         heavy, running, top = look()
@@ -361,13 +379,15 @@ def main() -> int:
     if pressure:
         state.pop("high_since", None)
         state["pressed"] = state.get("pressed", 0) + 1
-        large = [(a, r) for a, r in heavy if r.mb >= HEAVY_MB]
+        # a heavy run goes only for room: with memory left, a swap-in is not cured by stopping somebody's work
+        large = [(a, r) for a, r in heavy if short and r.mb >= HEAVY_MB]
         own = next((r for a, r in large if a is None), None)
-        owner, run = next(((a, r) for a, r in large if a in PRIORITY and a not in stopped), (None, None))
+        owner, run = next(((a, r) for a, r in large if a in PRIORITY and a not in stopped and a not in refused), (None, None))
         waited = state.get("run_waited", 0) if owner else 0
         state["run_waited"] = waited + 1 if owner else 0
         if own is not None and (run is None or own.mb >= run.mb):
-            line = run_text(None, {"kind": own.kind, "mb": own.mb, "free_mb": mb, "done": DRY_RUN or nehez_futas.stop(own)})
+            helped = DRY_RUN or nehez_futas.stop(own)
+            line = run_text(None, {"kind": own.kind, "mb": own.mb, "free_mb": mb, "done": helped})
             print(f"{measured}: {'DRY RUN, ' if DRY_RUN else ''}{line}")
             if not DRY_RUN:
                 said.append(line)
@@ -375,11 +395,12 @@ def main() -> int:
         elif owner and (waited or owner in silent):
             action, busy_owner = ("stop", owner), run
         elif owner:
+            helped = True  # its own watcher has this round
             print(f"{measured}: {owner} nehez futasa ({run.kind}, {run.mb} MB) a legnagyobb, egy korig a sajat orere varok")
         else:
             asked_last = state.get("silent_panels", [])
             for agent in sorted(PRIORITY, key=lambda a: a in asked_last):
-                if agent in stopped:
+                if agent in stopped or agent in refused:
                     continue
                 if DEADLINE - time.monotonic() < min(API_WAIT_S, RUN_LIMIT_S / 2):
                     print(f"{measured}: ebbe a korbe tobb panel nem fer bele")
@@ -394,8 +415,6 @@ def main() -> int:
             state["silent_panels"] = asked_last
             if action is None:
                 print(f"{measured}: nyomas, de nincs tetlen agens, amit le lehetne allitani")
-                if state["pressed"] >= 3:
-                    alert(state, "nyomas", f"Fogy a flotta memóriája: {state['pressed']} perce tart, most {mb} MB szabad, és nincs mit leállítanom. A legnagyobbak: {top}.")
     elif available > HIGH_KB:
         since = state.get("high_since")
         if not isinstance(since, int):
@@ -405,21 +424,23 @@ def main() -> int:
     else:
         state.pop("high_since", None)
     if not pressure:
-        for key in ("pressed", "run_waited", "silent_panels"):
+        for key in ("pressed", "run_waited", "silent_panels", "refused"):
             state.pop(key, None)
 
     if action:
         verb, agent = action
         if DRY_RUN:
+            helped = True
             print(f"{measured}: DRY RUN, {verb} {agent} lenne")
         elif (answer := lifecycle(agent, verb)) == "ok" or (verb == "stop" and answer == "timeout"):
             if verb == "stop":
+                helped = True
                 stopped.append(agent)
                 state.pop("start_failures", None)
                 late = "" if answer == "ok" else ", a valasz nem jott meg idoben"
                 if busy_owner is None:
                     line = f"{measured}: leallitottam a tetlen {agent} agenst{late} (leallitva: {', '.join(stopped)})"
-                    alert(state, "agens", f"Leállítottam {agent} ágenst, mert tétlen volt, és {mb} MB szabad memória maradt. Ha helyreáll, visszaindítom.")
+                    alert(state, "agens", f"Leállítottam {agent} ágenst, mert tétlen volt, és {f'{mb} MB szabad memória maradt' if short else 'a gép erősen lapoz (swap)'}. Ha helyreáll, visszaindítom.")
                 else:
                     line = f"{measured}: leallitottam {agent} agenst{late} a nehez futasa miatt ({busy_owner.kind}, {busy_owner.mb} MB; leallitva: {', '.join(stopped)})"
                     alert(state, "agens", f"Leállítottam {agent} ágenst munka közben, mert a nehéz futása ({busy_owner.kind}, {busy_owner.mb} MB) miatt {mb} MB szabad memória maradt, és magától nem állt le. Ha helyreáll, visszaindítom, és folytatja.")
@@ -430,6 +451,9 @@ def main() -> int:
                 line = f"{measured} 10 perce: visszainditottam {agent} agenst (folytatja; meg leallitva: {', '.join(stopped) or 'senki'})"
             print(line)
             said.append(line)
+        elif verb == "stop":
+            refused[agent] = t
+            print(f"{measured}: {agent} leallitasa nem sikerult, {REFUSED_S // 60} percig a tobbieket nezem")
         elif verb == "start" and pane_state(agent) != "unreachable":
             # somebody started it in the meantime: it is not ours to start any more, and must not block the others
             stopped.remove(agent)
@@ -441,6 +465,12 @@ def main() -> int:
             state["start_failures"] = failures
             if failures == 5:
                 said.append(f"{measured}: {agent} visszainditasa otodszor sem sikerult (az API hibat ad), leallitva marad")
+    if pressure:
+        state["refused"] = refused
+        if not helped and state["pressed"] >= 3:
+            what = f"Fogy a flotta memóriája: {state['pressed']} perce tart, most {mb} MB szabad" if short else f"Erősen lapoz a gép (swap): {state['pressed']} perce tart, közben {mb} MB szabad"
+            why = f"a leállítás nem sikerült ({', '.join(sorted(refused))})" if refused else "nincs mit leállítanom"
+            alert(state, "nyomas", f"{what}, és {why}. A legnagyobbak: {top}.")
     # a dry run leaves the list as it was
     state["stopped"] = state.get("stopped", []) if DRY_RUN else stopped
     # the list first, the diary after: a diary that hangs must not lose who was stopped

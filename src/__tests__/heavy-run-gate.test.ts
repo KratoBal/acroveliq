@@ -69,6 +69,8 @@ const DENIED = [
   'npx vitest related src/index.ts',
   'npx jest --findRelatedTests src/index.ts',
   'npx jest --globalSetup ./g.ts',
+  'npx vitest run --exclude x.test.ts',
+  '\n\n  2>/dev/null npx jest',
   'npx jest --setupFiles ./a.js --silent',
   // a redirection before the command, joined to its target
   '2>/dev/null npx jest',
@@ -128,5 +130,11 @@ describe('heavy-run-gate', () => {
       },
       'HEAVY-RUN-GATE',
     ).toEqual({ missed: [], blocked: [], codes: true, form: true })
+  })
+
+  it('HEAVY-RUN-GATE-LONG: a long command with many empty lines is read in one go, not slower and slower', () => {
+    const from = Date.now()
+    expect(decide(`${'\n'.repeat(20_000)}npx jest`).deny, 'HEAVY-RUN-GATE-LONG').toBe(true)
+    expect(Date.now() - from, 'HEAVY-RUN-GATE-LONG-TIME').toBeLessThan(4000)
   })
 })
