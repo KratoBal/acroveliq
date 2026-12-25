@@ -15,14 +15,20 @@ WHAT IT DOES: patches the official plugin's server.ts in place (idempotent, mark
   - ANY message the bot itself posts in that channel (a reply, an edit does not count) cancels the timer;
   - when the timer fires, the bot posts DISCORD_ACK_TEXT (default "Megkaptam, dolgozom rajta!").
   Env: DISCORD_ACK_MS (default 10000, 0 = off), DISCORD_ACK_TEXT.
-The plugin cache is overwritten by a plugin update, so --check exits 1 when the marker is missing; the
-channels start runs this script before it launches the session.
+WHICH FILE: without a path, the NEWEST installed version's server.ts. An update installs a new folder beside or instead of the
+old one: the path stood at 0.0.4 while 0.0.6 ran, and the answer was missing without a word (measured 2026-12-25). The main
+session's own config folder links to the same plugin cache, so there is one place to look.
+An update brings an unpatched file, so scripts/channels.sh runs this before it launches the session (`patch_discord_ack`), and
+says it when it could not. --check only reads: exit 1 when the marker is missing.
+Exit: 0 patched (now or before), 1 --check and not patched, 2 the plugin's text changed, 3 no installed plugin found.
 The patch takes effect when the channel session restarts (the plugin is a child process of it).
 """
+import os
+import re
 import sys
 from pathlib import Path
 
-DEFAULT = Path.home() / ".claude/plugins/cache/claude-plugins-official/discord/0.0.4/server.ts"
+VERSIONS = Path(os.environ.get("DISCORD_PLUGIN_DIR") or Path.home() / ".claude/plugins/cache/claude-plugins-official/discord")
 MARK = "DISCORD_ACK_PATCH"
 
 HELPER = """
@@ -66,10 +72,20 @@ NEW_NOTIFY = """  armAck(msg)
       content,"""
 
 
+def newest():
+    """The server.ts of the highest version number (0.0.10 is above 0.0.9); a folder that is no version number comes last."""
+    found = [(tuple(map(int, d.name.split("."))) if re.fullmatch(r"\d+(\.\d+)*", d.name) else (), d.name, d / "server.ts")
+             for d in (VERSIONS.iterdir() if VERSIONS.is_dir() else []) if (d / "server.ts").is_file()]
+    return max(found)[2] if found else None
+
+
 def main() -> int:
     args = [a for a in sys.argv[1:] if a != "--check"]
     check = "--check" in sys.argv[1:]
-    path = Path(args[0]) if args else DEFAULT
+    path = Path(args[0]) if args else newest()
+    if path is None:
+        print(f"MISSING: no installed Discord plugin under {VERSIONS}")
+        return 3
     src = path.read_text(encoding="utf-8")
     if MARK in src:
         print(f"OK patched: {path}")
@@ -84,7 +100,9 @@ def main() -> int:
     src = src.replace(OLD_LISTENER, HELPER + "\n" + NEW_LISTENER, 1)
     src = src.replace(OLD_NOTIFY, NEW_NOTIFY, 1)
     path.with_suffix(".ts.orig").write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
-    path.write_text(src, encoding="utf-8")
+    fresh = path.with_suffix(".ts.new")  # whole or not at all: the session about to start reads this file
+    fresh.write_text(src, encoding="utf-8")
+    os.replace(fresh, path)
     print(f"PATCHED: {path} (backup .ts.orig); restart the channel session to load it")
     return 0
 

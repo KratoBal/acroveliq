@@ -3,7 +3,7 @@
 # konfigja ne futtathasson nala programot?
 #
 # git-olvas.sh <fa> <alparancs> [argumentumok...]
-#   fa:        marveen | os | commerce | cap | live | ai   (nev, nem utvonal; a tabla lent all)
+#   fa:        marveen | os | commerce | cap | live | ondemand | ai   (nev, nem utvonal; a tabla lent all)
 #   alparancs: show | diff | log | status | ls-tree | cat-file | merge-base | rev-parse | grep
 #
 # WHY (reviewer-profil, Balazs 2026-10-13 18:07 UTC, msg 1559628609390383170): barracuda's
@@ -58,12 +58,12 @@ set -f
 umask 077
 
 # the only trees, by name. Tests replace this one line in a copy of the script.
-TREES="marveen=/home/marveen/marveen os=/home/marveen/work/acropora-os commerce=/home/marveen/work/acropora-commerce cap=/home/marveen/work/caparium-napplo live=/home/marveen/work/acropora-live ai=/home/marveen/work/acropora-ai-agent-or"
+TREES="marveen=/home/marveen/marveen os=/home/marveen/work/acropora-os commerce=/home/marveen/work/acropora-commerce cap=/home/marveen/work/caparium-napplo live=/home/marveen/work/acropora-live ondemand=/home/marveen/work/acropora-ondemand ai=/home/marveen/work/acropora-ai-agent-or"
 GIT_BIN=/usr/bin/git
 
 deny() { echo "git-olvas: elutasitva: $*" >&2; exit 2; }
 usage() {
-  echo "usage: git-olvas.sh <marveen|os|commerce|cap|live|ai> <show|diff|log|status|ls-tree|cat-file|merge-base|rev-parse|grep> [argumentumok]" >&2
+  echo "usage: git-olvas.sh <marveen|os|commerce|cap|live|ondemand|ai> <show|diff|log|status|ls-tree|cat-file|merge-base|rev-parse|grep> [argumentumok]" >&2
   exit 2
 }
 
@@ -75,7 +75,7 @@ TREE=""
 for t in $TREES; do
   [ "${t%%=*}" = "$NAME" ] && TREE="${t#*=}"
 done
-[ -n "$TREE" ] || deny "ismeretlen fa: '$NAME' (lehet: marveen, os, commerce, cap, live, ai)"
+[ -n "$TREE" ] || deny "ismeretlen fa: '$NAME' (lehet: marveen, os, commerce, cap, live, ondemand, ai)"
 
 case "$SUB" in
   show|diff|log|status|ls-tree|cat-file|merge-base|rev-parse|grep) ;;
