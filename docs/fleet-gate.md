@@ -555,7 +555,7 @@ install -o root -g root -m 0644 /tmp/quote-templates-sync.mjs /usr/local/lib/fle
 install -o root -g root -m 0755 /tmp/naplo-szuro.py /usr/local/lib/fleet-gate/naplo-szuro
 install -o root -g root -m 0755 /tmp/docstore-csomag.py /usr/local/lib/fleet-gate/docstore-csomag
 install -o root -g root -m 0755 /tmp/docstore-visszaallit.py /usr/local/lib/fleet-gate/docstore-visszaallit
-echo '9b46501b71fecc2ac6960cec0cc58230c1f6170057afbe72e8d1b11d603b1360  /usr/local/sbin/fleet-gate' | sha256sum -c
+echo '09f6d27ef00507bb42521758d4d9683851e7b33e6f1306452f26b03817c8a93a  /usr/local/sbin/fleet-gate' | sha256sum -c
 echo 'd958d5a4050ebbf52610ca70f3574a3e572bf349751fbd7b011411a68a322834  /usr/local/lib/fleet-gate/quote-templates-sync.mjs' | sha256sum -c
 echo '0508545f523d15461b0e9224fcc626f4ad51c09d3a127f2bdd042f6ad0752caa  /usr/local/lib/fleet-gate/naplo-szuro' | sha256sum -c
 echo 'd91fb3d777553d9b8a928e8dadc215a0b479a5c8b93d8c61f9d78b86ac2effdb  /usr/local/lib/fleet-gate/docstore-csomag' | sha256sum -c

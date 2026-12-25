@@ -120,9 +120,9 @@ host_config() {
       # SELECT grants only (#63; no pg_read_all_data, no superuser):
       # docs/fleet-gate.md, "Telepítés, gépenként"
       PSQL_TARGETS="iwm34jaqp9xmwb72qkrqkwhy:acropora:fleet_ro"
-      DUMP_TARGETS="iwm34jaqp9xmwb72qkrqkwhy:acropora:acropora xdfswedgxuehokvymhjotpfs:medusa:postgres ondemand-adatbazis-kulcsa:ondemand:ondemand"
-      RESTORE_LIST_KEYS="iwm34jaqp9xmwb72qkrqkwhy xdfswedgxuehokvymhjotpfs ondemand-adatbazis-kulcsa"
-      ONDEMAND_KEY="ondemand-adatbazis-kulcsa"
+      DUMP_TARGETS="iwm34jaqp9xmwb72qkrqkwhy:acropora:acropora xdfswedgxuehokvymhjotpfs:medusa:postgres lvtynx0fmigablkmlqmkdrea:ondemand:ondemand"
+      RESTORE_LIST_KEYS="iwm34jaqp9xmwb72qkrqkwhy xdfswedgxuehokvymhjotpfs lvtynx0fmigablkmlqmkdrea"
+      ONDEMAND_KEY="lvtynx0fmigablkmlqmkdrea"
       DOCSTORE_KEY="t9gxx94ecwekwruxngps5i6v"
       ENV_GET_KEY="t9gxx94ecwekwruxngps5i6v"
       ENV_GET_NAMES="MEDUSA_ADMIN_URL MEDUSA_PROJECTION_SCHEDULE_ENABLED"

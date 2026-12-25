@@ -42,7 +42,7 @@ case "${1:-}" in ""|--local) ;; *) echo "FAIL: ismeretlen argumentum: $1" >&2; e
 AI_SSH_KEY="${AI_DB_SSH_KEY:-/home/marveen/.ssh/id_ed25519_acropora_monitor}"
 if [ "$WHAT" = ondemand ]; then
   AI_HOST="${ONDEMAND_DB_HOST:-fleet@162.55.216.28}"
-  AI_CONTAINER=ondemand-adatbazis-kulcsa
+  AI_CONTAINER=lvtynx0fmigablkmlqmkdrea
   AI_DB_USER=ondemand
   AI_DB_NAME=ondemand
   PREFIX=acropora-ondemand

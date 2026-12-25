@@ -39,7 +39,7 @@ const OS_DB = 'iwm34jaqp9xmwb72qkrqkwhy'
 const AI_DB = 'cpnjvtte02yakzs9vb0jffky'
 // the stage OS database (a copy of real data), a psql-ro target since fleet-ro-olvaso-ut
 const STAGE_OS_DB = 'dbpcyjbsbl2gfwtpn1ppw4vc'
-const ONDEMAND_DB = 'ondemand-adatbazis-kulcsa'
+const ONDEMAND_DB = 'lvtynx0fmigablkmlqmkdrea'
 const API = 't9gxx94ecwekwruxngps5i6v'
 const WEB = 'dnt6jzza68wnuamvi93whn28'
 const PARTNER = 'iknrqjk9xeyydc5fibrk5tbp'
