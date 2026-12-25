@@ -8,7 +8,8 @@ import { defineConfig, configDefaults } from 'vitest/config'
 // defaults; only carve out the e2e directory.
 export default defineConfig({
   test: {
-    exclude: [...configDefaults.exclude, 'tests/smoke/**'],
+    // scripts/szamla-ui is the billing UI gate, run by node alone: its node:test file goes through src/__tests__/szamla-ui.test.ts
+    exclude: [...configDefaults.exclude, 'tests/smoke/**', 'scripts/szamla-ui/**'],
     // Hard gates, run in every worker before any test module is imported:
     //  - assert-not-live-install: refuse to run inside a live install (see that
     //    setup file's header for the 2026-07-27 incident it prevents).
