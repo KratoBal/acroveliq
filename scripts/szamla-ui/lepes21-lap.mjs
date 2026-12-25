@@ -1,10 +1,9 @@
 // Read-only helper of step 21: the payment card and the history of one order's page, then its row on the order list, as text and picture.
 //   node lepes21-lap.mjs order_...
-import { browser, run, api, apiLogin, WEB } from "./kozos.mjs";
+import { browser, run, runDir, newStamp, api, apiLogin, WEB } from "./kozos.mjs";
 const id = process.argv[2] ?? "";
 if (!/^order_[A-Z0-9]+$/.test(id)) throw new Error("order_...");
-const stamp = new Date().toISOString().replace(/[-:]/g, "").slice(0, 15);
-const { shot } = run(`/home/marveen/marveen/agents/barracuda/szamla-ui/futasok/${stamp}-21-lap`);
+const { shot } = run(runDir(`${newStamp()}-21-lap`));
 const flat = (s) => s.replace(/\s+/g, " ").trim();
 await apiLogin();
 const order = await api("GET", `/webshop-orders/${id}`);
