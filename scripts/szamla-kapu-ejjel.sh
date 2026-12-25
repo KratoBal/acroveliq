@@ -11,7 +11,8 @@
 #      If not, the next tick looks again.
 #   4. the gate, under futtat.sh (the shared heavy lock, and a log), at most 25 minutes. After the wait for the lock 3 is asked again.
 #   5. the outcome comes from the gate's page, never from its exit code. Green: a log line. The test moved under the run: not a
-#      fault, the next tick runs it again. Anything else: a message to acrobot.
+#      fault, the next tick runs it again, but a red step of a run set aside is told all the same: it may be a fault that depends on
+#      timing. A test that does not answer has not moved: then the red stands. Anything else: a message to acrobot.
 # Why ticks and not one fixed time: merges land between 01:00 and 06:00 too, and a later billing merge makes a 03:00 page stale.
 # At the last tick everything that still stands in the way is told; and if this whole script fails to run, the release stops and says so.
 #
@@ -44,7 +45,8 @@ MOZDULT=76          # the inner step: the test moved while we waited for the loc
 
 # only the tests set these
 KI=${SZAMLA_EJJEL_KI:-$ROOT/store/szamla-kapu}
-MOST_ORA=${SZAMLA_EJJEL_ORA:-$(date +%H%M)}
+ora() { if [ -n "${SZAMLA_EJJEL_ORA:-}" ]; then cat "$SZAMLA_EJJEL_ORA"; else date +%H%M; fi; }
+MOST_ORA=$(ora)
 
 MOD=${1:-}
 case "$MOD" in ''|--most|--nez|--futas) ;; *) echo "hasznalat: szamla-kapu-ejjel.sh [--most | --nez]" >&2; exit 2 ;; esac
@@ -62,11 +64,12 @@ szol() {
   printf '%s\n' "task: $FELADAT" "[SZAMLA-KAPU] $*" > "$WORK/msg.txt"
   bash "$HERE/agent-msg.sh" acrobot acrobot - < "$WORK/msg.txt" || say "az uzenet nem ment el"
 }
-# what a tick cannot do, the next one may; at the last tick it is told, unless a run on this S was already told tonight
+# What a tick cannot do, the next one may; at the last tick it is told, unless a run on this S was already told tonight. The hour is
+# read anew: the 04:50 tick may end after 05:00, and the 05:00 one found its lock taken.
 megse() {
   say "$1"
   if [ "$MOD" = --most ]; then exit 1; fi
-  if [[ ! $MOST_ORA < 0500 ]] && ! grep -qs " uzenve ${S:-?}$" "$EJ"; then
+  if [[ ! $(ora) < 0500 ]] && ! grep -qs " uzenve ${S:-?}$" "$EJ"; then
     szol "Nincs ervenyes zold kapu-futas, es ez volt az ejjel utolso probaja: $1. Ha a kiadas szamlazast erint, 05:30-kor megall."
     jegyez "uzenve ${S:-?}"
   fi
@@ -97,6 +100,17 @@ nyugodt_e() {
   if [ "$w" != "$1" ]; then NYUGODT="a teszt web commitja '${w:0:12}', az API-e ${1:0:12}"; return; fi
   if ! telepitesek > "$WORK/telepitesek.txt"; then NYUGODT="a teszt telepitesei nem olvashatok (coolify-deployments)"; return; fi
   if grep -qE '^[a-z0-9]+\|(queued|in_progress)\|' "$WORK/telepitesek.txt"; then NYUGODT="telepites fut vagy var a teszten"; fi
+}
+# did the test move away from $1 since the run began? Sets ELMOZDULT (empty: no). Only what can be read counts as moved: an API that a
+# red run left dead gives no commit, and that is the very fault to tell (barracuda on #567).
+elmozdult_e() {
+  local a w
+  ELMOZDULT=''
+  a=$(health_commit "$TESZT_API"); w=$(health_commit "$TESZT_WEB")
+  if [ -n "$a" ] && [ "$a" != "$1" ]; then ELMOZDULT="a teszt API kozben ${a:0:12} lett"; return; fi
+  if [ -n "$w" ] && [ "$w" != "$1" ]; then ELMOZDULT="a teszt web kozben ${w:0:12} lett"; return; fi
+  telepitesek > "$WORK/telepitesek.txt" || return
+  cmp -s "$WORK/telepitesek.txt" "$KI/telepitesek-elotte.txt" || ELMOZDULT="telepites volt vagy van a teszten a futas ota"
 }
 
 # THE INNER STEP, under futtat.sh, so with the heavy lock in hand: --futas <S> <kezi, if by hand>. The wait for the lock can be long.
@@ -170,22 +184,22 @@ if [[ ! $(grep -s -v ' uzenve ' "$EJ" | tail -n 1) = *" indult $S" ]]; then
 fi
 if [ "$RC" = "$FOGLALT" ]; then jegyez "foglalt $S"; megse "a kapu zara foglalt, fut egy masik kapu"; fi
 
-{ read -r EREDMENY; read -r LAPSZO; } < <(python3 -B "$HERE/lib/szamla_kapu.py" futas "$LAP" "$S" "$KEZDET" 2>"$WORK/hiba.txt")
-[ -n "${EREDMENY:-}" ] || { EREDMENY=felbeszakadt; LAPSZO="a lap nem ertekelheto: $(cat "$WORK/hiba.txt")"; }
+{ read -r EREDMENY; read -r LAPSZO; read -r PIROSAK; } < <(python3 -B "$HERE/lib/szamla_kapu.py" futas "$LAP" "$S" "$KEZDET" 2>"$WORK/hiba.txt")
+[ -n "${EREDMENY:-}" ] || { EREDMENY=felbeszakadt; LAPSZO="a lap nem ertekelheto: $(cat "$WORK/hiba.txt")"; PIROSAK=-; }
 # a red or cut run while the test itself moved says nothing about S: a commit, or any new deployment of the four applications
 if [ "$EREDMENY" = piros ] || [ "$EREDMENY" = felbeszakadt ]; then
-  nyugodt_e "$S"
-  if [ -n "$NYUGODT" ] || ! cmp -s "$WORK/telepitesek.txt" "$KI/telepitesek-elotte.txt"; then
-    # not readable is not "moved": the red stands
-    case "$NYUGODT" in *"nem olvashatok"*) ;; *) EREDMENY=mozdult; LAPSZO="${NYUGODT:-telepites volt a teszten a futas alatt}; $LAPSZO" ;; esac
-  fi
+  elmozdult_e "$S"
+  if [ -n "$ELMOZDULT" ]; then EREDMENY=mozdult; LAPSZO="$ELMOZDULT; $LAPSZO"; fi
 fi
 jegyez "$EREDMENY $S"
 case "$EREDMENY" in
   zold) say "ZOLD a teszt ${S:0:12} commitjan: $LAPSZO"; exit 0 ;;
-  mozdult) megse "a teszt a futas alatt elmozdult, ez a futas nem szamit: $LAPSZO" ;;
+  mozdult)
+    # set aside, but not silently: a red step may be a fault that depends on timing
+    [ "$PIROSAK" = - ] || szol "Piros lepes egy futasban, ami nem szamit, mert alatta a teszt elmozdult (teszt ${S:0:12}). Lepesek: $PIROSAK. Miert nem szamit: $LAPSZO. Naplo: ${NAPLO:-nincs}. A kovetkezo tizperces kor ujrafuttatja; ha akkor zold, a kiadas mehet, de ezt a lepest erdemes megnezni."
+    megse "a teszt a futas alatt elmozdult, ez a futas nem szamit: $LAPSZO" ;;
   piros) MI="PIROS a szamlazasi kapu a teszt ${S:0:12} commitjan" ;;
-  *) MI="A szamlazasi kapu futasa felbeszakadt a teszt ${S:0:12} commitjan (kilepes $RC; 124 vagy 137: letelt az idokorlat, $((IDOKORLAT / 60)) perc)" ;;
+  *) MI="A szamlazasi kapu futasa felbeszakadt a teszt ${S:0:12} commitjan (kilepes $RC; 124: letelt az idokorlat, $((IDOKORLAT / 60)) perc; 137: idokorlat vagy memoria-or, a naplo megmondja)" ;;
 esac
 szol "$MI. $LAPSZO. Naplo: ${NAPLO:-nincs}. Magatol ma ejjel nem fut ujra erre a commitra; ha a kiadas szamlazast erint, 05:30-kor megall. Ujra: marveenkent bash scripts/szamla-kapu-ejjel.sh --most"
 jegyez "uzenve $S"

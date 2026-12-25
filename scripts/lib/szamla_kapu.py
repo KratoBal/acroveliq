@@ -18,7 +18,8 @@ A missing, unreadable or malformed page is not green.
     szamla_kapu.py futas <utolso-kapu.json> <S> <ISO time the run was started>
                                                   what that run came to: zold | piros | mozdult (it measured another commit, or the
                                                   commit moved under it) | felbeszakadt (the page is not this run's, or has no end);
-                                                  second line: the page in words, with the run's folder
+                                                  second line: the page in words, with the run's folder; third line: the red
+                                                  steps that are no known fault of the test environment, or "-"
     exit 0: answered (an empty list is an answer); exit 2: the input cannot be judged, the reason on stderr.
 
 The caller must stop on every exit code but 0.
@@ -305,7 +306,7 @@ def page_state(path: str) -> tuple:
 
 
 def run_result(path: str, sha: str, since: str) -> tuple:
-    """(what the run started at `since` on commit `sha` came to, in words). Read from the page alone, never from the exit code."""
+    """(what the run started at `since` on commit `sha` came to, in words, its red steps). From the page alone, never the exit code."""
     green, words = page_state(path)
     try:
         page = load(path)
@@ -317,13 +318,16 @@ def run_result(path: str, sha: str, since: str) -> tuple:
     started, finished = page.get("started_at"), page.get("finished_at")
     # both are the gate's UTC ISO times, which compare as text; an older page is another run's
     if not isinstance(started, str) or started < since or not isinstance(finished, str) or not finished:
-        return "felbeszakadt", words
+        return "felbeszakadt", words, "-"
+    known = tuple(f"{k} KÖRNYEZET:" for k in page.get("known_environment_failures") or [])
+    red = [str(f) for f in page.get("failed") or [] if not str(f).startswith(known)] if isinstance(page.get("failed") or [], list) else []
+    steps = one_line("; ".join(red), 400) or "-"
     if green == sha:
-        return "zold", words
+        return "zold", words, steps
     commit = page.get("commit")
     if (isinstance(commit, str) and commit != sha) or any("commit a futás alatt megváltozott" in str(r) for r in page.get("reasons") or []):
-        return "mozdult", words
-    return "piros", words
+        return "mozdult", words, steps
+    return "piros", words, steps
 
 
 def main(argv: list) -> int:

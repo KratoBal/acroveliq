@@ -2,7 +2,8 @@
 // WHAT TURNS THIS RED: a tick that runs the gate when the release does not need it, while the test is being deployed, on a test whose web
 // and API differ, a second time on a commit it was red on, a fourth time in a night, or after the last start time; a red, a cut or a
 // missing run that is not told to acrobot, or a green one that is; the outcome read from the exit code instead of the page; an older green
-// page taken for this run's; a run the test moved under counted as a fault; --nez writing or running anything.
+// page taken for this run's; a run the test moved under counted as a fault, or its red step not told; a red run that left the API or the
+// web dead taken for a move; the last warning lost because the 04:50 run ended after 05:00; --nez writing or running anything.
 import { describe, it, expect, afterAll } from 'vitest'
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -31,8 +32,9 @@ type World = {
   lap?: object
   telepites?: string | null // what the storefront's deployments say; null: ssh fails
   // the gate's stand-in: green | red | cut (dies before its end) | dead (does not start: the old page stays) | busy (its lock is taken) | moves (the test moves on, then red)
-  // | deploys (a deployment comes and goes, then red) | silent-green (exit 1 with a green page, as on step 9.3)
-  kapu?: 'green' | 'red' | 'cut' | 'dead' | 'busy' | 'moves' | 'deploys' | 'silent-green'
+  // | deploys (a deployment comes and goes, then red; the clock says 05:02) | api-dead, web-dead (red, and its /health is empty after it)
+  // | dead-deploying (the API's /health is empty, a deployment runs) | silent-green (exit 1 with a green page, as on step 9.3)
+  kapu?: 'green' | 'red' | 'cut' | 'dead' | 'busy' | 'moves' | 'deploys' | 'api-dead' | 'web-dead' | 'dead-deploying' | 'silent-green'
   naplo?: string[] // the night's lines before the tick: "<outcome> <commit>"
   zar?: boolean // the heavy lock is held by someone else
   bongeszo?: boolean
@@ -62,9 +64,14 @@ ir({})
 if (how === 'cut') process.kill(process.pid, 'SIGKILL')
 if (how === 'moves') for (const h of ['api-', '']) writeFileSync('${dir}/net/' + h + 'staging.acropora.hu/health/_body', JSON.stringify({ application: { commit: '${S2}' } }))
 if (how === 'deploys') writeFileSync('${dir}/dep/${APPS[2]}', 'dep2|finished|webhook|x|y\\n${DONE.trim()}\\n')
+const halott = (h) => writeFileSync('${dir}/net/' + h + '/health/_body', '')
+if (how === 'api-dead' || how === 'dead-deploying') halott('api-staging.acropora.hu')
+if (how === 'web-dead') halott('staging.acropora.hu')
+if (how === 'dead-deploying') writeFileSync('${dir}/dep/${APPS[0]}', 'dep2|in_progress|webhook|x|\\n${DONE.trim()}\\n')
+if (how === 'deploys') writeFileSync('${dir}/ora.txt', '0502')
 const vege = { commit: '${S}', finished_at: new Date().toISOString() }
 if (how.endsWith('green')) { ir({ ...vege, green: true, reasons: [] }); process.exit(how === 'green' ? 0 : 1) }
-ir({ ...vege, reasons: ['piros: 1'], failed: ['4.2 a sztorno'] })
+ir({ ...vege, reasons: ['piros: 1'], failed: ['4.2 a sztorno', '9.3 KÖRNYEZET: a teszt-fiók'], known_environment_failures: ['9.3'] })
 process.exit(1)
 `)
   file('bin/curl', `#!/usr/bin/env bash\nfor a in "$@"; do u=$a; done\nf='${dir}/net/'$(printf '%s' "\${u#*://}" | sed 's/?.*//')/_body\n[ -f "$f" ] && cat "$f"\nexit 0\n`, 0o755)
@@ -99,12 +106,13 @@ process.exit(1)
     if (tick.naplo) file(`ki/ejszaka-${today}.txt`, tick.naplo.map((l) => `02:00:00 ${l}\n`).join(''))
     if (w.bongeszo) file('ki/bongeszo/node_modules/@playwright/test/index.mjs', '')
     file('kapu.txt', w.kapu!)
+    file('ora.txt', w.ora!)
     file('nehez.lock', '')
     for (const f of ['msgs.txt', 'ran.txt']) rmSync(join(dir, f), { force: true })
     const before = read(ejFile)
     const cmd = ['bash', join(dir, 'scripts', 'szamla-kapu-ejjel.sh'), ...(tick.mod ? [tick.mod] : [])]
     const argv = tick.zar ? ['flock', join(dir, 'nehez.lock'), ...cmd] : cmd
-    const r = spawnSync(argv[0]!, argv.slice(1), { env: { ...env, SZAMLA_EJJEL_ORA: w.ora }, encoding: 'utf-8' })
+    const r = spawnSync(argv[0]!, argv.slice(1), { env: { ...env, SZAMLA_EJJEL_ORA: join(dir, 'ora.txt') }, encoding: 'utf-8' })
     const lines = r.stdout.trim().split('\n').map((l) => l.replace(/^\d{4}-\S+ \S+ /, ''))
     return {
       code: r.status,
@@ -187,19 +195,30 @@ describe('szamla-kapu-ejjel.sh', () => {
     })
   })
 
-  it('SZAMLA-EJJEL-MOZDULT: a red run under which the test moved or was deployed is no fault: not told, run again, and three runs are the most', () => {
+  it('SZAMLA-EJJEL-MOZDULT: a red run under which the test moved or was deployed is run again and its red step told; three runs are the most', () => {
     const [moves, again] = night({ kapu: 'moves' }, { kapu: 'green', files: BILLING })
     const [deploys, sameCommit] = night({ kapu: 'deploys' }, { kapu: 'green' })
+    const says = (r: ReturnType<typeof tick>) => ['Lepesek: 4.2 a sztorno. Miert', 'utolso probaja'].map((x) => r.msg.includes(x))
     const third = tick({ naplo: [`indult ${S}`, `mozdult ${S}`, `indult ${S}`, `foglalt ${S}`, `indult ${S}`, `mozdult ${S}`] })
     const fourth = tick({ naplo: [`indult ${S}`, `mozdult ${S}`, `indult ${S}`, `mozdult ${S}`, `indult ${S}`, `mozdult ${S}`] })
-    expect({ moves: brief(moves!), again: again!.ran, deploys: brief(deploys!), sameCommit: brief(sameCommit!), third: third.ran, fourth: brief(fourth) }, 'SZAMLA-EJJEL-MOZDULT').toEqual({
-      moves: { code: 0, ran: 1, told: false, added: [`indult ${S}`, `mozdult ${S}`] },
+    expect({ moves: brief(moves!), again: again!.ran, deploys: brief(deploys!), sameCommit: brief(sameCommit!), third: third.ran, fourth: brief(fourth), movesSays: says(moves!), deploysSays: says(deploys!) }, 'SZAMLA-EJJEL-MOZDULT').toEqual({
+      moves: { code: 0, ran: 1, told: true, added: [`indult ${S}`, `mozdult ${S}`] },
       again: 1,
-      deploys: { code: 0, ran: 1, told: false, added: [`indult ${S}`, `mozdult ${S}`] },
+      deploys: { code: 0, ran: 1, told: true, added: [`indult ${S}`, `mozdult ${S}`, `uzenve ${S}`] },
       sameCommit: { code: 0, ran: 1, told: false, added: [`indult ${S}`, `zold ${S}`] },
       third: 1,
+      movesSays: [true, false],
+      deploysSays: [true, true], // it ended after 05:00: no tick is left
       fourth: quiet,
     })
+  })
+
+  it('SZAMLA-EJJEL-HALOTT: a red run that leaves the API or the web without an answer stays red and is told; with a deployment running it moved', () => {
+    const red = { code: 1, ran: 1, told: true, added: [`indult ${S}`, `piros ${S}`, `uzenve ${S}`] }
+    expect(
+      { api: brief(tick({ kapu: 'api-dead' })), web: brief(tick({ kapu: 'web-dead' })), deploying: brief(tick({ kapu: 'dead-deploying' })) },
+      'SZAMLA-EJJEL-HALOTT',
+    ).toEqual({ api: red, web: red, deploying: { code: 0, ran: 1, told: true, added: [`indult ${S}`, `mozdult ${S}`] } })
   })
 
   it('SZAMLA-EJJEL-ZAR: a heavy lock that is not let go, or the gate\'s own lock taken: nothing ran, nothing told, the next tick tries', () => {
