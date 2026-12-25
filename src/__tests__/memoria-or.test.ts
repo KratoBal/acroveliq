@@ -7,9 +7,13 @@
 // blocking the others; a container at its own limit on a host with free memory seen as "plenty"; its file cache counted
 // as used; a second run working beside the first; an agent
 // lost from the list because its stop, or the diary, did not answer in time; a silent panel that ends the run.
+// And (2026-12-25, a jest froze the box): a panel stopped while a heavy run is there; an agent stopped before its own watcher
+// had a round, or never when the watcher is dead or did not manage; marveen's own run left alive; a stopped run, a stopped
+// agent or a lasting pressure without a Discord message, twice the same one, or one over the limits; a failed message lost;
+// a run longer than its limit; no minute line, or one file that grows for ever.
 import { describe, it, expect, afterAll } from 'vitest'
 import { spawn, spawnSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 
@@ -27,7 +31,7 @@ const TOKEN = 'test-token-not-a-secret'
 
 function tree(panes: Record<string, string>) {
   const dir = mkdtempSync(join(root, 'fa-'))
-  for (const d of ['scripts', 'store/tokens', 'panes', 'proc']) mkdirSync(join(dir, d), { recursive: true })
+  for (const d of ['scripts/lib', 'store/tokens', 'panes', 'proc']) mkdirSync(join(dir, d), { recursive: true })
   writeFileSync(join(dir, 'store/tokens/acrobot.token'), `${TOKEN}\n`)
   for (const [agent, pane] of Object.entries(panes)) writeFileSync(join(dir, 'panes', agent), pane)
   const put = (name: string, body: string) => {
@@ -36,6 +40,7 @@ function tree(panes: Record<string, string>) {
   }
   put('agent-pane.sh', `#!/usr/bin/env bash\n[ "$FAKE_SLOW" = "pane:$1" ] && exec sleep 5\n[ -f '${dir}/panes/'"$1" ] || exit 1\ncat '${dir}/panes/'"$1"\n`)
   put('daily-log.sh', `#!/usr/bin/env bash\n[ "$FAKE_SLOW" = daily ] && exec sleep 5\nprintf '%s|%s|%s\\n' "$1" "$2" "$3" >> '${dir}/daily.txt'\n`)
+  put('lib/send-discord.sh', `discord_bot_token() { echo bot; }\nsend_discord_message() { [ -f '${dir}/discord-down' ] && { echo down >&2; return 1; }; printf '%s|%s\\0' "$2" "$3" >> '${dir}/discord.txt'; echo 1; }\n`)
   // the fake API: records the call (argv and the header read from stdin); a stop takes the agent's panel away, a start
   // brings back an idle one; FAKE_CODE overrides the answer
   put(
@@ -45,7 +50,9 @@ function tree(panes: Record<string, string>) {
       `code="\${FAKE_CODE:-200}"\nif [ "$code" = 200 ]; then [ "$verb" = stop ] && rm -f '${dir}/panes/'"$agent"; [ "$verb" = start ] && printf '%s' '${IDLE}' > '${dir}/panes/'"$agent"; fi\n` +
       `[ "$FAKE_SLOW" = curl ] && exec sleep 5\nprintf '%s' "$code"\n`,
   )
-  const run = (o: { availMb: number; now: number; pswpin?: number; dry?: boolean; code?: string; cgroup?: { max: string; currentMb: number; fileMb: number }; slow?: 'pane:korall' | 'curl' | 'daily' }) => {
+  const run = (o: { availMb: number; now: number; pswpin?: number; dry?: boolean; code?: string; cgroup?: { max: string; currentMb: number; fileMb: number }; slow?: 'pane:korall' | 'curl' | 'daily'; procs?: Procs; limitS?: number; logBytes?: number }) => {
+    // without this file the guard would look at the real process table, and under the fake pressure stop this test run
+    writeFileSync(join(dir, 'procs.json'), JSON.stringify(o.procs ?? {}))
     const cg = join(dir, 'cgroup')
     rmSync(cg, { recursive: true, force: true })
     if (o.cgroup) {
@@ -66,6 +73,10 @@ function tree(panes: Record<string, string>) {
         MEMORIA_OR_NOW: String(o.now),
         MEMORIA_OR_CURL: join(dir, 'scripts', 'curl'),
         MEMORIA_OR_DRY_RUN: o.dry ? 'on' : '',
+        MEMORIA_OR_PROCS: join(dir, 'procs.json'),
+        MEMORIA_OR_RUN_LIMIT_S: String(o.limitS ?? 20),
+        MEMORIA_OR_NAPLO_BYTES: String(o.logBytes ?? ''),
+        ALERT_DISCORD_CHANNEL_ID: '42',
         MEMORIA_OR_PANE_WAIT_S: '0.7',
         MEMORIA_OR_API_WAIT_S: '0.7',
         FAKE_SLOW: o.slow ?? '',
@@ -80,8 +91,17 @@ function tree(panes: Record<string, string>) {
   const daily = () => (existsSync(join(dir, 'daily.txt')) ? readFileSync(join(dir, 'daily.txt'), 'utf-8').trim().split('\n') : [])
   const stopped = () => JSON.parse(readFileSync(join(dir, 'store/memoria-or.state'), 'utf-8')).stopped
   const setPane = (agent: string, pane: string) => writeFileSync(join(dir, 'panes', agent), pane)
-  return { dir, run, calls, verbs, daily, stopped, setPane }
+  const discord = () => (existsSync(join(dir, 'discord.txt')) ? readFileSync(join(dir, 'discord.txt'), 'utf-8').split('\0').filter(Boolean) : [])
+  // the agent's own watcher: its file, touched at `at`, with what it stopped
+  const setWatcher = (agent: string, at: number, events: object[] = []) => {
+    mkdirSync(join(dir, 'agents', agent), { recursive: true })
+    const file = join(dir, 'agents', agent, '.nehez-futas-or.json')
+    writeFileSync(file, JSON.stringify({ pid: 1, events }))
+    utimesSync(file, at, at)
+  }
+  return { dir, run, calls, verbs, daily, stopped, setPane, discord, setWatcher }
 }
+type Procs = { runs?: { agent: string | null; kind: string; mb: number }[]; own_pgids?: number[]; agents?: string[] }
 
 const T0 = 1_793_960_000
 
@@ -230,5 +250,122 @@ describe('memoria-or', () => {
       verbs: ['korall/stop'],
       stopped: ['korall'],
     })
+  })
+
+  const JEST = { agent: 'nautilus', kind: 'jest', mb: 3000 }
+
+  it('MEMORIA-OR-RUN-FIRST: with a heavy run about, no panel is stopped; its own watcher gets one round, then its agent is stopped although it works', () => {
+    const t = tree({ korall: IDLE, nautilus: BUSY })
+    const procs = { runs: [{ agent: 'murena', kind: 'tsc', mb: 700 }, JEST], agents: ['nautilus', 'murena'] }
+    t.setWatcher('nautilus', T0)
+    t.setWatcher('murena', T0)
+    const first = t.run({ availMb: 500, now: T0, procs })
+    expect({ verbs: t.verbs(), waits: first.stdout.includes('egy korig a sajat orere varok') }, 'MEMORIA-OR-RUN-FIRST-WAIT').toEqual({ verbs: [], waits: true })
+    t.setWatcher('nautilus', T0 + 60)
+    t.run({ availMb: 500, now: T0 + 60, procs })
+    expect({ verbs: t.verbs(), stopped: t.stopped() }, 'MEMORIA-OR-RUN-FIRST').toEqual({ verbs: ['nautilus/stop'], stopped: ['nautilus'] })
+    expect(t.discord(), 'MEMORIA-OR-RUN-FIRST-SAID').toHaveLength(1)
+    expect(t.discord()[0]).toMatch(/^42\|🟠 Memória-őr: Leállítottam nautilus ágenst munka közben, mert a nehéz futása \(jest, 3000 MB\) miatt 500 MB/)
+    // it comes back when the memory does
+    t.run({ availMb: 3000, now: T0 + 120 })
+    t.run({ availMb: 3000, now: T0 + 720 })
+    expect(t.verbs(), 'MEMORIA-OR-RUN-FIRST-BACK').toEqual(['nautilus/stop', 'nautilus/start'])
+  })
+
+  it('MEMORIA-OR-RUN-SMALL: a run too small to matter does not stand before the idle agents', () => {
+    const t = tree({ korall: IDLE })
+    t.run({ availMb: 500, now: T0, procs: { runs: [{ ...JEST, mb: 300 }], agents: [] } })
+    expect(t.verbs(), 'MEMORIA-OR-RUN-SMALL').toEqual(['korall/stop'])
+  })
+
+  it('MEMORIA-OR-WATCHER: an agent whose watcher is silent is named once, and beside a heavy run it is said on Discord and does not get the round', () => {
+    const t = tree({ nautilus: BUSY })
+    t.setWatcher('nautilus', T0 - 600)
+    t.setWatcher('murena', T0)
+    const calm = t.run({ availMb: 5000, now: T0, procs: { agents: ['nautilus', 'murena'] } })
+    expect({ said: calm.stdout.includes('elo memoria-or nelkul: nautilus\n'), discord: t.discord() }, 'MEMORIA-OR-WATCHER-NAMED').toEqual({ said: true, discord: [] })
+    t.setWatcher('murena', T0 + 60)
+    expect(t.run({ availMb: 5000, now: T0 + 60, procs: { agents: ['nautilus', 'murena'] } }).stdout, 'MEMORIA-OR-WATCHER-ONCE').toBe('')
+    t.run({ availMb: 500, now: T0 + 120, procs: { runs: [JEST], agents: ['nautilus'] } })
+    expect(t.verbs(), 'MEMORIA-OR-WATCHER-NO-ROUND').toEqual(['nautilus/stop'])
+    expect(t.discord().some((m) => m.includes('nautilus nehéz futása mellett nem él a saját memória-őre')), 'MEMORIA-OR-WATCHER-DISCORD').toBe(true)
+  })
+
+  it('MEMORIA-OR-EVENTS: what an agent\'s watcher stopped goes to Discord once, within the limits; only known words of the agent\'s file go out', () => {
+    const t = tree({})
+    const ev = (id: number, more: object = {}) => ({ id, why: 'nyomas', kind: 'jest', mb: 1802, free_mb: 900, done: true, ...more })
+    t.setWatcher('nautilus', T0, [ev(T0 - 9000), ev(T0 - 5)])
+    t.run({ availMb: 5000, now: T0, procs: { agents: ['nautilus'] } })
+    t.run({ availMb: 5000, now: T0 + 60, procs: { agents: ['nautilus'] } })
+    expect(t.discord(), 'MEMORIA-OR-EVENTS').toEqual(['42|🟠 Memória-őr: Leállítottam nautilus nehéz futását (jest, 1802 MB). A flotta konténerében 900 MB szabad memória maradt.'])
+    // two more inside five minutes wait, and then go out in one message
+    t.setWatcher('nautilus', T0 + 60, [ev(T0 - 5), ev(T0 + 70, { kind: '@everyone <x>', mb: 'sok' }), ev(T0 + 80, { why: 'arva', done: false })])
+    t.run({ availMb: 5000, now: T0 + 120, procs: { agents: ['nautilus'] } })
+    expect(t.discord(), 'MEMORIA-OR-EVENTS-GAP').toHaveLength(1)
+    t.run({ availMb: 5000, now: T0 + 360, procs: { agents: ['nautilus'] } })
+    expect(t.discord().slice(1), 'MEMORIA-OR-EVENTS-TOGETHER').toEqual([
+      '42|🟠 Memória-őr: Leállítottam nautilus nehéz futását (futás, ? MB). A flotta konténerében 900 MB szabad memória maradt.\n' +
+        'Leállítottam nautilus nehéz futását (jest, 1802 MB). nautilus már nem futott, de a futása ottmaradt. Nem halt meg minden folyamata, kézi ellenőrzés kell.',
+    ])
+    expect(t.discord().join(''), 'MEMORIA-OR-EVENTS-DASH').not.toMatch(/—|–| -- /)
+  })
+
+  it('MEMORIA-OR-ALERT-LIMITS: a message that did not get through is sent again; at most ten a day, and the last one says so', () => {
+    const t = tree({})
+    const ev = (id: number) => ({ id, why: 'nyomas', kind: 'tsc', mb: 900, free_mb: 800, done: true })
+    writeFileSync(join(t.dir, 'discord-down'), '')
+    t.setWatcher('murena', T0, [ev(T0)])
+    const out = t.run({ availMb: 5000, now: T0 })
+    expect({ sent: t.discord().length, said: out.stdout.includes('tried again next minute') }, 'MEMORIA-OR-ALERT-FAILED').toEqual({ sent: 0, said: true })
+    rmSync(join(t.dir, 'discord-down'))
+    t.run({ availMb: 5000, now: T0 + 60 })
+    expect(t.discord(), 'MEMORIA-OR-ALERT-AGAIN').toHaveLength(1)
+    for (let i = 1; i <= 12; i++) {
+      t.setWatcher('murena', T0, [ev(T0 + i * 600)])
+      t.run({ availMb: 5000, now: T0 + i * 600 })
+    }
+    expect({ sent: t.discord().length, last: t.discord().at(-1)!.endsWith('Erről ma több üzenetet nem küldök, a többi a naplóban van.') }, 'MEMORIA-OR-ALERT-DAY').toEqual({ sent: 10, last: true })
+  }, 30_000)
+
+  it('MEMORIA-OR-LASTING: pressure with nothing to stop is said after three minutes, then not again for an hour', () => {
+    const t = tree({ korall: BUSY })
+    for (let i = 0; i < 2; i++) t.run({ availMb: 500, now: T0 + i * 60 })
+    expect(t.discord(), 'MEMORIA-OR-LASTING-EARLY').toEqual([])
+    for (let i = 2; i < 6; i++) t.run({ availMb: 500, now: T0 + i * 60 })
+    expect(t.discord().map((m) => m.slice(0, 65)), 'MEMORIA-OR-LASTING').toEqual(['42|🟠 Memória-őr: Fogy a flotta memóriája: 3 perce tart, most 500'])
+  })
+
+  it('MEMORIA-OR-OWN-RUN: the main agent\'s own heavy run is stopped here, script and all', async () => {
+    const t = tree({ korall: IDLE })
+    const at = join(t.dir, 'jest.js')
+    writeFileSync(at, 'const b = Buffer.alloc(600 * 1048576, 1); console.log("kesz", b.length); setInterval(() => {}, 1000)')
+    const child = spawn('bash', ['-c', `node '${at}'; sleep 60`], { detached: true, stdio: ['ignore', 'pipe', 'ignore'] })
+    await new Promise((done) => child.stdout!.once('data', done))
+    const ended = new Promise((done) => child.once('exit', done))
+    t.run({ availMb: 500, now: T0, procs: { own_pgids: [child.pid!] } })
+    await ended
+    expect({ verbs: t.verbs(), said: t.discord().length, whose: t.discord()[0]!.includes('a fő ágens nehéz futását (jest, ') }, 'MEMORIA-OR-OWN-RUN').toEqual({ verbs: [], said: 1, whose: true })
+  }, 20_000)
+
+  it('MEMORIA-OR-TIME-LIMIT: silent panels do not carry a run over its limit, and the next run asks them last', () => {
+    const t = tree({ korall: IDLE, polip: IDLE })
+    const from = Date.now()
+    t.run({ availMb: 500, now: T0, slow: 'pane:korall', limitS: 1 })
+    expect(Date.now() - from, 'MEMORIA-OR-TIME-LIMIT').toBeLessThan(3000)
+    expect(t.verbs(), 'MEMORIA-OR-TIME-LIMIT-NONE').toEqual([])
+    t.run({ availMb: 500, now: T0 + 60, slow: 'pane:korall', limitS: 1 })
+    expect(t.verbs(), 'MEMORIA-OR-ASKED-LAST').toEqual(['polip/stop'])
+  })
+
+  it('MEMORIA-OR-MINUTE-LINE: one line a minute, calm or not, and the file is turned over at its size', () => {
+    const t = tree({})
+    const log = join(t.dir, 'store/memoria-naplo.log')
+    t.run({ availMb: 5000, now: T0, cgroup: { max: String(8 * 1024 ** 3), currentMb: 6000, fileMb: 0 } })
+    t.run({ availMb: 500, now: T0 + 60 })
+    const lines = readFileSync(log, 'utf-8').trim().split('\n')
+    expect(lines, 'MEMORIA-OR-MINUTE-LINE').toHaveLength(2)
+    expect(lines[0]).toMatch(/szabad 2192 MB \(a kontener szabad memoriaja\) \| gep szabad 5000 MB \| kontener 6000\/8192 MB/)
+    t.run({ availMb: 5000, now: T0 + 120, logBytes: 10 })
+    expect({ now: readFileSync(log, 'utf-8').trim().split('\n').length, old: statSync(`${log}.1`).size > 0 }, 'MEMORIA-OR-MINUTE-TURN').toEqual({ now: 1, old: true })
   })
 })
