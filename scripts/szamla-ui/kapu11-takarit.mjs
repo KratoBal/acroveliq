@@ -6,15 +6,20 @@ import { api, apiLogin } from "./kozos.mjs";
 
 export async function takarit() {
   const rows = [];
+  // every page is read before the first write (a write moves a row to another page), and a list that cannot be read is an error, not "none"
   for (const own of ["Kapu11", "Kapu21"]) {
-    const found = await api("GET", `/customers?search=${encodeURIComponent(own)}&status=ALL&pageSize=100`);
-    rows.push(...(found.body?.items ?? found.body?.data ?? []).filter((r) => (r.displayName ?? "").startsWith(own)));
+    for (let page = 1, pages = 1; page <= pages; page++) {
+      const found = await api("GET", `/customers?search=${encodeURIComponent(own)}&status=ALL&pageSize=100&page=${page}`);
+      pages = found.body?.pagination?.totalPages;
+      if (found.status !== 200 || !Array.isArray(found.body?.items) || typeof pages !== "number") throw new Error(`the list of the gate's partners: HTTP ${found.status}`);
+      rows.push(...found.body.items.filter((r) => (r.displayName ?? "").startsWith(own)));
+    }
   }
   let cleared = 0;
   let failed = 0;
-  for (const row of rows) {
+  for (const row of rows.filter((r) => r.taxNumber)) {
     const full = (await api("GET", `/customers/${row.id}`)).body;
-    if (!full?.taxNumber) continue;
+    if (!full?.taxNumber) { failed++; continue; }
     const r = await api("PATCH", `/customers/${row.id}`, { taxNumber: null, expectedUpdatedAt: full.updatedAt });
     if (r.status >= 200 && r.status < 300) cleared++;
     else failed++;

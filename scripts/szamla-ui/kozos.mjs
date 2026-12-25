@@ -1,6 +1,41 @@
-// Shared parts of the billing UI gate (barracuda, acrobot 75141): TEST OS only, the smoke admin, Playwright from nautilus's install.
+// Shared parts of the billing UI gate (barracuda, acrobot 75141): TEST OS only, the smoke admin, the pinned browser.
 // The password is read from its file and is never printed or written anywhere.
+import { spawn } from "node:child_process";
 import { readFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { dirname, isAbsolute } from "node:path";
+import { fileURLToPath } from "node:url";
+
+// WHERE A RUN WRITES (SZAMLA_KAPU_KI: the page, futasok/, step 20's stock file) AND WHICH BROWSER IT USES (SZAMLA_KAPU_BONGESZO). The night
+// run gives marveen's own folders under store/; the release believes only the page there. Without them: barracuda's folder, for a run by hand.
+const folder = (name, fallback) => {
+  const dir = process.env[name] || fallback;
+  if (!isAbsolute(dir)) throw new Error(`${name}: an absolute path is needed`);
+  return dir.replace(/\/+$/, "");
+};
+export const OUT_ROOT = folder("SZAMLA_KAPU_KI", "/home/marveen/marveen/agents/barracuda/szamla-ui");
+export const BROWSER_ROOT = folder("SZAMLA_KAPU_BONGESZO", "/home/marveen/marveen/agents/nautilus/szamla-kapu-bongeszo");
+/** The folder of one run's pictures. The name starts with the run's stamp: futasok-takarit.mjs reads its age from it. */
+export const runDir = (name) => `${OUT_ROOT}/futasok/${name}`;
+/** 20261225T165420, UTC. */
+export const newStamp = (at = new Date()) => at.toISOString().replace(/[-:]/g, "").slice(0, 15);
+/** 261225165420: the run's mark in test names, addresses and references. With the day: two runs at the same time of two days differ. */
+export const seedOf = (stamp) => stamp.slice(2).replace("T", "");
+
+export const LOCK_TAKEN = 75;
+/**
+ * ONE GATE AT A TIME, whoever starts it: goes on only while holding the lock, else exits with 75 having touched nothing (the page too).
+ * Node has no flock, so the process starts itself again under flock(1). The lock is on the repo's folder and not on a file: everyone can read
+ * that, and nobody has to create anything. `-F`: flock becomes the gate itself, so a signal reaches it and its end frees the lock.
+ */
+export async function holdLock(dir = "/home/marveen/marveen/scripts/szamla-ui") {
+  const on = existsSync(dir) ? dir : dirname(fileURLToPath(import.meta.url));
+  if (process.env.SZAMLA_KAPU_ZAR === on) return;
+  const child = spawn("flock", ["-F", "-n", "-E", String(LOCK_TAKEN), on, process.execPath, ...process.execArgv, ...process.argv.slice(1)], { stdio: "inherit", env: { ...process.env, SZAMLA_KAPU_ZAR: on } });
+  for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(signal, () => child.kill(signal));
+  const code = await new Promise((resolve, reject) => { child.on("error", reject); child.on("exit", (c) => resolve(c ?? 1)); });
+  if (code === LOCK_TAKEN) console.log(`fut egy másik kapu (${on}): ez nem indult el, a lap érintetlen`);
+  process.exit(code);
+}
 
 export const API = "https://api-staging.acropora.hu";
 export const WEB = "https://staging.acropora.hu";
@@ -35,11 +70,11 @@ export async function apiUpload(path, fileName, buffer) {
 }
 
 export async function browser() {
-  const PW = "/home/marveen/marveen/agents/nautilus/acropora-os/apps/web/node_modules/@playwright/test/index.mjs";
-  const LIBS = "/home/marveen/marveen/agents/nautilus/caparium-pg/libs/root/usr/lib/x86_64-linux-gnu";
-  process.env.PLAYWRIGHT_BROWSERS_PATH ??= "/home/marveen/marveen/agents/nautilus/pw-browsers";
-  if (existsSync(LIBS)) process.env.LD_LIBRARY_PATH = [LIBS, `${LIBS}/nss`, process.env.LD_LIBRARY_PATH].filter(Boolean).join(":");
-  const { chromium } = await import(PW);
+  // Playwright and its browser belong together: both from the one pinned folder, whatever the environment says
+  const LIBS = `${BROWSER_ROOT}/libs`;
+  process.env.PLAYWRIGHT_BROWSERS_PATH = `${BROWSER_ROOT}/browsers`;
+  process.env.LD_LIBRARY_PATH = [LIBS, `${LIBS}/nss`, process.env.LD_LIBRARY_PATH].filter(Boolean).join(":");
+  const { chromium } = await import(`${BROWSER_ROOT}/node_modules/@playwright/test/index.mjs`);
   const b = await chromium.launch();
   const page = await b.newPage({ viewport: { width: 1440, height: 900 } });
   page.setDefaultTimeout(20000);

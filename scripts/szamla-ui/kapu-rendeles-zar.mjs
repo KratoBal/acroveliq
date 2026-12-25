@@ -1,5 +1,6 @@
 // Gate housekeeping (acrobot 82034): the gate's OWN earlier test orders (steps 11 and 17) on the TEST OS go to "Sikertelenül lezárt",
 // WITHOUT notifying the buyer. The webshop cancels the order first, so its stock reservation is freed. There is no way back.
+// Every full gate run starts with it; its failure is a line of the run, never a red one.
 //   node kapu-rendeles-zar.mjs            only lists what it would close
 //   node kapu-rendeles-zar.mjs --egy      closes ONE (the oldest) and reads it back
 //   node kapu-rendeles-zar.mjs --mind     closes all of them
@@ -9,7 +10,8 @@ import { api, apiLogin, API, WEB } from "./kozos.mjs";
 
 const TEST_API = "https://api-staging.acropora.hu";
 const TEST_WEB = "https://staging.acropora.hu";
-const OWN = /^(?:kapu11a|kapu11b|kapu17)\.\d{6}@example\.test$/;
+// the mark is a time (orders before 2026-12-26) or a day and a time (seedOf in kozos.mjs)
+export const OWN = /^(?:kapu11a|kapu11b|kapu17)\.(?:\d{6}|\d{12})@example\.test$/;
 const ENDED = new Set(["closed", "closed_unsuccessfully"]);
 const MIN_AGE_MS = 3 * 3600000;
 

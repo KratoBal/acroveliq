@@ -3,9 +3,9 @@
 //   node lepes15.mjs
 // Refuses to write unless the issuer is the stub, the UNAS stock worker is off and UNAS writing is blocked. The stock goes back at the end.
 import { writeFileSync } from "node:fs";
-import { browser, run, api, apiLogin, WEB } from "./kozos.mjs";
+import { browser, run, runDir, newStamp, seedOf, api, apiLogin, WEB } from "./kozos.mjs";
 const P1 = "teszt0002", PKG = "FaunamarinColorsPack250", VEVO = "Teszt Elek";
-const stamp = new Date().toISOString().replace(/[-:]/g, "").slice(0, 15), OUT = `/home/marveen/marveen/agents/barracuda/szamla-ui/futasok/${stamp}-15`;
+const stamp = newStamp(), OUT = runDir(`${stamp}-15`);
 const { shot, check, finish } = run(OUT), sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const must = (r, what) => { if (r.status >= 300) throw new Error(`${what}: ${r.status} ${JSON.stringify(r.body).slice(0, 300)}`); return r.body; };
 async function product(sku) {
@@ -73,7 +73,7 @@ try {
   // B) a plain invoice with the package
   const today = new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Budapest" }).format(new Date());
   const line = (p) => ({ productId: p.d.id, variantId: p.v.id, description: p.d.name.slice(0, 400), quantity: "1", unit: p.v.unit ?? "db", unitNet: (price(p) / (1 + Number(p.v.vatRate) / 100)).toFixed(2), vatRatePercent: String(Number(p.v.vatRate)), discountPercent: null, comment: null });
-  const draft = must(await api("POST", "/billing/documents", { documentType: "INVOICE", invoiceFormat: "PAPER", customerId: doc.customer.id, fulfillmentDate: today, dueDate: today, paymentMethod: "Készpénz", currency: "HUF", language: "hu", reference: `KAPU15-${stamp.slice(-6)}`, note: null, sourceType: null, sourceId: null, lines: [line(p1), line(pkg)] }), "draft");
+  const draft = must(await api("POST", "/billing/documents", { documentType: "INVOICE", invoiceFormat: "PAPER", customerId: doc.customer.id, fulfillmentDate: today, dueDate: today, paymentMethod: "Készpénz", currency: "HUF", language: "hu", reference: `KAPU15-${seedOf(stamp)}`, note: null, sourceType: null, sourceId: null, lines: [line(p1), line(pkg)] }), "draft");
   const current = must(await api("GET", `/billing/documents/${draft.id}`), "draft read"), s0 = must(await api("GET", `/billing/documents/${draft.id}/issue-summary`), "summary"), s = s0.summary ?? s0;
   const issue = () => api("POST", `/billing/documents/${draft.id}/issue`, { expectedUpdatedAt: current.updatedAt, issueDate: s.issueDate, fulfillmentDate: s.fulfillmentDate, dueDate: s.dueDate, fingerprint: s.fingerprint, otherWorkConfirmed: true });
   await expectMove("15.6 a sima számla (1 termék + 1 csomag) egyszer viszi le a terméket és az összetevőket (#3655)", -1, async () => must(await issue(), "issue"));

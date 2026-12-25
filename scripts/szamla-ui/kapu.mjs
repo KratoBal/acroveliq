@@ -3,23 +3,38 @@
 // Minden lépés ÁLLÍTÁSSAL (szám, felirat, gomb), és képpel. Kimenet: ZOLD/PIROS (exit 0/1) és egy kép-mappa.
 // Használat: node kapu.mjs [lepesek, pl. 1,2,3,4] ; alapból minden kész lépés.
 // A kiállítás a teszt OS-en a Számlázz.hu TESZT-fiókjára megy (acrobot 75141 engedélye); papír alapú, hogy levél ne menjen ki.
-import { browser, run, api, apiLogin, WEB } from "./kozos.mjs";
+// Egyszerre egy kapu fut: ha a zár foglalt, 75-ös kóddal kilép, és semmihez nem nyúl.
+import { browser, run, runDir, newStamp, seedOf, holdLock, api, apiLogin, WEB } from "./kozos.mjs";
 import { FULL, endPage, isFull, startPage, writeEnd, writePage } from "./kapu-lap.mjs";
+import { zarKorabbiakat } from "./kapu-rendeles-zar.mjs";
+import { takaritFutasok } from "./futasok-takarit.mjs";
 
+await holdLock();
 const VEVO = { id: "cmuwjklzn0004ry07ewrfc8qt", nev: "Teszt Elek" };
-const stamp = new Date().toISOString().replace(/[-:]/g, "").slice(0, 15);
-const OUT = `/home/marveen/marveen/agents/barracuda/szamla-ui/futasok/${stamp}`;
+const stamp = newStamp(), seed = seedOf(stamp);
+const OUT = runDir(stamp);
 const want = (process.argv[2] ?? FULL.join(",")).split(",").map(Number);
 const { shot, check, finish, results } = run(OUT);
 // utolso-kapu.json: only a full run writes it, and first of all it takes the old result off (kapu-lap.mjs)
 const startedAt = new Date().toISOString(), full = isFull(want);
-if (full) writePage(startPage(startedAt));
+if (full) writePage(startPage(startedAt, OUT));
 // a number from a field or a printed amount: "7 620 Ft", "166,67", "166.6667", "-1 121 819 Ft"
 const ft = (s) => Number(String(s ?? "").replace(/[^\d,.-]/g, "").replace(",", "."));
 
 await apiLogin();
 const health = await api("GET", "/health");
 console.log(`teszt OS commit ${health.body?.application?.commit ?? "?"}`);
+// Housekeeping before a full run: the gate's own earlier orders closed, the old pictures deleted. It says nothing about billing, so what
+// fails here is a line of its own and never makes the gate red.
+if (full) {
+  try {
+    const z = await zarKorabbiakat({ mode: "all" });
+    console.log(`TAKARÍTÁS: korábbi saját rendelés lezárva: ${z.closed.length}, nem sikerült: ${z.failed.length}${z.failed.length ? " (" + z.failed.join("; ").slice(0, 500) + ")" : ""}`);
+  } catch (e) { console.log(`TAKARÍTÁS: a korábbi rendelések lezárása elmaradt: ${e.message}`); }
+  try {
+    console.log(`TAKARÍTÁS: 14 napnál régebbi képmappa törölve: ${takaritFutasok()}`);
+  } catch (e) { console.log(`TAKARÍTÁS: a régi képek törlése elmaradt: ${e.message}`); }
+}
 const { b, page } = await browser();
 
 async function newInvoice() {
@@ -155,6 +170,19 @@ async function finalDraft(adv, step) {
   return id;
 }
 
+/** The advance a step leaves open is cancelled at its end: the issue window names only the customer's newest five open advances, so leftovers
+ *  of several runs on one day pushed the step's own one out (6.2). */
+async function stornoAdvance(label, id) {
+  const r = id ? await api("POST", `/billing/documents/${id}/storno`, { reason: "Kapu takaritas" }) : { status: 0 };
+  let c = null;
+  for (let i = 0; id && r.status < 300 && i < 15; i++) {
+    c = (await api("GET", `/billing/documents/${id}`)).body?.cancellation;
+    if (c?.state === "ISSUED") break;
+    await page.waitForTimeout(2000);
+  }
+  check(label, c?.state === "ISSUED", `HTTP ${r.status}, sztornó ${c?.stornoNumber ?? c?.state ?? "nincs"}${r.status >= 300 ? ": " + String(r.body?.message ?? "").slice(0, 160) : ""}`);
+}
+
 // Setup for (6) through the API (not the UI under test): an issued proforma and its issued advance, no final invoice.
 async function openAdvanceViaApi(ref, customerId = VEVO.id) {
   const today = new Date().toISOString().slice(0, 10);
@@ -230,7 +258,7 @@ try {
   // (3) LÁNC: díjbekérő kiállítása -> előlegszámla belőle -> végszámla az előlegből: levonó sor, fizetendő, előnézet, kiállítás
   // (4) a végszámla sztornója a részleteken -> az előleg lapján újra "Végszámla készítése" -> új vázlat -> kiállítás
   if (want.includes(3) || want.includes(4)) {
-    const ref = `KAPU-${stamp.slice(-6)}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
+    const ref = `KAPU-${seed}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
     // 3.1 proforma, 1 x 100 000 Ft net at 27%
     await newInvoice();
     await page.getByLabel("Díjbekérő", { exact: true }).check();
@@ -381,7 +409,7 @@ try {
   // (6) SIMA SZÁMLA UGYANARRA A MUNKÁRA (L6, #3533) és MÁS MUNKÁRA (lágy jelzés, #3539).
   // Előkészítés az API-n (nem a vizsgált felület): egy kiállított díjbekérő és előleg, végszámla nélkül.
   if (want.includes(6)) {
-    const ref6 = `KAPU6-${stamp.slice(-6)}`;
+    const ref6 = `KAPU6-${seed}`;
     // 6.1 same reference: refused. The draft first, so the advance is made for the customer the UI actually picked (names repeat).
     await newInvoice();
     await page.getByLabel("Papír alapú").check();
@@ -423,6 +451,7 @@ try {
     check("6.2 más munkára az ablak megnevezi a nyitott előleget, és a Kiállítom csak a pipa után él (#3539)", text.includes(adv6?.number ?? "???") && offBefore && onAfter, `előleg a szövegben: ${text.includes(adv6?.number ?? "???")}, pipa: ${hasTick}, előtte tiltva: ${offBefore}, utána él: ${onAfter}`);
     await shot(page, "6-lagy-jelzes");
     await dialog.getByRole("button", { name: "Mégsem" }).click().catch(() => undefined);
+    await stornoAdvance("6.3 a lépés nyitott előlege a végén sztornózva", adv6?.id);
   }
 
   // (8) KIFIZETÉS RÖGZÍTÉSE FRISSEN KIÁLLÍTOTT SZÁMLÁN (#3543, E-CRPR-2026-39): a Számlázz.hu adata még nem érkezett meg, a
@@ -432,7 +461,7 @@ try {
     await newInvoice();
     await page.getByLabel("Papír alapú").check();
     await pickCustomer();
-    await page.getByLabel("Hivatkozási szám").fill(`KAPU8-${stamp.slice(-6)}`);
+    await page.getByLabel("Hivatkozási szám").fill(`KAPU8-${seed}`);
     await customLine("Kapu8 tétel", "1", "1000");
     await prepareDraft();
     const inv8 = await issueHere("számla-8", { otherWork: true });
@@ -474,7 +503,7 @@ try {
   // teszt-fiókos előlegen: a fejléc megvan, a mondat nincs). Álszámlázón (TESZT- szám) a PDF minta, ott a sor KÖRNYEZET-piros.
   if (want.includes(9) || want.includes(10)) {
     const { pdfHas } = await import("./pdf-szoveg.mjs");
-    const ref9 = `KAPU9-${stamp.slice(-6)}`;
+    const ref9 = `KAPU9-${seed}`;
     await newInvoice();
     await page.getByLabel("Díjbekérő", { exact: true }).check();
     await pickCustomer();
@@ -506,6 +535,7 @@ try {
     }
     await page.goto(`${WEB}/penzugy/szamlazas/${adv9.id}`, { waitUntil: "domcontentloaded" });
     await shot(page, "9-eloleg-kiallitva");
+    await stornoAdvance("9.4 a lépés nyitott előlege a végén sztornózva", adv9.id);
   }
 
   // (11) WEBSHOP-RENDELÉSBŐL SZÁMLA: üres című OS-partner az adószámra (Balázs #210, acrobot 75977); lepes11.mjs
@@ -517,7 +547,7 @@ try {
   if (want.includes(16)) {
     if (!want.includes(11)) throw new Error("a 16. lépés a 11. lépés rendelésén fut: 11,16");
     const { lepes16 } = await import("./lepes16.mjs");
-    await lepes16({ page, check, shot, company: `Kapu11A Kft ${stamp.slice(-6)}` });
+    await lepes16({ page, check, shot, company: `Kapu11A Kft ${seed}` });
   }
   // (17) EGY NYOMÁS, EGY LEVÉL (#3675): a díjbekérő kiküldése a rendelés lapjáról, a teszt-gyűjtőben számolva; lepes17.mjs
   if (want.includes(17)) {
@@ -702,7 +732,7 @@ await b.close();
 const code = finish();
 if (full) {
   const after = await api("GET", "/health").catch(() => null);
-  const last = endPage({ startedAt, finishedAt: new Date().toISOString(), commitBefore: health.body?.application?.commit, commitAfter: after?.body?.application?.commit, results });
+  const last = endPage({ startedAt, finishedAt: new Date().toISOString(), folder: OUT, commitBefore: health.body?.application?.commit, commitAfter: after?.body?.application?.commit, results });
   const written = writeEnd(last);
   console.log(`utolso-kapu.json: ${written ? `green ${last.green}` : "NEM íródott, közben újabb teljes futás indult"}${last.reasons.length ? "; " + last.reasons.join("; ") : ""}`);
 }

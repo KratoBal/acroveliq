@@ -2,10 +2,18 @@
 
 A TESZT OS-en a felületen kattint végig, ahogy Luca és Balázs. Minden lépés állítással (szám a mezőből és az összesítőből, felirat, gomb, és visszaolvasás az API-ból), és képpel.
 
-    node /home/marveen/marveen/agents/barracuda/szamla-ui/kapu.mjs            # minden lépés (1-14, 16, 17, 20)
-    node /home/marveen/marveen/agents/barracuda/szamla-ui/kapu.mjs 3,4        # csak a lánc és a sztornó
+    node /home/marveen/marveen/scripts/szamla-ui/kapu.mjs            # minden lépés (1-14, 16, 17, 20)
+    node /home/marveen/marveen/scripts/szamla-ui/kapu.mjs 3,4        # csak a lánc és a sztornó
 
 Kimenet: soronként OK/FAIL, a végén ZOLD vagy PIROS (kilépési kód 0 vagy 1). Képek és eredmeny.json: `futasok/<UTC idő>/`.
+
+**Hová ír, és mivel fut.** `SZAMLA_KAPU_KI`: a mappa, ahová a lap, a `futasok/` és a 20. lépés készletfájlja kerül. `SZAMLA_KAPU_BONGESZO`: a rögzített Playwright, böngésző és pdfjs mappája. Mindkettő teljes út. Nélkülük a kapu barracuda mappájába ír (`agents/barracuda/szamla-ui`), és nautilus rögzített böngészőjét használja; az éjszakai futás marveen saját mappáit adja meg, a kiadás csak az ottani lapnak hisz.
+
+**Egyszerre egy kapu fut.** Ha a zár foglalt, a `kapu.mjs` 75-ös kóddal kilép, és semmihez nem nyúl, a laphoz sem. A zár a repó `scripts/szamla-ui` mappáján van (`flock`), ezért más mappából és más felhasználóval indított kapura is érvényes. A külön futó lépésekre (15, 18, 19, 21) nem.
+
+**Takarítás a teljes futás elején** (acrobot 82027, 82034): a 11. és a 17. lépés korábbi, nyitott rendeléseinek lezárása a vevő értesítése nélkül (`kapu-rendeles-zar.mjs`), és a 14 napnál régebbi képek törlése (`futasok-takarit.mjs`). Ha nem sikerül, egy `TAKARÍTÁS:` sor mondja ki, a kaput nem teszi pirossá. A 6. és a 9. lépés a saját nyitott előlegét a végén sztornózza; ez viszont állítás (6.3, 9.4), mert az előleg sztornóját más lépés nem méri.
+
+**A futás jele** (cégnevekben, címekben, hivatkozásokban) nap és idő: `261225165420`. A 2026-12-26 előtti rendeléseken csak idő van, a minták azt is ismerik.
 
 **Kiadási kapu (acrobot 75141):** számlázást érintő éles kiadás csak zöld futás után. A PIROS sor neve megmondja, mi hibás.
 
@@ -18,6 +26,7 @@ Az éles kiadás ebből tudja, lefutott-e a teljes kapu. A szabályai a `kapu-la
 - Csak a teljes futás írja. Részfutás (`kapu.mjs 11,16`) és az előnézet nélküli futás (`KAPU_ELONEZET_NELKUL`) nem nyúl hozzá.
 - Induláskor `green: false` kerül rá, így félbeszakadt futás után sem marad rajta régi zöld.
 - A `kapu.mjs` kilépési kódja a 9.3 miatt zöld lapnál is 1.
+- A `folder` a futás képmappája.
 
 ## Lépések
 
@@ -41,7 +50,7 @@ Az éles kiadás ebből tudja, lefutott-e a teljes kapu. A szabályai a `kapu-la
 | 17 | egy nyomás, egy levél (#3675), lepes17.mjs: saját előre utalásos teszt-rendelés MPL házhozszállítással (döntés szerint előre utalás csak MPL-nél választható, acrobot 81628); díjbekérő kiküldése, újraküldés elveszett válasszal, ismételt nyomás, szándékos újraküldés, régi állapotú lap | a levelek száma a teszt OS levélgyűjtőjéből, a díjbekérő PDF-nevére: 1, +1, +0, +1, +0 (409); végig egy díjbekérő. Kalibrálva (2026-12-25, 6ca6c2cd): `lepes17.mjs --kalibral` a kulcs nélkül küld, ahogy a #3675 előtti lap, és pontosan a 17.3 és a 17.5 piros. NEM méri: a „nem tudjuk, kiment-e” ágat (#3677, #3683) és a sikertelen küldést (#3678), mert a gyűjtő mindig válaszol. Futásonként 3 levél megy a gyűjtőbe, @example.test címre |
 | 18 | KÜLÖN fut, 2026-12-25, 676457bb: #332 5/5, #333 6/6, #345 2/3 (a 18.8 piros: a szerver a partner-eltérés miatt utasított el, a negatív összeg szabályáig nem jutott; azt a szerver tesztje méri) (lepes18.mjs fedezett / visszairt / negativ order_...): ajándékkártyával fedezett rendelés számlája (#3720, #3722, #3724), és negatív végösszegű rendelés (#3723) | a fájl feje írja le; a fedezett és a visszairt elhasználja a rendelést. NINCS KALIBRÁLVA. NEM méri a kimenő XML „fizetve” jelölését |
 | 19 | KÜLÖN fut, 2026-12-25, 676457bb: 5/5 a #327-en; a 19.3 a futás után került a sztornó mögé, abban a formában külön hívással mérve (lepes19.mjs order_...): számlázott, majd a Medusa adminban lemondott rendelés (#3731) | nem kínál státuszt, csomagot, új számlát; a szerver a státuszt és az új számlát 409-cel elutasítja; a számla sztornózható. A csomag tiltását csak a lapon nézi. NINCS KALIBRÁLVA. Elhasználja a rendelést. Menete: a kapu után a 16. lépés Kapu11A rendelését acrobot lemondja a teszt Medusa adminban, és azon kell lefuttatni. Legutóbb 2026-12-25, ed0c0fe2, #361: 5/5 |
-| 20 | a teljes kapu utolsó lépése (acrobot 81688), külön is fut; első futás 2026-12-25, 676457bb: 20/20 (lepes20.mjs): pénztári visszavétel és az eladás számlája (#3666, #3671) | részleges visszavétel, sérült darab, a visszajáró pénz és a napi összesítő; a számlán csak a megtartott áru; elveszett válasz után egyszer rögzül; a visszavétel előtti számla sztornót kér; a végén minden visszajön. A készletet visszaállítja. NINCS KALIBRÁLVA. NEM méri: régi eladások (csak egyben vehető vissza), pontok, két pénztár egyszerre |
+| 20 | a teljes kapu utolsó lépése (acrobot 81688), külön is fut; első futás 2026-12-25, 676457bb: 20/20 (lepes20.mjs): pénztári visszavétel és az eladás számlája (#3666, #3671) | részleges visszavétel, sérült darab, a visszajáró pénz és a napi összesítő; a számlán csak a megtartott áru; elveszett válasz után egyszer rögzül; a visszavétel előtti számla sztornót kér; a végén minden visszajön. A készletet visszaállítja; ha a futás közben megszakad, a következő futás teszi vissza a `keszlet-fuggo.json` fájlból (ha a teszt OS közben új adatmásolatot kapott, ezt a fájlt kézzel törölni kell). NINCS KALIBRÁLVA. NEM méri: régi eladások (csak egyben vehető vissza), pontok, két pénztár egyszerre |
 | 21 | KÜLÖN fut (lepes21.mjs order_...), mert előtte acrobot lemondja a rendelést a teszt Medusa adminban: lemondott, átutalással fizetett rendelés pénze (#3737, #3738). A rendelést a `lepes21-elokeszit.mjs` csinálja: előre utalás MPL-lel, díjbekérő (egy levél a teszt-gyűjtőbe), beérkezés rögzítve. A `--csak-olvas` semmit nem rögzít, bármelyik rendelésen futhat | a lapon „Visszautalandó: X” a beérkezett összeggel, „Visszatérítve” sem a lapon, sem a listán; más összeg 409; rögzítés után összeg, nap, név, és a lap nem kér újabb utalást; a második hívás (más nappal) az első rögzítést adja; egy „Visszautalás rögzítve” sor az Előzményekben; a kártyás lemondott rendelésen (#31) a „Visszatérítve” megmarad. Kalibrálva az olvasó rész (2026-12-25, 9ec76741, a #3738 előtt, a #315-ön): pontosan a 21.4 piros, 5/6. A nap alakja (2026. 12. 25., óra nélkül: 21.9, 21.13) a #3738 utáni lapot várja. Első teljes futás 2026-12-25, eda69fcd, #356: 12/13; a 21.8 pirosa a kapu hibája volt (a dátummező alakja), javítva 2026-12-25, ed0c0fe2, #358: 16/16. A rögzítő rész NINCS KALIBRÁLVA. NEM méri: hogy a pénz tényleg elment, a vevő saját lapját, a részben visszautalt pénzt. Segéd: `lepes21-lista.mjs` (mely rendelések), `lepes21-lap.mjs` (egy lap szövege és képe), mindkettő csak olvas |
 | 7 | partner űrlap: Kitöltés a NAV-ból | a hívás nem 403 (#3534), a név kitöltődik vagy emberi mondat jön; 503-nál a KÖRNYEZET sora piros |
 
@@ -65,4 +74,4 @@ Időzítésfüggő lelet (2026-12-16): a végszámla-vázlaton Előnézet, után
 
 ## Fájlok
 
-- `kapu.mjs`: a lépések. `kozos.mjs`: belépés, API, futás-napló. `felderit.mjs`, `menu.mjs`: csak olvasó felderítés (a lap vezérlői képpel).
+- `kapu.mjs`: a lépések. `kozos.mjs`: mappák, zár, belépés, API, futás-napló. `kapu-lap.mjs`: a gépi lap. `kapu-lap.test.mjs`: a lap, a zár, a takarítás és a minták próbái. `kapu11-takarit.mjs`, `kapu-rendeles-zar.mjs`, `futasok-takarit.mjs`: takarítás.

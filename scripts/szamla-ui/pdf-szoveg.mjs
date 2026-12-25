@@ -1,8 +1,9 @@
-// Read-only: extracts a PDF's text with pdfjs (nautilus's install) and reports whether given phrases occur in it.
+// Read-only: extracts a PDF's text with pdfjs (from the pinned browser's folder) and reports whether given phrases occur in it.
 // Usage: node pdf-szoveg.mjs <file.pdf> <phrase> [<phrase> ...]   Prints found / not found per phrase, never the document text.
 import { readFileSync } from "node:fs";
+import { BROWSER_ROOT } from "./kozos.mjs";
 
-const PDFJS = "/home/marveen/marveen/agents/nautilus/acropora-os/node_modules/.pnpm/pdfjs-dist@6.2.108/node_modules/pdfjs-dist/legacy/build/pdf.mjs";
+const PDFJS = `${BROWSER_ROOT}/node_modules/pdfjs-dist/legacy/build/pdf.mjs`;
 
 /** The PDF's text, page by page, items joined with spaces, whitespace collapsed. */
 export async function pdfText(buffer) {

@@ -5,12 +5,12 @@
 // Letters are counted in the test OS's own collector, by the proforma's PDF name. The buyer is @example.test, so no letter has a real
 // addressee. NOT measured: "we do not know" (MAIL_OUTCOME_UNKNOWN, #3677, #3683) and a failed send: the collector always answers.
 import { randomUUID } from "node:crypto";
-import { browser, run, api, apiLogin, WEB } from "./kozos.mjs";
+import { browser, run, runDir, newStamp, seedOf, api, apiLogin, WEB } from "./kozos.mjs";
 import { placeOrder, TAX_A } from "./lepes11.mjs";
 import { takarit } from "./kapu11-takarit.mjs";
 
 export async function lepes17({ b, page, check, shot, stamp, OLD_PAGE = false }) {
-const seed = stamp.slice(-6);
+const seed = seedOf(stamp);
 if ((await api("GET", "/billing/issue-mode")).body?.testIssuer !== true) throw new Error("the issuer is not the stub");
 // the collector must be the place letters land: it answers, and it took a letter in the last 7 days
 const since7 = new Date(Date.now() - 7 * 86400000).toISOString();
@@ -112,8 +112,8 @@ try {
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
-  const OLD_PAGE = process.argv.includes("--kalibral"), stamp = new Date().toISOString().replace(/[-:]/g, "").slice(0, 15);
-  const { shot, check, finish } = run(`/home/marveen/marveen/agents/barracuda/szamla-ui/futasok/${stamp}-17${OLD_PAGE ? "-kalibracio" : ""}`);
+  const OLD_PAGE = process.argv.includes("--kalibral"), stamp = newStamp();
+  const { shot, check, finish } = run(runDir(`${stamp}-17${OLD_PAGE ? "-kalibracio" : ""}`));
   await apiLogin();
   console.log(`teszt OS commit ${(await api("GET", "/health")).body?.application?.commit ?? "?"}${OLD_PAGE ? "; KALIBRÁCIÓ: 17.3 és 17.5 pirosat várunk" : ""}`);
   const { b, page } = await browser();

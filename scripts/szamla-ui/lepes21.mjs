@@ -5,13 +5,12 @@
 //                                              (before #3738) 21.4 MUST be red, the other lines green. On eda69fcd (before #3740)
 //                                              21.14 and 21.15 MUST be red.
 // NOT measured: that money moved (nothing moves it, a person does that in the bank), the buyer's own page, a partly returned transfer.
-import { browser, run, api, apiLogin, WEB } from "./kozos.mjs";
+import { browser, run, runDir, newStamp, api, apiLogin, WEB } from "./kozos.mjs";
 
 const CARD = "order_01M3VP1P582JMH4KPV7QSGZME6"; // #31: cancelled, paid by card, the card refunded; only read
 const READ_ONLY = process.argv.includes("--csak-olvas"), id = process.argv[2] ?? "";
 if (!/^order_[A-Z0-9]+$/.test(id)) throw new Error("order_...");
-const stamp = new Date().toISOString().replace(/[-:]/g, "").slice(0, 15);
-const { shot, check, finish } = run(`/home/marveen/marveen/agents/barracuda/szamla-ui/futasok/${stamp}-21${READ_ONLY ? "-olvas" : ""}`);
+const { shot, check, finish } = run(runDir(`${newStamp()}-21${READ_ONLY ? "-olvas" : ""}`));
 const flat = (s) => String(s ?? "").replace(/\s+/g, " ").trim();
 const textOf = async (loc) => flat(await loc.innerText().catch(() => ""));
 // every amount printed after a label: "Visszautalandó: 11 199 Ft"
@@ -40,7 +39,7 @@ const row = async (o) => {
 try {
   const o = await detail(id), due = o.transferRefund;
   if (!due?.available || due.sent) throw new Error(`no unrecorded transfer to send back on #${o.displayId}: ${JSON.stringify(due ?? null)}; nothing done`);
-  if (!READ_ONLY && !/^kapu21\.\d{6}@example\.test$/.test(o.customer?.email ?? "")) throw new Error("not an order of lepes21-elokeszit.mjs: nothing done");
+  if (!READ_ONLY && !/^kapu21\.(?:\d{6}|\d{12})@example\.test$/.test(o.customer?.email ?? "")) throw new Error("not an order of lepes21-elokeszit.mjs: nothing done");
   console.log(`  #${o.displayId}: a webshop szerint ${o.payment?.state}, levonva ${o.payment?.captured}, vissza ${o.payment?.refunded}; visszautalandó ${due.amount}`);
   // before the record: the whole page, not only the payment card
   await open(id);
