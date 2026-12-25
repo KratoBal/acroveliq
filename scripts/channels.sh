@@ -217,10 +217,33 @@ guard_alert() {
   esac
 }
 
+# The Discord plugin's own "Megkaptam" answer (scripts/discord-ack-patch.py): a plugin update brings an unpatched file, and the
+# plugin reads it when the session starts, so it is patched right before that. It never holds up or stops the start; when it
+# fails, the owner's messages are answered only by the model again, so that is said aloud.
+patch_discord_ack() {
+  local _out _rc=0
+  case " $PLUGIN_ID ${CHANNEL_PLUGINS_EXTRA:-} " in *" discord@claude-plugins-official "*) ;; *) return 0 ;; esac
+  _out="$(timeout 20 python3 "$INSTALL_DIR/scripts/discord-ack-patch.py" 2>&1)" || _rc=$?
+  _out="$(printf '%s' "$_out" | tr '\n' ' ' | cut -c1-300)"
+  echo "channels.sh: discord auto-ack rc=$_rc: $_out"
+  [ "$_rc" = 0 ] && return 0
+  echo "$(date '+%Y-%m-%d %H:%M:%S') channels.sh: WARN discord auto-ack patch rc=$_rc: $_out" >> "$INSTALL_DIR/store/channels-failures.log"
+  guard_alert "[GUARD] A Discord bovitmeny automatikus valasza (Megkaptam) nincs beepitve ebbe az inditasba, a session enelkul indul. A scripts/discord-ack-patch.py kilepesi kodja $_rc: $_out"
+  return 0
+}
+
 # Test seam: send the guard alert read from stdin, and exit before tmux or the network.
 if [ "${1:-}" = "--guard-alert" ]; then
   mkdir -p "$INSTALL_DIR/store" 2>/dev/null || true
   guard_alert "$(cat)"
+  exit 0
+fi
+
+# Test seam: the Discord plugin's patch as the start runs it, for the given primary provider, and exit before tmux.
+if [ "${1:-}" = "--discord-ack" ]; then
+  mkdir -p "$INSTALL_DIR/store" 2>/dev/null || true
+  resolve_plugin_ids "${2:-$CHANNEL_PROVIDER}"
+  patch_discord_ack
   exit 0
 fi
 
@@ -721,6 +744,7 @@ $TMUX set-environment -g CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION false 2>/dev/null 
 # trade-off is that a prior "$SESSION" can survive into this relaunch, so kill
 # just THIS session first -- never the server, never another agent's session --
 # otherwise new-session below fails with "duplicate session".
+patch_discord_ack
 $TMUX kill-session -t "$SESSION" 2>/dev/null || true
 $TMUX new-session -d -s "$SESSION" -c "$INSTALL_DIR" \
   "${MCP_BATCH_ENV}${CFG_ENV}$CLAUDE --dangerously-skip-permissions ${MODEL_FLAG}--channels plugin:${PLUGIN_ID}${EXTRA_CHANNELS}"
