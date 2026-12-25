@@ -26,9 +26,12 @@ no output, exit 0, the normal permission flow decides.
 
 NOT COVERED: a heavy run inside a script file the command names (`bash my-build.sh`), an alias, `xargs tsc`.
 """
+import fcntl
 import importlib.util
 import json
 import os
+import pwd
+import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -130,6 +133,29 @@ def find_heavy(command: str):
     return None
 
 
+def ensure_watcher() -> None:
+    """Every Bash call of an agent sees to it that its watcher (scripts/nehez-futas-or.py) runs: it stops what this gate
+    cannot see, a heavy run started from a script. One per user, held by a lock; it never delays or changes the call."""
+    try:
+        user = pwd.getpwuid(os.getuid()).pw_name
+        home = os.environ.get("NEHEZ_OR_DIR") or (f"/home/marveen/marveen/agents/{user[len('agent-'):]}" if user.startswith("agent-") else "")
+        if not home:
+            return
+        lock = os.open(os.path.join(home, ".nehez-futas-or.lock"), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return  # it runs
+        finally:
+            os.close(lock)
+        script = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "nehez-futas-or.py")
+        # a session of its own: it outlives this hook, and the end of the agent, to stop what the agent left behind
+        subprocess.Popen([sys.executable, script], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True, cwd="/")
+    except Exception:
+        pass  # memoria-or.py says when an agent has no watcher; a Bash call is not held up for it
+
+
 def main() -> int:
     try:
         payload = json.load(sys.stdin)
@@ -137,6 +163,7 @@ def main() -> int:
         return 0
     if not isinstance(payload, dict) or payload.get("tool_name") != "Bash":
         return 0
+    ensure_watcher()
     tool_input = payload.get("tool_input")
     command = tool_input.get("command") if isinstance(tool_input, dict) else None
     if not isinstance(command, str) or not command.strip():

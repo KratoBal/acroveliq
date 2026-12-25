@@ -200,4 +200,28 @@ describe('nehez-futas-or', () => {
     utimesSync(join(w.dir, 'scripts/nehez-futas-or.py'), 1000, 1000)
     expect(await until(() => !alive(first.pid!)), 'NEHEZ-OR-NEW-VERSION').toBe(true)
   }, 20_000)
+
+  it('NEHEZ-OR-GATE: a Bash call starts the watcher if there is none, starts no second one, and is not held up or changed by it', async () => {
+    const w = world()
+    mkdirSync(join(w.dir, 'scripts/hooks'))
+    for (const f of ['heavy-run-gate.py', 'deny-normalizing-gate.py']) copyFileSync(join(process.cwd(), 'scripts/hooks', f), join(w.dir, 'scripts/hooks', f))
+    const env = { ...process.env, NEHEZ_OR_DIR: join(w.dir, 'home'), NEHEZ_OR_MEMINFO: join(w.dir, 'meminfo'), NEHEZ_OR_CGROUP: join(w.dir, 'cg'), NEHEZ_OR_PGIDS: '1', NEHEZ_OR_AGENT_COMM: 'nincs-ilyen', NEHEZ_OR_INTERVAL_S: '0.1', NEHEZ_OR_GONE_S: '3' }
+    const call = (command: string, tool = 'Bash', more = {}) => spawnSync('python3', [join(w.dir, 'scripts/hooks/heavy-run-gate.py')], { input: JSON.stringify({ tool_name: tool, tool_input: { command } }), encoding: 'utf-8', env: { ...env, ...more } })
+    const pid = () => JSON.parse(readFileSync(w.file, 'utf-8')).pid as number
+    call('x', 'Read')
+    await wait(400)
+    expect(existsSync(w.file), 'NEHEZ-OR-GATE-BASH-ONLY').toBe(false)
+    const from = Date.now()
+    const first = call('git status')
+    expect({ code: first.status, out: first.stdout + first.stderr, quick: Date.now() - from < 1500 }, 'NEHEZ-OR-GATE-QUIET').toEqual({ code: 0, out: '', quick: true })
+    expect(await until(() => existsSync(w.file)), 'NEHEZ-OR-GATE').toBe(true)
+    const one = pid()
+    expect(alive(one), 'NEHEZ-OR-GATE-ALIVE').toBe(true)
+    expect(call('npx tsc').stdout, 'NEHEZ-OR-GATE-STILL-DENIES').toContain('deny')
+    await wait(400)
+    expect({ pid: pid(), alive: alive(one) }, 'NEHEZ-OR-GATE-ONE').toEqual({ pid: one, alive: true })
+    // it ends with its agent, and a folder it cannot use does not touch the call
+    expect(await until(() => !alive(one)), 'NEHEZ-OR-GATE-END').toBe(true)
+    expect(call('git status', 'Bash', { NEHEZ_OR_DIR: '/nincs-ilyen' }).status, 'NEHEZ-OR-GATE-FAIL-OPEN').toBe(0)
+  }, 20_000)
 })

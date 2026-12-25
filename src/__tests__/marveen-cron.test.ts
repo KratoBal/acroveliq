@@ -28,7 +28,7 @@ describe('marveen.cron', () => {
       { live, script: existsSync(join(process.cwd(), 'scripts', 'memoria-or.py')) },
       'MARVEEN-CRON-MEMORIA-OR',
     ).toEqual({
-      live: ['* * * * * /usr/bin/python3 /home/marveen/marveen/scripts/memoria-or.py >>/home/marveen/marveen/store/memoria-or.log 2>&1'],
+      live: ['* * * * * ALERT_DISCORD_CHANNEL_ID=1541513491700252764 /usr/bin/python3 /home/marveen/marveen/scripts/memoria-or.py >>/home/marveen/marveen/store/memoria-or.log 2>&1'],
       script: true,
     })
   })

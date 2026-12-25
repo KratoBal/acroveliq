@@ -10,7 +10,7 @@ import { join } from 'node:path'
 const SCRIPT = join(process.cwd(), 'scripts', 'hooks', 'heavy-run-gate.py')
 
 function decide(command: string) {
-  const r = spawnSync('python3', [SCRIPT], { input: JSON.stringify({ tool_name: 'Bash', tool_input: { command } }), encoding: 'utf-8' })
+  const r = spawnSync('python3', [SCRIPT], { input: JSON.stringify({ tool_name: 'Bash', tool_input: { command } }), encoding: 'utf-8', env: { ...process.env, NEHEZ_OR_DIR: '/nincs-ilyen' } })
   const out = r.stdout.trim() ? JSON.parse(r.stdout) : null
   return { code: r.status, deny: out?.hookSpecificOutput?.permissionDecision === 'deny', reason: String(out?.hookSpecificOutput?.permissionDecisionReason ?? '') }
 }
