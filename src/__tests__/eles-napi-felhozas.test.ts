@@ -161,6 +161,11 @@ describe('szamla_kapu.py', () => {
       'packages/database/prisma/schema.prisma',
       'packages/types/src/billing-document-draft.ts',
       'packages/ui/src/rich-text-editor.tsx', // #3530: a billing screen broke here
+      // none of these lives where one would look for billing (barracuda on #566)
+      'packages/types/src/percent-text.ts', // the percent on the invoice line (#2654: 60% became 6%)
+      'apps/api/src/partner-duplicates/partner-duplicate-groups.ts', // the tax number match of a webshop invoice's buyer
+      'apps/api/src/integrations/webshop-live-invoices.ts', // which invoice a GLS cash-on-delivery payment marks paid
+      'apps/web/src/components/contracts/pilot/pilot-contract-detail-page.tsx',
     ]
     const others = [
       'apps/api/src/billing/billing-draft-lines.spec.ts',
@@ -170,6 +175,7 @@ describe('szamla_kapu.py', () => {
       'docs/apps/api/src/billing/x.ts',
       'apps/api/src/integrations/ai-product-search/x.ts',
       'packages/types/src/index.ts',
+      'pnpm-lock.yaml',
     ]
     const renamed = ask('fajlok', { files: [{ filename: 'apps/api/src/uj-hely/x.ts', previous_filename: 'apps/api/src/billing/x.ts', status: 'renamed' }] })
     expect({ hits: files(...hits), others: files(...others), renamed, none: files() }, 'SZAMLA-KAPU-FAJLOK').toEqual({

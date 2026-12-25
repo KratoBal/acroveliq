@@ -27,17 +27,30 @@ import sys
 # GitHub cuts the file list of a compare, and one page of a commit's, at 300: a full list may be a cut one.
 FILE_LIMIT = 300
 
-# THE BILLING FILES OF KratoBal/acropora-os, IN THIS ONE PLACE. Each entry is the start of a path. Taken from the code
-# (2026-12-25, main 41f92525b): what the screens and the endpoints of the gate's steps are made of and import directly,
-# checked against the 39 merged PRs the gate's README names (each one touches the list).
-# Generous on purpose: an entry too many costs a gate run, a missing one lets an unmeasured billing change out.
-# NOT IN IT, knowingly: what every screen shares (auth, app.module, the web's API client and navigation, pnpm-lock.yaml),
-# the UNAS and the Medusa sync beyond the orders, the product pages,
-# and packages/types/src/index.ts, which only re-exports: the file it names is in the same diff.
+# THE BILLING FILES OF KratoBal/acropora-os, IN THIS ONE PLACE. Each entry is the start of a path.
+# HOW IT WAS MADE (2026-12-25, main eda69fcd4): the import edges were collected by a program, both ways: everything the billing,
+# orders, pos, quotes, missing-invoices, maintenance-invoice and settlement code imports directly (from @acropora/types by the
+# imported name), and everything that imports billing. Each edge is either in the list or in the exceptions below; a first list
+# written from the folders alone had missed percent-text.ts, which prints the percent on the invoice line (barracuda on #566).
+# Generous on purpose: an entry too many costs a gate run of eight minutes, a missing one lets an unmeasured billing change out.
+#
+# NOT IN IT, knowingly:
+#   - auth, app.module and medusa.module, the assistant's page context, the web's API client and navigation: every screen stands on
+#     them, so a fault there is not a billing fault, and nearly every change would ask for the gate
+#   - the sorting and searching of lists (common/list-sort, common/search-words, lib/navigation, settings-list-search, products/
+#     list-state): they choose which rows are shown, and touch no document
+#   - the UNAS connection and import (imports/unas) and unas-variant.util: the old shop, which issues nothing here
+#   - push notifications and the material requests of a project: a quote's hand-over calls them, no document is made of them
+#   - packages/jev: it suggests which bank payment belongs to an incoming invoice, and a person accepts it
+#   - the dashboard and the search: they only read billing rows to show them
+#   - lib/api/attendance.ts and rentals.ts: they take only the file download helper from the billing client
+#   - pnpm-lock.yaml, though a PDF library's new version comes in there too: it moves with every dependency (acrobot's decision)
+#   - packages/types/src/index.ts, which only re-exports: the file it names is in the same diff
 BILLING = (
     # documents, issuing, payments, and what they are sent and stored with
     "apps/api/src/billing/",
     "apps/api/src/maintenance-invoice/",
+    "apps/api/src/maintenance-package/",
     "apps/api/src/missing-invoices/",
     "apps/api/src/documents/pdf/",
     "apps/api/src/service-assets/document-store/",
@@ -54,7 +67,20 @@ BILLING = (
     "apps/api/src/integrations/foxpost/",
     "apps/api/src/integrations/gls/",
     "apps/api/src/integrations/carriers/",
+    "apps/api/src/integrations/google/",
+    "apps/api/src/integrations/webshop-live-invoices.ts",
+    "apps/api/src/knowledge-base/extraction/pdf-full-text.ts",
+    "apps/api/src/service-drafts/ticket-mail/ticket-mail-message.ts",
+    "apps/api/src/common/ip-rate-limit.ts",
+    "apps/api/src/common/prisma-error.util.ts",
+    # the shop: its orders and its prices
     "apps/api/src/integrations/medusa/medusa-admin.client.ts",
+    "apps/api/src/integrations/medusa/medusa-connection.types.ts",
+    "apps/api/src/integrations/medusa/medusa-credential.provider.ts",
+    "apps/api/src/integrations/medusa/medusa-price-source.ts",
+    "apps/api/src/integrations/medusa/medusa-pricing.policy.ts",
+    "apps/api/src/integrations/medusa/medusa-publication.policy.ts",
+    "apps/api/src/integrations/medusa/webshop-stock-gate.ts",
     # what a document is made from
     "apps/api/src/orders/",
     "apps/api/src/pos/",
@@ -64,6 +90,7 @@ BILLING = (
     "apps/api/src/completion-certificates/",
     "apps/api/src/purchasing/",
     "apps/api/src/customers/",
+    "apps/api/src/partner-duplicates/",
     "apps/api/src/suppliers/",
     "apps/api/src/webshop-gift-cards/",
     "apps/api/src/webshop-coupons/",
@@ -72,6 +99,7 @@ BILLING = (
     # the stock and the points a document moves
     "apps/api/src/inventory/",
     "apps/api/src/loyalty-",
+    "apps/api/src/imports/unas/unas-points-amount.ts",
     "apps/api/src/common/inventory-movement-writer.ts",
     "apps/api/src/common/package-stock.ts",
     "apps/api/src/common/stock-item-writer.ts",
@@ -99,57 +127,83 @@ BILLING = (
     "apps/web/src/app/(shell)/webshop/rendelesek/",
     "apps/web/src/app/(shell)/admin/integrations/szamlazz/",
     "apps/web/src/components/billing/",
+    "apps/web/src/components/common/unsaved-changes-guard.tsx",
+    "apps/web/src/components/contracts/",
     "apps/web/src/components/customers/",
     "apps/web/src/components/finance/",
     "apps/web/src/components/inventory/",
+    "apps/web/src/components/partner-orders/",
+    "apps/web/src/components/pilot/",
     "apps/web/src/components/pos/",
     "apps/web/src/components/purchasing/",
     "apps/web/src/components/quotes/",
+    "apps/web/src/components/settings/mail-image-picker.tsx",
     "apps/web/src/components/suppliers/",
     "apps/web/src/components/vies/",
     "apps/web/src/components/webshop-orders/",
     "apps/web/src/components/webshop/webshop-orders-page.tsx",
     "apps/web/src/components/service-jobs/maintenance-invoice-",
-    "apps/web/src/components/pilot/pilot-ui.tsx",
     "apps/web/src/lib/api/bank-transfers.ts",
     "apps/web/src/lib/api/billing-documents.ts",
     "apps/web/src/lib/api/customers.ts",
     "apps/web/src/lib/api/due-invoices.ts",
     "apps/web/src/lib/api/feed-backfill.ts",
+    "apps/web/src/lib/api/foxpost-settlements.ts",
+    "apps/web/src/lib/api/gls-settlements.ts",
     "apps/web/src/lib/api/inventory.ts",
     "apps/web/src/lib/api/lost-answer.ts",
     "apps/web/src/lib/api/maintenance-invoice.ts",
     "apps/web/src/lib/api/missing-invoices.ts",
     "apps/web/src/lib/api/nav-",
     "apps/web/src/lib/api/paid-marks.ts",
+    "apps/web/src/lib/api/partner-orders.ts",
     "apps/web/src/lib/api/pos.ts",
     "apps/web/src/lib/api/postal-code.ts",
+    "apps/web/src/lib/api/products.ts",
+    "apps/web/src/lib/api/public-quotes.ts",
+    "apps/web/src/lib/api/purchasing.ts",
     "apps/web/src/lib/api/quotes.ts",
+    "apps/web/src/lib/api/simplepay-settlements.ts",
     "apps/web/src/lib/api/stock-corrections.ts",
+    "apps/web/src/lib/api/stripe-settlements.ts",
     "apps/web/src/lib/api/suppliers.ts",
     "apps/web/src/lib/api/szamlazz-connection.ts",
     "apps/web/src/lib/api/unas-orders.ts",
     "apps/web/src/lib/api/vies-vat.ts",
     "apps/web/src/lib/api/webshop-orders.ts",
+    "apps/web/src/lib/format/",
+    "apps/web/src/lib/integrations/connection-error-text.ts",
     # the shared packages
     "packages/database/prisma/schema.prisma",
     "packages/database/prisma/migrations/",
+    "packages/database/src/database.ts",
     "packages/types/src/bank-transfer-pairing.ts",
     "packages/types/src/billing-",
     "packages/types/src/buyer-tax-number.ts",
     "packages/types/src/cash-registers.ts",
+    "packages/types/src/company.ts",
     "packages/types/src/contract-billing.ts",
     "packages/types/src/customer-management.ts",
     "packages/types/src/due-invoices.ts",
     "packages/types/src/hu-tax-number.ts",
+    "packages/types/src/integrations/foxpost-settlement.ts",
+    "packages/types/src/integrations/gls-settlement.ts",
+    "packages/types/src/integrations/nav-",
+    "packages/types/src/integrations/simplepay-settlement.ts",
+    "packages/types/src/integrations/stripe-settlement.ts",
+    "packages/types/src/integrations/szamlazz-connection.ts",
     "packages/types/src/inventory",
     "packages/types/src/lost-answer.ts",
     "packages/types/src/loyalty-",
+    "packages/types/src/mail-template.ts",
     "packages/types/src/maintenance-invoice.ts",
     "packages/types/src/missing-invoices.ts",
     "packages/types/src/number-format.ts",
+    "packages/types/src/operations-report.ts",
+    "packages/types/src/percent-text.ts",
     "packages/types/src/pos-",
     "packages/types/src/pos.ts",
+    "packages/types/src/product-catalog.ts",
     "packages/types/src/quote-",
     "packages/types/src/quotes.ts",
     "packages/types/src/supplier-management.ts",

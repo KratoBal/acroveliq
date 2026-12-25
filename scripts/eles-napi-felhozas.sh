@@ -63,6 +63,9 @@
 #      G..S mar nem erint szamlazasi fajlt. Hianyzo, olvashatatlan vagy hibas alaku lap: nem zold. A fajlok listaja es a lap olvasasa
 #      EGY helyen all: scripts/lib/szamla_kapu.py. A megallas megnevezi a commitokat, a fajlokat es a lap allapotat; a --nez ugyanezt
 #      irja ki, tehat este latszik, kell-e meg futas. Azert az utolso, hogy a tobbi kapu megallasat ne takarja el.
+#      KEZI FELOLDAS NINCS, szandekosan (acrobot 82027): Balazs rendje szerint kapu nelkul szamlazas nem megy ki; surgos esetben az o
+#      szava kell, es kezi telepites, nem egy sor egy fajlban. A pnpm-lock.yaml szandekosan nincs a listan, pedig egy PDF-konyvtar uj
+#      valtozata is ott jon be (az okok a szamla_kapu.py fejeben).
 #   (az eles lemezt ez a szkript NEM meri: a flotta ssh-ja az eles gepen csak docker ps-t futtathat;
 #    a lemez-figyeles kulon utemezes)
 # Utana: api -> varja a finished allapotot es az eles /health commit = S; csak akkor web es partner.
