@@ -45,6 +45,33 @@ const DENIED = [
   'npx jest order',
   'npx jest --config apps/backend/jest.config.js',
   'npx vitest run --config vitest.config.ts',
+  // where the output goes is not a filter (barracuda 81761)
+  'npx jest --silent > /tmp/jest.log 2>&1',
+  'npx jest --silent 2>/dev/null',
+  'nohup npx jest > /tmp/x.log 2>&1 &',
+  'npx jest < /dev/null',
+  'npx jest >/tmp/a.spec.ts',
+  'npx jest &> /tmp/x.log',
+  'npx jest >> /tmp/x.log',
+  '> /tmp/x.log npx jest',
+  'pnpm --filter @dtc/backend exec jest > /tmp/x.log',
+  'npx vitest run > /tmp/v.log 2>&1',
+  'npx vitest run 2>/dev/null',
+  'npx tsc -p . 2>/dev/null',
+  // a folder, or a glob, is nearly the whole suite
+  'npx jest ./',
+  'npx jest src/',
+  'npx vitest run apps/api',
+  "npx jest 'src/**/*.spec.ts'",
+  // pnpm's -w is a switch, npm's takes a name
+  'pnpm -w test',
+  'pnpm -w jest',
+  'npm -w api test',
+  "flock /tmp/x.lock -c 'npx jest'",
+  'node --import tsx node_modules/vitest/vitest.mjs run',
+  'npm t',
+  'npx jest@29',
+  'yarn workspace api test',
 ]
 const ALLOWED = [
   'tsc --version',
@@ -63,6 +90,13 @@ const ALLOWED = [
   'bash /home/marveen/marveen/scripts/futtat.sh run --projekt acropora --feladat x --fajta test -- npx jest --silent',
   'pnpm --filter x exec prettier --check src',
   'flock 9',
+  'npx jest src/a.spec.ts > /tmp/x.log 2>&1',
+  'npx vitest run src/__tests__/tetlen-or.test.ts 2>/dev/null',
+  'npx jest --testPathPattern=src/a.spec.ts',
+  'tsc --version 2>&1',
+  'npx tsc --version 2>/dev/null',
+  "flock /tmp/x.lock -c 'git status'",
+  'npx jest --listTests > /tmp/lista.txt',
   "echo 'unterminated",
 ]
 

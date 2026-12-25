@@ -28,11 +28,12 @@ denies what it could not take apart, never allows, never asks. Unreadable input,
 no output, exit 0, the normal permission flow decides.
 
 NOT COVERED: a heavy run inside a script file the command names (`bash my-build.sh`; the 2026-12-25 run was started this
-way), an alias, a variable holding the command, `xargs tsc`.
+way), an alias, a variable holding the command, `xargs tsc`, a direct `next build` or `medusa build`.
 """
 import importlib.util
 import json
 import os
+import re
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -43,8 +44,14 @@ TOOLS = ("tsc", "vitest", "jest", "turbo")
 # test runner options whose value is a path or a name, but not a filter: `--config x.ts` still runs everything
 RUNNER_VALUE_FLAGS = {"--config", "-c", "--root", "--rootDir", "--dir", "--outputFile", "--reporter", "--reporters",
                       "--coverageDirectory", "--cacheDirectory", "--maxWorkers", "-w", "-t", "--testNamePattern"}
-# pnpm/npm/yarn options before the script name that take a value
-VALUE_FLAGS = {"--filter", "-F", "-C", "--dir", "--prefix", "-w", "--workspace", "--reporter"}
+# pnpm/npm/yarn options before the script name that take a value; npm's -w names a workspace, pnpm's is a plain switch
+VALUE_FLAGS = {"--filter", "-F", "-C", "--dir", "--prefix", "--workspace", "--reporter"}
+NPM_VALUE_FLAGS = VALUE_FLAGS | {"-w"}
+NODE_VALUE_FLAGS = {"-r", "--require", "--import", "--loader", "--experimental-loader", "-C", "--conditions"}
+# `>`, `2>`, `>>`, `&>`, `>&`, `<`, `<<<` and the same joined to their target. The splitter cuts `2>&1` at the `&`, which
+# leaves a `2>` without a target at the end.
+REDIRECTION = re.compile(r"^(?:\d+|&)?(?:>>|>\||>&|<>|<<<|<<-?|<&|>|<)(.*)$", re.S)
+TEST_FILE = re.compile(r"\.(?:test|spec)\.|\.(?:[cm]?[jt]sx?)$")
 
 
 def _normaliser():
@@ -52,6 +59,19 @@ def _normaliser():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def _without_redirections(tokens):
+    """`npx jest > /tmp/x.log 2>` -> `npx jest`: the file a run writes into is not a file it is limited to."""
+    kept, i = [], 0
+    while i < len(tokens):
+        found = REDIRECTION.match(tokens[i])
+        if found is None:
+            kept.append(tokens[i])
+        elif not found.group(1):
+            i += 1
+        i += 1
+    return kept
 
 
 def _launcher_stripped(tokens):
@@ -73,13 +93,14 @@ def _launcher_stripped(tokens):
             rest = tokens[1:]
             while rest and rest[0].startswith("-"):
                 rest = rest[2:] if rest[0] in ("-p", "--package") else rest[1:]
-            tokens = rest
+            # `npx jest@29`
+            tokens = [rest[0].split("@")[0] or rest[0]] + rest[1:] if rest else rest
         elif prog in ("pnpm", "yarn") and len(tokens) > 1 and tokens[1] in ("exec", "dlx"):
             tokens = tokens[2:]
         elif prog == "node" and len(tokens) > 1:
             rest = tokens[1:]
             while rest and rest[0].startswith("-"):
-                rest = rest[1:]
+                rest = rest[2:] if rest[0] in NODE_VALUE_FLAGS else rest[1:]
             if rest and os.path.basename(rest[0]) in (*TOOLS, "vitest.mjs", "tsc.js", "jest.js"):
                 tokens = [os.path.basename(rest[0]).split(".")[0]] + rest[1:]
             else:
@@ -90,32 +111,35 @@ def _launcher_stripped(tokens):
 
 
 def _targeted(args):
-    """Does the test run name a file or a path? An option's own value is not one."""
+    """Does the test run name a file? An option's own value is not one, and a folder (`src/`, `apps/api`) is nearly the
+    whole suite: 100 spec files of one folder took 2.7 GB with two jest workers (2026-12-25)."""
     for before, a in zip([None, *args], args):
-        if before in RUNNER_VALUE_FLAGS or a.startswith("-") or a in ("run", "watch", "related"):
+        if a.startswith(("--testPathPattern=", "--testPathPatterns=")):
+            a = a.split("=", 1)[1]
+        elif before in RUNNER_VALUE_FLAGS or a.startswith("-"):
             continue
-        if "/" in a or ".test." in a or ".spec." in a or a.endswith((".ts", ".tsx", ".js", ".mjs")):
+        if TEST_FILE.search(a) and "*" not in a:
             return True
     return False
 
 
-def _tool_call(args):
+def _tool_call(args, value_flags):
     """`pnpm [options] exec jest ...` or `pnpm [options] jest ...` -> the tool and its arguments, or None."""
     i = 0
     while i < len(args) and args[i].startswith("-"):
-        i += 2 if args[i] in VALUE_FLAGS else 1
+        i += 2 if args[i] in value_flags else 1
     if i < len(args) and args[i] in ("exec", "dlx"):
         rest = args[i + 1:]
         return rest[1:] if rest[:1] == ["--"] else rest
     return args[i:] if i < len(args) and args[i] in TOOLS else None
 
 
-def _script_name(args):
+def _script_name(args, value_flags):
     """The script a `pnpm|npm|yarn` call runs: `run X`, or the first plain word after the options."""
     i = 0
     while i < len(args):
         a = args[i]
-        if a in VALUE_FLAGS:
+        if a in value_flags:
             i += 2
             continue
         if a.startswith("-"):
@@ -123,13 +147,16 @@ def _script_name(args):
             continue
         if a in ("run", "run-script"):
             return args[i + 1] if i + 1 < len(args) else None
-        return a
+        if a == "workspace":  # yarn workspace <name> <script>
+            i += 2
+            continue
+        return "test" if a in ("t", "tst") else a
     return None
 
 
 def heavy(tokens):
     """Why this simple command is a heavy run, or None."""
-    tokens = _launcher_stripped(tokens)
+    tokens = _launcher_stripped(_without_redirections(tokens))
     if not tokens:
         return None
     prog, args = tokens[0], tokens[1:]
@@ -152,10 +179,11 @@ def heavy(tokens):
             return f"turbo {task}"
         return None
     if prog in ("pnpm", "npm", "yarn"):
-        tool = _tool_call(args)
+        value_flags = NPM_VALUE_FLAGS if prog == "npm" else VALUE_FLAGS
+        tool = _tool_call(args, value_flags)
         if tool is not None:
             return heavy(tool)
-        name = _script_name(args)
+        name = _script_name(args, value_flags)
         if name and name.split(":")[0] in HEAVY_SCRIPTS:
             return f"{prog} {name}"
     return None
@@ -164,6 +192,11 @@ def heavy(tokens):
 def find_heavy(command: str):
     # the normaliser splits the call itself, and a part it cannot take apart is dropped, never denied on
     for tokens in _normaliser().normalise(command):
+        if tokens and tokens[0] == "flock" and "-c" in tokens[:-1]:
+            # `flock <file> -c '<command line>'`
+            inner = find_heavy(tokens[tokens.index("-c") + 1])
+            if inner:
+                return inner
         why = heavy(tokens)
         if why:
             return why, " ".join(tokens)
@@ -187,7 +220,9 @@ def main() -> int:
     why, normalised = hit
     reason = (
         f"NEHEZ-FUTAS a futtat nelkul: {why} (`{normalised[:160]}`). Nehez futas csak a futtat zaran es "
-        f"memoriaplafonjan at mehet, kulonben a flotta gepe kifogy a memoriabol. Igy futtasd: {FUTTAT}"
+        f"memoriaplafonjan at mehet, kulonben a flotta gepe kifogy a memoriabol. Igy futtasd: {FUTTAT} "
+        "Egy-egy tesztfajl kozvetlenul is mehet, a fajl nevevel: npx jest <ut>/x.spec.ts, "
+        "pnpm --filter <csomag> exec vitest run <ut>/x.test.ts"
     )
     sys.stdout.write(json.dumps({
         "hookSpecificOutput": {
