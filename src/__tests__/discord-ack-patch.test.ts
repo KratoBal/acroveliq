@@ -86,6 +86,26 @@ describe('the session start', () => {
     expect(alert(), 'ACK-START-ALERT').toMatch(/Megkaptam.*kodja 2:/)
     expect(readFileSync(join(dir, 'store/channels-failures.log'), 'utf-8'), 'ACK-START-LOG').toContain('auto-ack patch rc=2')
   })
+  it('a restart loop says it once a day for one cause; another cause, another day, or an alert that did not go out, says it', () => {
+    const said = join(dir, 'store/.discord-ack-alert')
+    const again = () => {
+      rmSync(join(dir, 'riasztas'), { force: true })
+      expect(start('discord').status).toBe(0)
+      return alert() !== ''
+    }
+    plugin('0.0.8', 'something else\n')
+    const sender = readFileSync(join(dir, 'scripts/guard-alert.mjs'), 'utf-8')
+    writeFileSync(join(dir, 'scripts/guard-alert.mjs'), sender.replace('OK id=1', 'FAIL'))
+    again()
+    writeFileSync(join(dir, 'scripts/guard-alert.mjs'), sender)
+    expect([again(), again()], 'ACK-START-ONCE').toEqual([true, false])
+    expect(readFileSync(join(dir, 'store/channels-failures.log'), 'utf-8').split('auto-ack patch rc=2').length - 1, 'ACK-START-LOGS-ALL').toBe(3)
+    // the same note, written on another day
+    writeFileSync(said, readFileSync(said, 'utf-8').replace(/\d{4}-\d\d-\d\d/, '2026-01-01'))
+    expect(again(), 'ACK-START-NEXT-DAY').toBe(true)
+    rmSync(join(dir, 'plugins'), { recursive: true })
+    expect(again(), 'ACK-START-OTHER-CAUSE').toBe(true)
+  })
   it('runs before the session is launched', () => {
     const lines = readFileSync(join(ROOT, 'scripts/channels.sh'), 'utf-8').split('\n')
     const call = lines.flatMap((l, i) => (l === 'patch_discord_ack' ? [i] : []))

@@ -15,10 +15,10 @@ box froze during a full `npx jest` started outside futtat; the gate did not know
 WHAT IT DOES: it takes the call apart with the deny gate's own normaliser (scripts/hooks/deny-normalizing-gate.py:
 `bash -c`, `env`, `$(...)`, `&&`, `;`, absolute paths unwrapped), and denies a simple command that is a heavy run:
   - `tsc` (any project compile; `--version`/`--help` stay allowed), also as `node .../tsc`, `npx tsc`, `pnpm exec tsc`;
-  - `vitest` with no file filter (a run naming a spec file or a path stays allowed: that is not the whole suite);
+  - `vitest` with no file filter (a run whose every filter is a named file stays allowed; a folder, a glob, `related` do not);
     a `-t <pattern>` alone is NOT a filter here, and that is deliberate: it filters test NAMES, every file is still
     loaded and transformed, so its memory is the whole run's (barracuda 44438);
-  - `jest` with no file filter, by the same rule (a bare word is a name pattern, not a file: it stays denied);
+  - `jest` with no file filter, by the same rule (a bare word is a name pattern, not a file: it stays denied), and `--findRelatedTests`;
   - `turbo run build|test|typecheck` (and `turbo build|test|typecheck`);
   - `pnpm|npm|yarn [run] test*|build*|typecheck*`, with pnpm's `--filter X`/`-C dir` before the script name.
 A heavy run INSIDE futtat is an argument of `futtat.sh run ... --`, not a simple command of its own, so it passes.
@@ -28,12 +28,16 @@ denies what it could not take apart, never allows, never asks. Unreadable input,
 no output, exit 0, the normal permission flow decides.
 
 NOT COVERED: a heavy run inside a script file the command names (`bash my-build.sh`; the 2026-12-25 run was started this
-way), an alias, a variable holding the command, `xargs tsc`, a direct `next build` or `medusa build`.
+way), an alias, a variable holding the command, `xargs tsc`, a direct `next build` or `medusa build`. These are stopped as
+processes, when the memory runs out, by the agent's watcher (scripts/nehez-futas-or.py), which this hook starts.
 """
+import fcntl
 import importlib.util
 import json
 import os
+import pwd
 import re
+import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -43,14 +47,21 @@ INFO_FLAGS = {"--version", "-v", "--help", "-h", "--showConfig"}
 TOOLS = ("tsc", "vitest", "jest", "turbo")
 # test runner options whose value is a path or a name, but not a filter: `--config x.ts` still runs everything
 RUNNER_VALUE_FLAGS = {"--config", "-c", "--root", "--rootDir", "--dir", "--outputFile", "--reporter", "--reporters",
-                      "--coverageDirectory", "--cacheDirectory", "--maxWorkers", "-w", "-t", "--testNamePattern"}
+                      "--coverageDirectory", "--cacheDirectory", "--maxWorkers", "-w", "-t", "--testNamePattern",
+                      "--globalSetup", "--globalTeardown", "--setupFiles", "--setupFilesAfterEnv", "--project", "--environment",
+                      "--exclude", "--testPathIgnorePatterns", "--coveragePathIgnorePatterns", "--modulePathIgnorePatterns",
+                      "--watchPathIgnorePatterns", "--selectProjects", "--ignoreProjects", "--shard"}
 # pnpm/npm/yarn options before the script name that take a value; npm's -w names a workspace, pnpm's is a plain switch
 VALUE_FLAGS = {"--filter", "-F", "-C", "--dir", "--prefix", "--workspace", "--reporter"}
 NPM_VALUE_FLAGS = VALUE_FLAGS | {"-w"}
+VITEST_COMMANDS = {"run", "watch", "dev", "bench"}
 NODE_VALUE_FLAGS = {"-r", "--require", "--import", "--loader", "--experimental-loader", "-C", "--conditions"}
 # `>`, `2>`, `>>`, `&>`, `>&`, `<`, `<<<` and the same joined to their target. The splitter cuts `2>&1` at the `&`, which
 # leaves a `2>` without a target at the end.
 REDIRECTION = re.compile(r"^(?:\d+|&)?(?:>>|>\||>&|<>|<<<|<<-?|<&|>|<)(.*)$", re.S)
+# a redirection joined to its target BEFORE the command (`2>/dev/null npx jest`): the normaliser would take the end of the
+# path for the program's name
+LEADING = re.compile(r"(^|[;&|(\n])([ \t]*)(?:(?:\d+|&)?(?:>>|>\||>|<)[^\s;&|()<>]+[ \t]+)+")
 TEST_FILE = re.compile(r"\.(?:test|spec)\.|\.(?:[cm]?[jt]sx?)$")
 
 
@@ -111,16 +122,22 @@ def _launcher_stripped(tokens):
 
 
 def _targeted(args):
-    """Does the test run name a file? An option's own value is not one, and a folder (`src/`, `apps/api`) is nearly the
-    whole suite: 100 spec files of one folder took 2.7 GB with two jest workers (2026-12-25)."""
+    """Is every filter of the test run a named file? An option's own value is not a filter, and a folder (`src/`, `apps/api`)
+    is nearly the whole suite: 100 spec files of one folder took 2.7 GB with two jest workers (2026-12-25). The tests
+    RELATED to a file may be the whole suite too."""
+    named = False
     for before, a in zip([None, *args], args):
+        if a in ("related", "--findRelatedTests"):
+            return False
         if a.startswith(("--testPathPattern=", "--testPathPatterns=")):
             a = a.split("=", 1)[1]
         elif before in RUNNER_VALUE_FLAGS or a.startswith("-"):
             continue
         if TEST_FILE.search(a) and "*" not in a:
-            return True
-    return False
+            named = True
+        elif a not in VITEST_COMMANDS and not (before or "").startswith("-"):
+            return False  # after an option it may be that option's value: let it be
+    return named
 
 
 def _tool_call(args, value_flags):
@@ -191,7 +208,7 @@ def heavy(tokens):
 
 def find_heavy(command: str):
     # the normaliser splits the call itself, and a part it cannot take apart is dropped, never denied on
-    for tokens in _normaliser().normalise(command):
+    for tokens in _normaliser().normalise(LEADING.sub(r"\1\2", command)):
         if tokens and tokens[0] == "flock" and "-c" in tokens[:-1]:
             # `flock <file> -c '<command line>'`
             inner = find_heavy(tokens[tokens.index("-c") + 1])
@@ -203,6 +220,29 @@ def find_heavy(command: str):
     return None
 
 
+def ensure_watcher() -> None:
+    """Every Bash call of an agent sees to it that its watcher (scripts/nehez-futas-or.py) runs: it stops what this gate
+    cannot see, a heavy run started from a script. One per user, held by a lock; it never delays or changes the call."""
+    try:
+        user = pwd.getpwuid(os.getuid()).pw_name
+        home = os.environ.get("NEHEZ_OR_DIR") or (f"/home/marveen/marveen/agents/{user[len('agent-'):]}" if user.startswith("agent-") else "")
+        if not home:
+            return
+        lock = os.open(os.path.join(home, ".nehez-futas-or.lock"), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return  # it runs
+        finally:
+            os.close(lock)
+        script = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "nehez-futas-or.py")
+        # a session of its own: it outlives this hook, and the end of the agent, to stop what the agent left behind
+        subprocess.Popen([sys.executable, script], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True, cwd="/")
+    except Exception:
+        pass  # memoria-or.py says when an agent has no watcher; a Bash call is not held up for it
+
+
 def main() -> int:
     try:
         payload = json.load(sys.stdin)
@@ -210,6 +250,7 @@ def main() -> int:
         return 0
     if not isinstance(payload, dict) or payload.get("tool_name") != "Bash":
         return 0
+    ensure_watcher()
     tool_input = payload.get("tool_input")
     command = tool_input.get("command") if isinstance(tool_input, dict) else None
     if not isinstance(command, str) or not command.strip():

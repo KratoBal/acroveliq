@@ -10,7 +10,7 @@ import { join } from 'node:path'
 const SCRIPT = join(process.cwd(), 'scripts', 'hooks', 'heavy-run-gate.py')
 
 function decide(command: string) {
-  const r = spawnSync('python3', [SCRIPT], { input: JSON.stringify({ tool_name: 'Bash', tool_input: { command } }), encoding: 'utf-8' })
+  const r = spawnSync('python3', [SCRIPT], { input: JSON.stringify({ tool_name: 'Bash', tool_input: { command } }), encoding: 'utf-8', env: { ...process.env, NEHEZ_OR_DIR: '/nincs-ilyen' } })
   const out = r.stdout.trim() ? JSON.parse(r.stdout) : null
   return { code: r.status, deny: out?.hookSpecificOutput?.permissionDecision === 'deny', reason: String(out?.hookSpecificOutput?.permissionDecisionReason ?? '') }
 }
@@ -63,6 +63,18 @@ const DENIED = [
   'npx jest src/',
   'npx vitest run apps/api',
   "npx jest 'src/**/*.spec.ts'",
+  // a named file beside a folder or a bare word, or the files related to one, is not a run of one file (barracuda 81792)
+  'npx jest src/a.spec.ts src/',
+  'npx vitest run src/a.test.ts apps',
+  'npx vitest related src/index.ts',
+  'npx jest --findRelatedTests src/index.ts',
+  'npx jest --globalSetup ./g.ts',
+  'npx vitest run --exclude x.test.ts',
+  '\n\n  2>/dev/null npx jest',
+  'npx jest --setupFiles ./a.js --silent',
+  // a redirection before the command, joined to its target
+  '2>/dev/null npx jest',
+  'cd apps && >/tmp/x.log 2>/dev/null npx tsc -p .',
   // pnpm's -w is a switch, npm's takes a name
   'pnpm -w test',
   'pnpm -w jest',
@@ -90,6 +102,11 @@ const ALLOWED = [
   'bash /home/marveen/marveen/scripts/futtat.sh run --projekt acropora --feladat x --fajta test -- npx jest --silent',
   'pnpm --filter x exec prettier --check src',
   'flock 9',
+  '2>/dev/null npx jest src/a.spec.ts',
+  '2>/dev/null git status',
+  'npx jest src/a.spec.ts src/b.spec.ts',
+  'npx vitest run src/a.test.ts --testTimeout 5000 --pool forks',
+  'npx vitest src/a.test.ts',
   'npx jest src/a.spec.ts > /tmp/x.log 2>&1',
   'npx vitest run src/__tests__/tetlen-or.test.ts 2>/dev/null',
   'npx jest --testPathPattern=src/a.spec.ts',
@@ -113,5 +130,11 @@ describe('heavy-run-gate', () => {
       },
       'HEAVY-RUN-GATE',
     ).toEqual({ missed: [], blocked: [], codes: true, form: true })
+  })
+
+  it('HEAVY-RUN-GATE-LONG: a long command with many empty lines is read in one go, not slower and slower', () => {
+    const from = Date.now()
+    expect(decide(`${'\n'.repeat(20_000)}npx jest`).deny, 'HEAVY-RUN-GATE-LONG').toBe(true)
+    expect(Date.now() - from, 'HEAVY-RUN-GATE-LONG-TIME').toBeLessThan(4000)
   })
 })

@@ -202,33 +202,36 @@ resolve_main_config_line() {
 # registered agent: the alert never arrived, "WARN guard alert POST failed (HTTP 403)" at 07:30:44
 # and 09:17:41 on 2026-10-15 (task channels-guard-riasztas). channels.sh runs as the router user,
 # so scripts/guard-alert.mjs writes the message server-side, as the dashboard's own senders do. A
-# failure is still said in the failures log, with the helper's own words.
+# failure is still said in the failures log, with the helper's own words, and in the return value (1).
 guard_alert() {
   local _node _out
   _node="$(command -v node || true)"
   if [ -z "$_node" ]; then
     echo "$(date '+%Y-%m-%d %H:%M:%S') channels.sh: WARN guard alert not sent (no node) -- a fenti WARN nem erte el a koordinatort" >> "$INSTALL_DIR/store/channels-failures.log"
-    return 0
+    return 1
   fi
   _out="$(printf '%s' "$1" | "$_node" "$INSTALL_DIR/scripts/guard-alert.mjs" "${MAIN_AGENT_ID:-marveen}" 2>&1 || true)"
   case "$_out" in
     "OK id="*) : ;;
-    *) echo "$(date '+%Y-%m-%d %H:%M:%S') channels.sh: WARN guard alert failed ($(printf '%s' "$_out" | tr '\n' ' ' | cut -c1-200)) -- a fenti WARN nem erte el a koordinatort" >> "$INSTALL_DIR/store/channels-failures.log" ;;
+    *) echo "$(date '+%Y-%m-%d %H:%M:%S') channels.sh: WARN guard alert failed ($(printf '%s' "$_out" | tr '\n' ' ' | cut -c1-200)) -- a fenti WARN nem erte el a koordinatort" >> "$INSTALL_DIR/store/channels-failures.log"; return 1 ;;
   esac
 }
 
 # The Discord plugin's own "Megkaptam" answer (scripts/discord-ack-patch.py): a plugin update brings an unpatched file, and the
 # plugin reads it when the session starts, so it is patched right before that. It never holds up or stops the start; when it
-# fails, the owner's messages are answered only by the model again, so that is said aloud.
+# fails, the owner's messages are answered only by the model again, so that is said aloud: once a day for one exit code
+# (a restart loop would say it at every start), the log keeps every one.
 patch_discord_ack() {
-  local _out _rc=0
+  local _out _said _rc=0
   case " $PLUGIN_ID ${CHANNEL_PLUGINS_EXTRA:-} " in *" discord@claude-plugins-official "*) ;; *) return 0 ;; esac
   _out="$(timeout 20 python3 "$INSTALL_DIR/scripts/discord-ack-patch.py" 2>&1)" || _rc=$?
   _out="$(printf '%s' "$_out" | tr '\n' ' ' | cut -c1-300)"
   echo "channels.sh: discord auto-ack rc=$_rc: $_out"
   [ "$_rc" = 0 ] && return 0
   echo "$(date '+%Y-%m-%d %H:%M:%S') channels.sh: WARN discord auto-ack patch rc=$_rc: $_out" >> "$INSTALL_DIR/store/channels-failures.log"
-  guard_alert "[GUARD] A Discord bovitmeny automatikus valasza (Megkaptam) nincs beepitve ebbe az inditasba, a session enelkul indul. A scripts/discord-ack-patch.py kilepesi kodja $_rc: $_out"
+  _said="$(date +%F) rc=$_rc"
+  [ "$(cat "$INSTALL_DIR/store/.discord-ack-alert" 2>/dev/null)" = "$_said" ] && return 0
+  guard_alert "[GUARD] A Discord bovitmeny automatikus valasza (Megkaptam) nincs beepitve ebbe az inditasba, a session enelkul indul. A scripts/discord-ack-patch.py kilepesi kodja $_rc: $_out" && echo "$_said" > "$INSTALL_DIR/store/.discord-ack-alert"
   return 0
 }
 

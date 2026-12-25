@@ -25,8 +25,9 @@
 */10 8-23 * * * /home/marveen/marveen/scripts/tetlen-or.sh 20 >>/home/marveen/marveen/store/tetlen-or.log 2>&1
 # Memory guard (not an LLM, task flotta-memoria-or): every minute, round the clock. Under memory pressure it stops one
 # idle agent (lowest priority first, never acrobot); after 10 minutes above 2.5 GB free it starts back the ones it
-# stopped. 2026-11-06 12:1x the box ran out of memory beside six claude sessions.
-* * * * * /usr/bin/python3 /home/marveen/marveen/scripts/memoria-or.py >>/home/marveen/marveen/store/memoria-or.log 2>&1
+# stopped. 2026-11-06 12:1x the box ran out of memory beside six claude sessions. A heavy run goes before an idle agent,
+# and what was stopped is told in the fleet thread by the script itself (2026-12-25, a jest froze the box).
+* * * * * ALERT_DISCORD_CHANNEL_ID=1541513491700252764 /usr/bin/python3 /home/marveen/marveen/scripts/memoria-or.py >>/home/marveen/marveen/store/memoria-or.log 2>&1
 # The review clones' origin/main (card a9cef971): a fetch every five minutes, only the remote-tracking ref,
 # never a checkout or a pull (work may be in progress there). barracuda asked for a manual fetch twice on
 # 2026-11-10. The log holds only changes and failures.
