@@ -247,6 +247,15 @@ check 'ellenoriz: a live packet -> 0' 0 "$(ell live1 tsk-a APPROVE)"
 check 'ellenoriz: a live packet names its own repo' \
   "task-event tsk-a verdict $ACTOR  APPROVE KratoBal/acropora-live#1 pr-live1 fej 4444444444444444444444444444444444444444" "$(tail -n1 "$EV")"
 
+echo 'OnDemand (card 2384ba20): pr-ondemand<N> is KratoBal/acropora-ondemand#N'
+mkdir "$Z/pr-ondemand2"
+printf 'KratoBal/acropora-ondemand#2 feat: csomag\ntask_id: tsk-a\nfej: 5555555555555555555555555555555555555555\n' > "$Z/pr-ondemand2/README"
+cp "$Z/pr-marveen70/diff.patch" "$Z/pr-ondemand2/diff.patch"
+check 'olvas: an ondemand packet -> 0' 0 "$(olv ondemand2)"
+check 'ellenoriz: an ondemand packet -> 0' 0 "$(ell ondemand2 tsk-a APPROVE)"
+check 'ellenoriz: an ondemand packet names its own repo' \
+  "task-event tsk-a verdict $ACTOR  APPROVE KratoBal/acropora-ondemand#2 pr-ondemand2 fej 5555555555555555555555555555555555555555" "$(tail -n1 "$EV")"
+
 echo 'Barka (acrobot 60141): pr-barka<N> is KratoBal/Barka#N, b<N> is nothing'
 n="$(events)"
 mkdir "$Z/pr-barka1"

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # ANSWERS: Hogyan adok at egy PR-t barracudanak atnezesre ugy, hogy a diff tenyleg nala legyen?
 #
-# review-csomag.sh <os|commerce|marveen|ai|cap|barka|live> <PR> <task_id> [cimke]
+# review-csomag.sh <os|commerce|marveen|ai|cap|barka|live|ondemand> <PR> <task_id> [cimke]
 #   -> review-csomagok/pr-<PR> (os), pr-c<PR> (commerce), pr-marveen<PR> (a flotta
 #      repoja, KratoBal/acroveliq, 2026-10-15 elott KratoBal/marveen) vagy pr-ai<PR> (KratoBal/acropora-ai-agent), vagy pr-cap<PR> (KratoBal/caparium-napplo), vagy pr-barka<PR> (KratoBal/Barka), vagy pr-live<PR> (KratoBal/acropora-live): diff.patch + README.md
 #      (pr: owner/repo#N, task_id, fej, merge-base, origin/main). Ha a mappa mar letezik, diff-vN.patch-et ir,
@@ -61,7 +61,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit 1
 declare -F kor_legutobbi >/dev/null || { echo "FAIL: a kor-segedfuggvenyek nem toltodtek be (scripts/lib/review-kor.sh)" >&2; exit 1; }
 # the caller's uid, one line: the takeover test replaces it in a copy (a second real uid is not available there)
 ME_UID="$(id -u)"
-USAGE="usage: [REVIEW_CSOMAG_REPO=<sajat klon>] [REVIEW_CSOMAG_FEJ=<a pusholt fej>] review-csomag.sh <os|commerce|marveen|ai|cap|barka|live> <PR> <task_id> [cimke]
+USAGE="usage: [REVIEW_CSOMAG_REPO=<sajat klon>] [REVIEW_CSOMAG_FEJ=<a pusholt fej>] review-csomag.sh <os|commerce|marveen|ai|cap|barka|live|ondemand> <PR> <task_id> [cimke]
        review-csomag.sh docs <fajl> <task_id> [cimke]"
 ZONA="${REVIEW_CSOMAG_DIR:-/home/marveen/marveen/review-csomagok}"
 
@@ -160,6 +160,8 @@ case "${1:-}" in
   barka) DEFAULT_REPO=/home/marveen/work/Barka; PFX="pr-barka"; SLUG=KratoBal/Barka ;;
   # Acropora Live Studio (Balázs 2026-12-22, card c58fe883; barracuda 78192): pr-live<N>
   live) DEFAULT_REPO=/home/marveen/work/acropora-live; PFX="pr-live"; SLUG=KratoBal/acropora-live ;;
+  # Acropora OnDemand, the training and course service (card 2384ba20): pr-ondemand<N>
+  ondemand) DEFAULT_REPO=/home/marveen/work/acropora-ondemand; PFX="pr-ondemand"; SLUG=KratoBal/acropora-ondemand ;;
   *) echo "$USAGE" >&2; exit 2 ;;
 esac
 REPO="${REVIEW_CSOMAG_REPO:-$DEFAULT_REPO}"

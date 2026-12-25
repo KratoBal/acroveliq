@@ -92,6 +92,9 @@ check 'cap -> KratoBal/caparium-napplo#N in pr-cap<N>' 1 "$(g "$T/caprepo" cap 3
 echo 'the live-show studio (barracuda 78192): pr-live<N> is KratoBal/acropora-live#N'
 git init -q "$T/liverepo"; git -C "$T/liverepo" remote add origin https://github.com/KratoBal/acropora-live.git
 check 'live -> KratoBal/acropora-live#N in pr-live<N>' 1 "$(g "$T/liverepo" live 1 | grep -c 'pr-live1 pr: KratoBal/acropora-live#1 umask=')"
+echo 'OnDemand (card 2384ba20): pr-ondemand<N> is KratoBal/acropora-ondemand#N'
+git init -q "$T/odrepo"; git -C "$T/odrepo" remote add origin https://github.com/KratoBal/acropora-ondemand.git
+check 'ondemand -> KratoBal/acropora-ondemand#N in pr-ondemand<N>' 1 "$(g "$T/odrepo" ondemand 2 | grep -c 'pr-ondemand2 pr: KratoBal/acropora-ondemand#2 umask=')"
 check 'cap with a clone of another repo -> refuse' 1 "$(g "$T/repo" cap 4 >/dev/null; echo $?)"
 
 echo 'Barka (acrobot 60141): pr-barka<N> is KratoBal/Barka#N'
