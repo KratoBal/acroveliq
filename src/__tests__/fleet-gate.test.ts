@@ -39,6 +39,7 @@ const OS_DB = 'iwm34jaqp9xmwb72qkrqkwhy'
 const AI_DB = 'cpnjvtte02yakzs9vb0jffky'
 // the stage OS database (a copy of real data), a psql-ro target since fleet-ro-olvaso-ut
 const STAGE_OS_DB = 'dbpcyjbsbl2gfwtpn1ppw4vc'
+const ONDEMAND_DB = 'ondemand-adatbazis-kulcsa'
 const API = 't9gxx94ecwekwruxngps5i6v'
 const WEB = 'dnt6jzza68wnuamvi93whn28'
 const PARTNER = 'iknrqjk9xeyydc5fibrk5tbp'
@@ -70,7 +71,7 @@ function world(host: string) {
   const docker = stub(
     'docker',
     `case "$*" in
-  "ps --format {{.Names}}") printf '%s\\n' ${OS_DB}-163020 ${AI_DB}-091011 ${STAGE_OS_DB}-200500 ${API}-120000 coolify-db xdfswedgxuehokvymhjotpfs-1 ${WEB}-120100 ;;
+  "ps --format {{.Names}}") printf '%s\\n' ${OS_DB}-163020 ${AI_DB}-091011 ${STAGE_OS_DB}-200500 ${API}-120000 coolify-db xdfswedgxuehokvymhjotpfs-1 ${WEB}-120100 ${ONDEMAND_DB}-1 ;;
   "ps -a --format {{.Names}}") printf '%s\\n' restore-proba-ai-old coolify-db ;;
   "ps --format {{.Names}}|{{.Image}}|{{.Status}}") echo "${OS_DB}-163020|img|Up" ;;
   *" pg_dump "*) if [ -f "${dir}/dump-fail" ]; then printf 'HALF'; exit 1; elif [ -f "${dir}/dump-broken" ]; then printf 'BROKEN'; else printf 'DUMPDATA'; fi ;;
@@ -164,6 +165,8 @@ describe('fleet-gate: what passes', () => {
       [s, 'image-prune-2h', 'docker [image] [prune] [-a] [-f] [--filter] [until=2h]'],
       [p, `pg-dump ${OS_DB} acropora acropora`, `docker [exec] [${OS_DB}-163020] [pg_dump] [-Fc] [-U] [acropora] [-d] [acropora]`],
       [p, `pg-dump xdfswedgxuehokvymhjotpfs medusa postgres`, `docker [exec] [xdfswedgxuehokvymhjotpfs-1] [pg_dump] [-Fc] [-U] [postgres] [-d] [medusa]`],
+      [p, `pg-dump ${ONDEMAND_DB} ondemand ondemand`, `docker [exec] [${ONDEMAND_DB}-1] [pg_dump] [-Fc] [-U] [ondemand] [-d] [ondemand]`],
+      [p, `pg-restore-list ${ONDEMAND_DB}`, `docker [exec] [-i] [${ONDEMAND_DB}-1] [pg_restore] [-l]`],
       [s, `pg-restore-list ${AI_DB}`, `docker [exec] [-i] [${AI_DB}-091011] [pg_restore] [-l]`],
       [p, 'docstore-tar', `docker [exec] [${API}-120000] [tar] [-C] [/data] [-cf] [-] [document-store]`],
     ]
@@ -376,6 +379,25 @@ describe('fleet-gate: what passes', () => {
       [r.code, restoreAt > 0, asked.length, asked.every((c) => c.includes('[pg_isready] [-h] [127.0.0.1]'))],
       'GATE-RESTORE-PROBE-TCP',
     ).toEqual([0, true, 2, true])
+  }, 15_000)
+
+  it('GATE-ONDEMAND-COUNTS: numbers only, read-only, the moment is ten digits; restore-probe ondemand asks the same six tables', () => {
+    const tables = ['Film', 'ScriptImport', 'ScriptBlock', 'BlockRevision', 'Shot', 'ShotOperation']
+    const sqlOf = (calls: string[]) => calls.find((c) => c.includes('[psql]')) ?? ''
+    const live = world(PROD).run('ondemand-counts 1766690000')
+    const probe = world(STAGE).run('restore-probe ondemand', 'DUMP')
+    expect(
+      [
+        live.code,
+        sqlOf(live.calls).startsWith(`docker [exec] [-e] [PGOPTIONS=-c default_transaction_read_only=on] [${ONDEMAND_DB}-1] [psql] [-X] [-U] [ondemand] [-d] [ondemand] [-Atc] [select `),
+        tables.every((t) => new RegExp(`'\\s?${t}='\\|\\|\\(select count\\(\\*\\) filter \\(where "(createdAt|importedAt|receivedAt)" <= to_timestamp\\(1766690000\\) at time zone 'UTC'\\)\\|\\|'/'\\|\\|count\\(\\*\\) from "${t}"\\)`).test(sqlOf(live.calls))),
+        probe.code,
+        tables.every((t) => sqlOf(probe.calls).includes(`${t}='||(select count(*) from "${t}")`)),
+        sqlOf(probe.calls).includes('conversations'),
+        probe.calls.at(-1)?.includes('[rm] [-f]'),
+      ],
+      'GATE-ONDEMAND-COUNTS',
+    ).toEqual([0, true, true, 0, true, false, true])
   }, 15_000)
 
   it('GATE-BACKUP: backup-db and backup-docstore write and verify; get hands out a listed backup; put stores once, under tavoli/', () => {
@@ -759,6 +781,20 @@ describe('fleet-gate: what does not pass', () => {
       [p, `pg-dump ${AI_DB} acropora_ai acropora_ai`], // the AI database is the other host's
       [p, 'image-prune-2h'], // stage only
       [p, 'restore-probe'], // stage only
+      [p, 'restore-probe ondemand'],
+      [s, 'restore-probe os'],
+      [s, 'restore-probe ondemand os'],
+      [s, 'ondemand-counts 1766690000'], // prod only
+      [p, 'ondemand-counts'],
+      [p, 'ondemand-counts 176669000'],
+      [p, 'ondemand-counts 17666900000'],
+      [p, 'ondemand-counts 1766690000 1'],
+      [p, 'ondemand-counts 176669000)'],
+      [p, 'ondemand-counts 1766690x00'],
+      [p, `pg-dump ${ONDEMAND_DB} ondemand postgres`],
+      [s, `pg-dump ${ONDEMAND_DB} ondemand ondemand`],
+      [p, `psql-ro ${ONDEMAND_DB} ondemand`, 'select 1;'], // no free query on the film scripts
+      [p, `backup-db ${ONDEMAND_DB} ondemand ondemand x`],
       [s, 'env-get'], // prod only
       [s, 'docstore-tar'],
       [p, 'backup-get dump acropora ../../etc/passwd'],
@@ -894,7 +930,10 @@ describe('fleet-gate: the callers', () => {
       ['scripts/szamla-dupla-ellenorzo.sh', PROD, `psql-ro ${OS_DB} acropora tuples-spaced-pipe`, `psql-ro ${OS_DB} acropora tuples-spaced-pipe`],
       ['scripts/ai-db-nas-mentes.sh', STAGE, `pg-dump ${AI_DB} acropora_ai acropora_ai`, 'pg-dump "$AI_CONTAINER" "$AI_DB_NAME" "$AI_DB_USER"'],
       ['scripts/ai-db-nas-mentes.sh', STAGE, `pg-restore-list ${AI_DB}`, 'pg-restore-list "$AI_CONTAINER"'],
-      ['scripts/visszaallitasi-proba.sh', STAGE, 'restore-probe', 'sssh restore-probe'],
+      ['scripts/visszaallitasi-proba.sh', STAGE, 'restore-probe', 'sssh restore-probe < '],
+      ['scripts/visszaallitasi-proba.sh', STAGE, 'restore-probe ondemand', 'sssh restore-probe ondemand < '],
+      ['scripts/visszaallitasi-proba.sh', PROD, 'ondemand-counts 1766690000', 'ondemand-counts "$FT"'],
+      ['scripts/ai-db-nas-mentes.sh', PROD, `pg-dump ${ONDEMAND_DB} ondemand ondemand`, `AI_CONTAINER=${ONDEMAND_DB}`],
       ['scripts/visszaallitasi-proba.sh', STAGE, `psql-ro ${AI_DB} acropora_ai tuples`, 'sssh psql-ro "$AI_LIVE" acropora_ai tuples'],
       ['scripts/arajanlat-sablon-elesre.sh', PROD, 'quote-templates-sync plan', 'quote-templates-sync "$MODE" < "$FILE"'],
       ['scripts/arajanlat-sablon-elesre.sh', PROD, 'quote-templates-sync apply', 'quote-templates-sync "$MODE" < "$FILE"'],

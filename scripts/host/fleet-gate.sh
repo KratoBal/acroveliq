@@ -113,15 +113,16 @@ BACKUP_PUT=""  # what this host may store from the other one
 host_config() {
   case "$HOST" in
     acropora-prod-01)
-      OPS="ps system-df df uptime reboot-required apt-check sshd-match builder-prune psql-ro pg-dump pg-restore-list docstore-tar docstore-count env-get backup-db backup-docstore backup-get backup-sum backup-put backup-prune quote-templates-sync app-log fleet-ro-grant hosti-kerj hosti-vegrehajt hosti-allapot hosti-kep hosti-naplo kep frissites-jovahagy frissites-visszavon frissites-allapot restart-policy"
+      OPS="ps system-df df uptime reboot-required apt-check sshd-match builder-prune psql-ro pg-dump pg-restore-list ondemand-counts docstore-tar docstore-count env-get backup-db backup-docstore backup-get backup-sum backup-put backup-prune quote-templates-sync app-log fleet-ro-grant hosti-kerj hosti-vegrehajt hosti-allapot hosti-kep hosti-naplo kep frissites-jovahagy frissites-visszavon frissites-allapot restart-policy"
       # fleet-ro-grant: the fleet_ro grants of the OS database, through fleet_ro_grantor
       GRANT_TARGETS="iwm34jaqp9xmwb72qkrqkwhy:acropora"
       # psql-ro connects as fleet_ro, a read-only role with per-table, per-column
       # SELECT grants only (#63; no pg_read_all_data, no superuser):
       # docs/fleet-gate.md, "Telepítés, gépenként"
       PSQL_TARGETS="iwm34jaqp9xmwb72qkrqkwhy:acropora:fleet_ro"
-      DUMP_TARGETS="iwm34jaqp9xmwb72qkrqkwhy:acropora:acropora xdfswedgxuehokvymhjotpfs:medusa:postgres"
-      RESTORE_LIST_KEYS="iwm34jaqp9xmwb72qkrqkwhy xdfswedgxuehokvymhjotpfs"
+      DUMP_TARGETS="iwm34jaqp9xmwb72qkrqkwhy:acropora:acropora xdfswedgxuehokvymhjotpfs:medusa:postgres ondemand-adatbazis-kulcsa:ondemand:ondemand"
+      RESTORE_LIST_KEYS="iwm34jaqp9xmwb72qkrqkwhy xdfswedgxuehokvymhjotpfs ondemand-adatbazis-kulcsa"
+      ONDEMAND_KEY="ondemand-adatbazis-kulcsa"
       DOCSTORE_KEY="t9gxx94ecwekwruxngps5i6v"
       ENV_GET_KEY="t9gxx94ecwekwruxngps5i6v"
       ENV_GET_NAMES="MEDUSA_ADMIN_URL MEDUSA_PROJECTION_SCHEDULE_ENABLED"
@@ -193,6 +194,19 @@ resolve() {
     case "$name" in "$key"|"$key"-*) echo "$name"; return 0 ;; esac
   done
   deny "'$OP': nincs futó konténer ehhez: $key"
+}
+# ondemand_counts_sql [epoch]: "Film=<rows> ...", or with a moment "Film=<rows then>/<rows today> ...". The six tables only ever
+# grow (the app archives, it does not delete), so a whole dump holds no fewer than the first number and no more than the second.
+ondemand_counts_sql() {
+  local t col sql="select ''" sep=""
+  for t in Film:createdAt ScriptImport:importedAt ScriptBlock:createdAt BlockRevision:createdAt Shot:createdAt ShotOperation:receivedAt; do
+    col="${t##*:}"; t="${t%%:*}"
+    sql="$sql||'$sep$t='||(select "
+    # Prisma keeps the time without a zone, in UTC
+    [ -z "${1:-}" ] || sql="${sql}count(*) filter (where \"$col\" <= to_timestamp($1) at time zone 'UTC')||'/'||"
+    sql="${sql}count(*) from \"$t\")"; sep=" "
+  done
+  printf '%s' "$sql"
 }
 args() { [ "$NARGS" -eq "$1" ] || deny "'$OP': $1 argumentum kell, $NARGS jött"; }
 # frissites-jovahagy: is the date today or tomorrow in Europe/Budapest (the approval is given the evening before, or after midnight)
@@ -487,6 +501,16 @@ case "$OP" in
     allow pg-restore-list "${W[1]}"
     exec "$DOCKER" exec -i "$C" pg_restore -l
     ;;
+  ondemand-counts)
+    # ondemand-counts <epoch seconds>: how many rows the live OnDemand database holds, and how many of them existed then (when a
+    # dump was taken). Numbers only: no title, text or name of anybody. The SQL is the gate's, the caller gives ten digits.
+    args 1
+    case "${W[1]}" in *[!0-9]*) deny "'ondemand-counts': másodperc kell (10 számjegy)" ;; esac
+    [ "${#W[1]}" -eq 10 ] || deny "'ondemand-counts': másodperc kell (10 számjegy)"
+    C="$(resolve "$ONDEMAND_KEY")" || exit 2
+    allow ondemand-counts "${W[1]}"
+    exec "$DOCKER" exec -e 'PGOPTIONS=-c default_transaction_read_only=on' "$C" psql -X -U ondemand -d ondemand -Atc "$(ondemand_counts_sql "${W[1]}")"
+    ;;
   docstore-tar)
     args 0
     C="$(resolve "$DOCSTORE_KEY")" || exit 2
@@ -505,7 +529,16 @@ case "$OP" in
     # one fixed count query runs on it, the container is removed in any case.
     # newest= is the restored messages' newest created_at in epoch seconds (card f7d08f28): the caller compares it
     # with what the live database held at the dump's time, so a dump with old content under a fresh name fails.
-    args 0; allow restore-probe
+    # restore-probe ondemand: the same for a dump of the OnDemand database, with that database's own fixed counts.
+    if [ "$NARGS" -ne 0 ]; then
+      args 1
+      [ "${W[1]}" = ondemand ] || deny "'restore-probe': csak az ondemand szó állhat utána"
+      COUNTS="$(ondemand_counts_sql)"
+      allow restore-probe ondemand
+    else
+      COUNTS="select 'conversations='||(select count(*) from conversations)||' messages='||(select count(*) from messages)||' answer_ratings='||(select count(*) from answer_ratings)||' newest='||coalesce((select extract(epoch from max(created_at))::bigint from messages)::text, 'none')"
+      allow restore-probe
+    fi
     for old in $("$DOCKER" ps -a --format '{{.Names}}'); do
       case "$old" in restore-proba-ai-*) "$DOCKER" rm -f "$old" >/dev/null 2>&1 || true ;; esac
     done
@@ -525,8 +558,7 @@ case "$OP" in
     done
     [ -n "$ready" ] || { echo "fleet-gate: a próba-adatbázis nem állt fel" >&2; exit 1; }
     "$DOCKER" exec -i "$C" pg_restore --no-owner --no-privileges -U acropora_ai -d acropora_ai || { echo "fleet-gate: a pg_restore hibával tért vissza" >&2; exit 1; }
-    "$DOCKER" exec "$C" psql -X -U acropora_ai -d acropora_ai -Atc \
-      "select 'conversations='||(select count(*) from conversations)||' messages='||(select count(*) from messages)||' answer_ratings='||(select count(*) from answer_ratings)||' newest='||coalesce((select extract(epoch from max(created_at))::bigint from messages)::text, 'none')"
+    "$DOCKER" exec "$C" psql -X -U acropora_ai -d acropora_ai -Atc "$COUNTS"
     ;;
   env-get)
     # env-get: the values of a fixed few variables of one fixed container,

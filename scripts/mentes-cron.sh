@@ -19,6 +19,8 @@ mkdir -p "$ROOT/store/backup-work"
 case "${1:-}" in
   fleet) CMD=(bash "$ROOT/scripts/fleet-backup.sh") ;;
   ai)    CMD=(bash "$ROOT/scripts/ai-db-nas-mentes.sh") ;;
+  # the film scripts (card of the OnDemand start); meant for every 4 hours
+  ondemand) CMD=(bash "$ROOT/scripts/ai-db-nas-mentes.sh" ondemand) ;;
   proba) CMD=(bash "$ROOT/scripts/visszaallitasi-proba.sh" all) ;;
   # the day's second OS point at midday (D12, card 31f77220); its guard is os-del-mentes.sh ellenoriz
   osdel) CMD=(bash "$ROOT/scripts/os-del-mentes.sh" futtat) ;;
