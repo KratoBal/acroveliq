@@ -217,9 +217,12 @@ describe('nehez-futas-or', () => {
     expect(await until(() => existsSync(w.file)), 'NEHEZ-OR-GATE').toBe(true)
     const one = pid()
     expect(alive(one), 'NEHEZ-OR-GATE-ALIVE').toBe(true)
+    // while it runs the call starts no process at all: a stand-in in its place would leave a mark
+    const mark = join(w.dir, 'masodik')
+    writeFileSync(join(w.dir, 'scripts/nehez-futas-or.py'), `open(${JSON.stringify(mark)}, 'w')\n`)
     expect(call('npx tsc').stdout, 'NEHEZ-OR-GATE-STILL-DENIES').toContain('deny')
     await wait(400)
-    expect({ pid: pid(), alive: alive(one) }, 'NEHEZ-OR-GATE-ONE').toEqual({ pid: one, alive: true })
+    expect({ pid: pid(), alive: alive(one), second: existsSync(mark) }, 'NEHEZ-OR-GATE-ONE').toEqual({ pid: one, alive: true, second: false })
     // it ends with its agent, and a folder it cannot use does not touch the call
     expect(await until(() => !alive(one)), 'NEHEZ-OR-GATE-END').toBe(true)
     expect(call('git status', 'Bash', { NEHEZ_OR_DIR: '/nincs-ilyen' }).status, 'NEHEZ-OR-GATE-FAIL-OPEN').toBe(0)
