@@ -18,6 +18,8 @@
 #                                                    vs the live AI database, then removed; the
 #                                                    newest message as fresh as live was at the
 #                                                    dump's time (needs the reinstalled host gate)
+#   ondemand  Acropora_Backup/acropora-ondemand/*.dump  the same throwaway container (restore-probe ondemand); every table holds no
+#                                                    fewer rows than live had when the dump was taken, and no more than today
 #   os, commerce, docstore                           NOT restored here: only the RESULT is read
 #                    Acropora_Backup/acropora-restore-probe/result-*.json  (the newest one)
 #
@@ -29,7 +31,7 @@
 # weekly, Sunday 04:40) and the fleet reads its JSON, through scripts/visszaallitasi-proba-eredmeny.py.
 # A result older than PROBA_RESULT_MAX_AGE_H (default 192, eight days) is a stopped probe.
 #
-# USAGE   bash scripts/visszaallitasi-proba.sh [fleet|ai|os|commerce|docstore|host|all]   (default: all)
+# USAGE   bash scripts/visszaallitasi-proba.sh [fleet|ai|ondemand|os|commerce|docstore|host|all]   (default: all)
 #         host = os + commerce + docstore
 # EXIT 0 only if every covered backup restored and passed its checks.
 #
@@ -60,6 +62,7 @@ fi
 KEY=/home/marveen/.ssh/id_ed25519_csupor_backup
 NAS=AcroBot@100.98.191.44
 STAGE=fleet@100.88.199.87
+PROD=fleet@162.55.216.28
 STAGE_KEY=/home/marveen/.ssh/id_ed25519_acropora_monitor
 AI_LIVE=cpnjvtte02yakzs9vb0jffky
 WORK="$ROOT/store/backup-work/proba"
@@ -170,6 +173,31 @@ print(int(time.mktime(time.strptime("%s %s:%s:%s" % m.groups(), "%Y-%m-%d %H:%M:
     # restore prints "conversations=0 ..." which is not an empty string (barracuda's review).
     python3 "$ROOT/scripts/visszaallitasi-proba-ai.py" "$GOT" "$LIVE" "$F" || FAILS=$((FAILS + 1))
     rm -f "$WORK/ai.dump"
+  fi
+fi
+
+if [ "$WHAT" = all ] || [ "$WHAT" = ondemand ]; then
+  echo "== OnDemand adatbazis"
+  F=$(nas_ls Acropora_Backup/acropora-ondemand | /bin/grep -o 'acropora-ondemand-[0-9_-]*\.dump' | sort | tail -1)
+  FT=$(python3 -c 'import re,sys,time
+m = re.search(r"(\d{4}-\d{2}-\d{2})_(\d{2})-(\d{2})-(\d{2})", sys.argv[1])
+print(int(time.mktime(time.strptime("%s %s:%s:%s" % m.groups(), "%Y-%m-%d %H:%M:%S"))) if m else "")' "$F")
+  if [ -z "$FT" ]; then fail ondemand "nincs fajl a NAS-on (vagy a neveben nincs ido): ${F:-ures}"; else
+    # it is taken every 4 hours: two missed ones are a stopped backup
+    MAX_AGE_H=9 age_ok ondemand "$F"
+    rm -f "$WORK/ondemand.dump"; T0=$(ms_now); nas_get "Acropora_Backup/acropora-ondemand/$F" "$WORK/ondemand.dump"
+    T1=$(ms_now); SIZE=$(stat -c %s "$WORK/ondemand.dump" 2>/dev/null)
+    if ! GOT=$(T=900 sssh restore-probe ondemand < "$WORK/ondemand.dump" 2> "$WORK/ondemand-restore.err"); then
+      fail ondemand "a visszatoltes hibaval tert vissza: $(head -c 300 "$WORK/ondemand-restore.err")"
+      add_time "ondemand nem merheto (a visszatoltes hibaval tert vissza)"
+    else
+      T2=$(ms_now)
+      add_time "ondemand $(mezo_ido "$T1" "$T2") (letoltes $(secs "$T0" "$T1")s, $(mezo_meret "$SIZE"))"
+      LIVE=$(timeout 300 ssh -o BatchMode=yes -o ConnectTimeout=10 -i "$STAGE_KEY" "$PROD" ondemand-counts "$FT" < /dev/null)
+      echo "   $F"; echo "   visszatoltve: $GOT"; echo "   elo (akkor/ma): $LIVE"
+      python3 "$ROOT/scripts/visszaallitasi-proba-ondemand.py" "$GOT" "$LIVE" || FAILS=$((FAILS + 1))
+    fi
+    rm -f "$WORK/ondemand.dump" "$WORK/ondemand-restore.err"
   fi
 fi
 
