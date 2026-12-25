@@ -1,0 +1,267 @@
+#!/usr/bin/env python3
+"""ANSWERS: Does this Acropora OS release touch billing, and does the last billing UI gate run speak for it?
+
+Used by scripts/eles-napi-felhozas.sh (card 8397a6af). Balazs's order (2026-12-16): every release that touches billing
+goes out after a green run of the billing UI gate (agents/barracuda/szamla-ui/kapu.mjs). Nothing enforced it, and
+several billing releases went live without a run between 12-23 and 12-25.
+
+P is the live commit, S the one to release, G the commit of the gate's page (utolso-kapu.json).
+  - P..S touches no billing file: the gate is not needed.
+  - otherwise the page must be green, G must lie on P..S (or be S), and G..S must touch no billing file.
+The page's `green` field decides, never the exit code of kapu.mjs: that is 1 on a green page too (step 9.3).
+A missing, unreadable or malformed page is not green.
+
+    szamla_kapu.py fajlok <compare.json>          the billing files of a GitHub compare answer, one per line
+    szamla_kapu.py commitok <commits folder>      one line per commit that touches billing, oldest first
+                                                  (<nnn>.json files: the answers of GET /repos/.../commits/<sha>)
+    szamla_kapu.py lap <utolso-kapu.json>         first line: G if the page is green, or "-"; second line: its state in words
+    exit 0: answered (an empty list is an answer); exit 2: the input cannot be judged, the reason on stderr.
+
+The caller must stop on every exit code but 0.
+"""
+import json
+import os
+import re
+import sys
+
+# GitHub cuts the file list of a compare, and one page of a commit's, at 300: a full list may be a cut one.
+FILE_LIMIT = 300
+
+# THE BILLING FILES OF KratoBal/acropora-os, IN THIS ONE PLACE. Each entry is the start of a path. Taken from the code
+# (2026-12-25, main 41f92525b): what the screens and the endpoints of the gate's steps are made of and import directly,
+# checked against the 39 merged PRs the gate's README names (each one touches the list).
+# Generous on purpose: an entry too many costs a gate run, a missing one lets an unmeasured billing change out.
+# NOT IN IT, knowingly: what every screen shares (auth, app.module, the web's API client and navigation, pnpm-lock.yaml),
+# the UNAS and the Medusa sync beyond the orders, the product pages,
+# and packages/types/src/index.ts, which only re-exports: the file it names is in the same diff.
+BILLING = (
+    # documents, issuing, payments, and what they are sent and stored with
+    "apps/api/src/billing/",
+    "apps/api/src/maintenance-invoice/",
+    "apps/api/src/missing-invoices/",
+    "apps/api/src/documents/pdf/",
+    "apps/api/src/service-assets/document-store/",
+    "apps/api/src/notifications/mail/",
+    "apps/api/src/integrations/szamlazz/",
+    "apps/api/src/integrations/webshop-invoice/",
+    "apps/api/src/integrations/webshop-tax/",
+    "apps/api/src/integrations/webshop-wallet/",
+    "apps/api/src/integrations/nav/",
+    "apps/api/src/integrations/vies/",
+    "apps/api/src/integrations/ebiz/",
+    "apps/api/src/integrations/simplepay/",
+    "apps/api/src/integrations/stripe-settlement/",
+    "apps/api/src/integrations/foxpost/",
+    "apps/api/src/integrations/gls/",
+    "apps/api/src/integrations/carriers/",
+    "apps/api/src/integrations/medusa/medusa-admin.client.ts",
+    # what a document is made from
+    "apps/api/src/orders/",
+    "apps/api/src/pos/",
+    "apps/api/src/cash-registers/",
+    "apps/api/src/quotes/",
+    "apps/api/src/contracts/",
+    "apps/api/src/completion-certificates/",
+    "apps/api/src/purchasing/",
+    "apps/api/src/customers/",
+    "apps/api/src/suppliers/",
+    "apps/api/src/webshop-gift-cards/",
+    "apps/api/src/webshop-coupons/",
+    "apps/api/src/webshop-customer-discounts/",
+    "apps/api/src/webshop-price-rules/",
+    # the stock and the points a document moves
+    "apps/api/src/inventory/",
+    "apps/api/src/loyalty-",
+    "apps/api/src/common/inventory-movement-writer.ts",
+    "apps/api/src/common/package-stock.ts",
+    "apps/api/src/common/stock-item-writer.ts",
+    "apps/api/src/common/stock-ledger.util.ts",
+    "apps/api/src/common/unas-package-product.util.ts",
+    "apps/api/src/common/warehouse.util.ts",
+    "apps/api/src/common/webshop-stock-lock.ts",
+    # its number, its day, its price, and two people issuing at once
+    "apps/api/src/common/code-generator.util.ts",
+    "apps/api/src/common/transaction-retry.util.ts",
+    "apps/api/src/common/unique-code.util.ts",
+    "apps/api/src/dashboard/budapest-day.ts",
+    "apps/api/src/products/catalog-authority.ts",
+    "apps/api/src/products/local-product-sku.ts",
+    "apps/api/src/products/own-sale.ts",
+    # the pages
+    "apps/web/src/app/(shell)/penzugy/",
+    "apps/web/src/app/(shell)/pos/",
+    "apps/web/src/app/(shell)/ajanlatok/",
+    "apps/web/src/app/(shell)/partnerek/",
+    "apps/web/src/app/(shell)/vevok/",
+    "apps/web/src/app/(shell)/raktar/",
+    "apps/web/src/app/(shell)/keszlet-",
+    "apps/web/src/app/(shell)/beszerzes/nav-szamlak/",
+    "apps/web/src/app/(shell)/webshop/rendelesek/",
+    "apps/web/src/app/(shell)/admin/integrations/szamlazz/",
+    "apps/web/src/components/billing/",
+    "apps/web/src/components/customers/",
+    "apps/web/src/components/finance/",
+    "apps/web/src/components/inventory/",
+    "apps/web/src/components/pos/",
+    "apps/web/src/components/purchasing/",
+    "apps/web/src/components/quotes/",
+    "apps/web/src/components/suppliers/",
+    "apps/web/src/components/vies/",
+    "apps/web/src/components/webshop-orders/",
+    "apps/web/src/components/webshop/webshop-orders-page.tsx",
+    "apps/web/src/components/service-jobs/maintenance-invoice-",
+    "apps/web/src/components/pilot/pilot-ui.tsx",
+    "apps/web/src/lib/api/bank-transfers.ts",
+    "apps/web/src/lib/api/billing-documents.ts",
+    "apps/web/src/lib/api/customers.ts",
+    "apps/web/src/lib/api/due-invoices.ts",
+    "apps/web/src/lib/api/feed-backfill.ts",
+    "apps/web/src/lib/api/inventory.ts",
+    "apps/web/src/lib/api/lost-answer.ts",
+    "apps/web/src/lib/api/maintenance-invoice.ts",
+    "apps/web/src/lib/api/missing-invoices.ts",
+    "apps/web/src/lib/api/nav-",
+    "apps/web/src/lib/api/paid-marks.ts",
+    "apps/web/src/lib/api/pos.ts",
+    "apps/web/src/lib/api/postal-code.ts",
+    "apps/web/src/lib/api/quotes.ts",
+    "apps/web/src/lib/api/stock-corrections.ts",
+    "apps/web/src/lib/api/suppliers.ts",
+    "apps/web/src/lib/api/szamlazz-connection.ts",
+    "apps/web/src/lib/api/unas-orders.ts",
+    "apps/web/src/lib/api/vies-vat.ts",
+    "apps/web/src/lib/api/webshop-orders.ts",
+    # the shared packages
+    "packages/database/prisma/schema.prisma",
+    "packages/database/prisma/migrations/",
+    "packages/types/src/bank-transfer-pairing.ts",
+    "packages/types/src/billing-",
+    "packages/types/src/buyer-tax-number.ts",
+    "packages/types/src/cash-registers.ts",
+    "packages/types/src/contract-billing.ts",
+    "packages/types/src/customer-management.ts",
+    "packages/types/src/due-invoices.ts",
+    "packages/types/src/hu-tax-number.ts",
+    "packages/types/src/inventory",
+    "packages/types/src/lost-answer.ts",
+    "packages/types/src/loyalty-",
+    "packages/types/src/maintenance-invoice.ts",
+    "packages/types/src/missing-invoices.ts",
+    "packages/types/src/number-format.ts",
+    "packages/types/src/pos-",
+    "packages/types/src/pos.ts",
+    "packages/types/src/quote-",
+    "packages/types/src/quotes.ts",
+    "packages/types/src/supplier-management.ts",
+    "packages/types/src/vies-address.ts",
+    "packages/types/src/webshop-gift-cards.ts",
+    "packages/types/src/webshop-order-",
+    "packages/types/src/webshop-orders.ts",
+    "packages/ui/src/",
+    "packages/rich-text/src/",
+)
+
+# never built into the api or the web image, so no gate run can say anything about them
+NOT_SHIPPED = re.compile(r"\.(spec|test)\.tsx?$|\.md$")
+
+
+class Unreadable(Exception):
+    """The input cannot be judged: the release stops."""
+
+
+def is_billing(path: str) -> bool:
+    return path.startswith(BILLING) and not NOT_SHIPPED.search(path)
+
+
+def billing_files(answer) -> list:
+    """The billing files of a compare or a commit answer. A renamed file counts under its old name too."""
+    files = answer.get("files") if isinstance(answer, dict) else None
+    if not isinstance(files, list):
+        raise Unreadable("no file list in the GitHub answer")
+    if len(files) >= FILE_LIMIT:
+        raise Unreadable(f"{len(files)} files in the GitHub answer, which cuts the list at {FILE_LIMIT}")
+    hits = []
+    for f in files:
+        if not isinstance(f, dict) or not isinstance(f.get("filename"), str):
+            raise Unreadable("a file without a name in the GitHub answer")
+        names = [f["filename"], f.get("previous_filename") or ""]
+        if any(is_billing(n) for n in names):
+            hits.append(f["filename"])
+    return hits
+
+
+def load(path: str):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return json.load(fh)
+    except (OSError, ValueError) as e:
+        raise Unreadable(f"{os.path.basename(path)}: {type(e).__name__}") from e
+
+
+def commit_lines(folder: str) -> list:
+    """`<sha8> #<PR> <subject> :: <billing files>` per commit. A commit with a cut file list is named, not skipped."""
+    out = []
+    for name in sorted(os.listdir(folder)):
+        answer = load(os.path.join(folder, name))
+        sha = answer.get("sha") if isinstance(answer, dict) else None
+        if not isinstance(sha, str):
+            raise Unreadable(f"{name}: not a commit answer")
+        subject = (answer.get("commit") or {}).get("message", "").split("\n")[0].strip()
+        pr = re.search(r"^(.*?)\s*\((#\d+)\)$", subject)  # a squash merge's subject ends with its PR
+        head = f"{sha[:8]} {pr.group(2)} {one_line(pr.group(1), 100)}" if pr else f"{sha[:8]} {one_line(subject, 100)}"
+        try:
+            files = billing_files(answer)
+        except Unreadable as e:
+            out.append(f"{head} :: ({e})")
+            continue
+        if files:
+            out.append(f"{head} :: {' '.join(files)}")
+    return out
+
+
+def one_line(text, limit: int) -> str:
+    text = " ".join(str(text).split())
+    return text if len(text) <= limit else text[: limit - 3] + "..."
+
+
+def page_state(path: str) -> tuple:
+    """(G or None, the page's state in words). G only if the page is whole and green."""
+    try:
+        page = load(path)
+    except Unreadable as e:
+        return None, f"a kapu lapja nem olvashato ({e})"
+    if not isinstance(page, dict) or not isinstance(page.get("green"), bool) or not isinstance(page.get("reasons"), list):
+        return None, "a kapu lapja hibas alaku (green vagy reasons hianyzik)"
+    commit, finished, reasons = page.get("commit"), page.get("finished_at"), page["reasons"]
+    says = f"commit {one_line(commit, 40)}, kezdete {one_line(page.get('started_at'), 30)}, vege {one_line(finished, 30)}"
+    if not page["green"]:
+        why = one_line("; ".join(str(r) for r in reasons), 300) or "ok nelkul"
+        failed = page.get("failed")
+        red = one_line("; ".join(str(f) for f in failed), 300) if isinstance(failed, list) and failed else "nincs"
+        return None, f"a kapu lapja NEM zold: {why} (piros lepesek: {red}; {says})"
+    # a green page that contradicts itself was not written by the gate as it stands
+    if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{40}", commit) or not isinstance(finished, str) or not finished or reasons:
+        return None, f"a kapu lapja hibas alaku (zold, de a commit, a vege vagy a reasons nem illik hozza; {says})"
+    return commit, f"a kapu lapja zold ({says})"
+
+
+def main(argv: list) -> int:
+    if len(argv) != 2 or argv[0] not in ("fajlok", "commitok", "lap"):
+        print("hasznalat: szamla_kapu.py fajlok <compare.json> | commitok <mappa> | lap <utolso-kapu.json>", file=sys.stderr)
+        return 2
+    try:
+        if argv[0] == "lap":
+            commit, words = page_state(argv[1])
+            print(f"{commit or '-'}\n{words}")
+        else:
+            lines = billing_files(load(argv[1])) if argv[0] == "fajlok" else commit_lines(argv[1])
+            for line in lines:
+                print(line)
+    except Exception as e:  # whatever went wrong, the caller must not take it for an answer
+        print(one_line(e if isinstance(e, Unreadable) else f"{type(e).__name__}: {e}", 200), file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
