@@ -195,6 +195,9 @@ describe('memoria-or', () => {
   it('MEMORIA-OR-START-FAILING: an API that keeps refusing the start of a stopped agent is said once, at the fifth try, and the agent stays listed', () => {
     const t = tree({ korall: IDLE })
     t.run({ availMb: 500, now: T0 })
+    // the day's messages about runs that did not die are used up: this one has its own
+    const file = join(t.dir, 'store/memoria-or.state')
+    writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf-8')), alerts_sent: { kezi: Array.from({ length: 10 }, () => T0) } }))
     t.run({ availMb: 3000, now: T0 + 60 })
     for (let i = 0; i < 6; i++) t.run({ availMb: 3000, now: T0 + 660 + i * 60, code: '500' })
     expect(
@@ -316,6 +319,80 @@ describe('memoria-or', () => {
     expect(t.discord(), 'MEMORIA-OR-WATCHER-NOT-DISCORD').toEqual([])
   })
 
+  it('MEMORIA-OR-WATCHER-EACH: the hour is each agent\'s own: another silent watcher is told in it', () => {
+    const t = tree({})
+    const at = (minute: number, agents: string[]) => t.run({ availMb: 5000, now: T0 + minute * 60, procs: { runs: agents.map((agent) => ({ ...JEST, agent })), agents } })
+    at(0, ['nautilus'])
+    at(10, ['nautilus', 'murena'])
+    at(20, ['nautilus', 'murena'])
+    expect(t.acrobot().map((m) => m.split('Memória-őr: ')[1]!.split(' ')[0]), 'MEMORIA-OR-WATCHER-EACH').toEqual(['nautilus', 'murena'])
+  })
+
+  it('MEMORIA-OR-QUEUE-DOWN: what acrobot cannot be told for five minutes goes to Discord once, and says so; acrobot gets it when the queue is back', () => {
+    const t = tree({ korall: BUSY })
+    writeFileSync(join(t.dir, 'queue-down'), '')
+    const at = (minute: number, availMb = 500) => t.run({ availMb, now: T0 + minute * 60 })
+    for (let i = 0; i < 7; i++) at(i) // the first try is in the third minute
+    expect(t.discord(), 'MEMORIA-OR-QUEUE-DOWN-EARLY').toEqual([])
+    for (let i = 7; i < 12; i++) at(i)
+    expect(t.discord(), 'MEMORIA-OR-QUEUE-DOWN').toHaveLength(1)
+    expect(t.discord()[0]!.split('\n').at(-1), 'MEMORIA-OR-QUEUE-DOWN-SAID').toBe('Acrobot most nem érhető el, ezért jön ide.')
+    expect(t.discord()[0], 'MEMORIA-OR-QUEUE-DOWN-NOT-SURE').not.toContain('nincs teendőd')
+    rmSync(join(t.dir, 'queue-down'))
+    at(12, 5000)
+    expect({ acrobot: t.acrobot().length, discord: t.discord().length }, 'MEMORIA-OR-QUEUE-BACK').toEqual({ acrobot: 1, discord: 1 })
+    expect(t.acrobot()[0], 'MEMORIA-OR-QUEUE-BACK-ALL').toContain('Ezen kívül még 4 ilyen eset volt.')
+    // a later failure has its own five minutes
+    writeFileSync(join(t.dir, 'queue-down'), '')
+    for (let i = 80; i < 84; i++) at(i)
+    expect(t.discord(), 'MEMORIA-OR-QUEUE-DOWN-ANEW').toHaveLength(1)
+  }, 20_000)
+
+  it('MEMORIA-OR-QUEUE-DOWN-ONCE: what is said once is on Discord once, however long the queue is down', () => {
+    const t = tree({})
+    writeFileSync(join(t.dir, 'store/memoria-or.state'), JSON.stringify({ alerts: [{ cause: 'indul', text: 'korall ágens nem indul', t: T0 }] }))
+    writeFileSync(join(t.dir, 'queue-down'), '')
+    for (const minute of [0, 5, 6, 12, 20]) t.run({ availMb: 5000, now: T0 + minute * 60 })
+    rmSync(join(t.dir, 'queue-down'))
+    t.run({ availMb: 5000, now: T0 + 1260 })
+    expect({ discord: t.discord().length, acrobot: t.acrobot().length }, 'MEMORIA-OR-QUEUE-DOWN-ONCE').toEqual({ discord: 1, acrobot: 1 })
+  })
+
+  it('MEMORIA-OR-ONCE-KEPT: what is said once waits its turn, whatever comes every minute and whatever used up its own limit', () => {
+    const t = tree({ korall: BUSY })
+    const file = join(t.dir, 'store/memoria-or.state')
+    const every = Array.from({ length: 60 }, (_, i) => ({ cause: 'nyomas', text: `Fogy ${i}`, t: T0 - 60 + i }))
+    const hands = Array.from({ length: 10 }, (_, i) => T0 - 7000 + i * 600)
+    writeFileSync(file, JSON.stringify({ alerts: [{ cause: 'indul', text: 'korall ágens nem indul', t: T0 - 90 }, ...every], alerts_sent: { kezi: hands, nyomas: [T0 - 60] } }))
+    writeFileSync(join(t.dir, 'queue-down'), '')
+    t.run({ availMb: 5000, now: T0 })
+    rmSync(join(t.dir, 'queue-down'))
+    t.run({ availMb: 5000, now: T0 + 60 })
+    expect(t.acrobot(), 'MEMORIA-OR-ONCE-KEPT').toEqual([expect.stringContaining('korall ágens nem indul')])
+  })
+
+  it('MEMORIA-OR-STANDING: an agent that stands for half an hour between the two limits is told once; one that runs again is not', () => {
+    const t = tree({ korall: IDLE, polip: IDLE })
+    t.run({ availMb: 500, now: T0 })
+    t.run({ availMb: 500, now: T0 + 60 })
+    for (const minute of [2, 15, 29]) t.run({ availMb: 1800, now: T0 + minute * 60, procs: { agents: ['polip'] } })
+    expect(t.acrobot(), 'MEMORIA-OR-STANDING-EARLY').toEqual([])
+    for (const minute of [31, 40, 70]) t.run({ availMb: 1800, now: T0 + minute * 60, procs: { agents: ['polip'] } })
+    expect(t.acrobot(), 'MEMORIA-OR-STANDING').toEqual([
+      'acrobot|acrobot|-|🟠 Memória-őr: korall ágenst leállítottam, és 31 perce áll. Most 1800 MB szabad, magamtól csak 2560 MB fölött indítom vissza. Ha kell a munkája, indítsd el kézzel.',
+    ])
+    // stopped again after a start: its half hour is new
+    t.run({ availMb: 3000, now: T0 + 4260 })
+    t.run({ availMb: 3000, now: T0 + 4860 })
+    t.run({ availMb: 3000, now: T0 + 5460 })
+    expect(t.stopped(), 'MEMORIA-OR-STANDING-BACK').toEqual([])
+    t.run({ availMb: 500, now: T0 + 5520 })
+    t.run({ availMb: 1800, now: T0 + 5580 })
+    expect(t.acrobot(), 'MEMORIA-OR-STANDING-ANEW').toHaveLength(1)
+    t.run({ availMb: 1800, now: T0 + 5520 + 1800 })
+    expect(t.acrobot(), 'MEMORIA-OR-STANDING-AGAIN').toHaveLength(2)
+  })
+
   it('MEMORIA-OR-EVENTS: what an agent\'s watcher stopped goes to Discord once, within the limits; only known words of the agent\'s file go out', () => {
     const t = tree({})
     const ev = (id: number, more: object = {}) => ({ id, why: 'nyomas', kind: 'jest', mb: 1802, free_mb: 900, done: true, ...more })
@@ -325,16 +402,16 @@ describe('memoria-or', () => {
     expect(t.discord(), 'MEMORIA-OR-EVENTS').toEqual(['42|🟠 Memória-őr: Leállítottam nautilus nehéz futását (jest, 1802 MB). A flotta konténerében 900 MB szabad memória maradt.\nNeked nincs teendőd.'])
     // two more inside five minutes wait, and then go out in one message, with the time they happened
     const late = new Date((T0 + 120) * 1000).toISOString().slice(11, 16)
-    t.setWatcher('nautilus', T0 + 60, [ev(T0 - 5), ev(T0 + 70, { kind: '@everyone <x>', mb: 'sok' }), ev(T0 + 80, { why: 'arva', done: false })])
+    t.setWatcher('nautilus', T0 + 60, [ev(T0 - 5), ev(T0 + 70, { kind: '@everyone <x>', mb: 'sok' }), ev(T0 + 80, { why: 'arva' }), ev(T0 + 81, { kind: 'tsc', mb: 700, done: false })])
     t.run({ availMb: 5000, now: T0 + 120, procs: { agents: ['nautilus'] } })
     expect(t.discord(), 'MEMORIA-OR-EVENTS-GAP').toHaveLength(1)
     t.run({ availMb: 5000, now: T0 + 360, procs: { agents: ['nautilus'] } })
     expect(t.discord().slice(1), 'MEMORIA-OR-EVENTS-TOGETHER').toEqual([
       `42|🟠 Memória-őr: (${late}) Leállítottam nautilus nehéz futását (futás, ? MB). A flotta konténerében 900 MB szabad memória maradt.\n` +
-        `(${late}) Leállítottam nautilus nehéz futását (jest, 1802 MB). nautilus már nem futott, de a futása ottmaradt. Nem halt meg minden folyamata, acrobot nézi meg.\nNeked nincs teendőd.`,
+        `(${late}) Leállítottam nautilus nehéz futását (jest, 1802 MB). nautilus már nem futott, de a futása ottmaradt.\nNeked nincs teendőd.`,
     ])
-    // the hand it needs is asked of acrobot, at once
-    expect(t.acrobot(), 'MEMORIA-OR-EVENTS-HAND').toEqual(['acrobot|acrobot|-|🟠 Memória-őr: Egy nehéz futás a leállítás után is él (nautilus). Nézd meg a folyamatait, és állítsd le kézzel.'])
+    // the one that did not die is not said to be stopped: it goes to acrobot alone, at once
+    expect(t.acrobot(), 'MEMORIA-OR-EVENTS-HAND').toEqual(['acrobot|acrobot|-|🟠 Memória-őr: Nem tudtam leállítani nautilus nehéz futását (tsc, 700 MB). A flotta konténerében 900 MB szabad memória maradt. Nem halt meg minden folyamata: nézd meg, és állítsd le kézzel.'])
     expect(t.discord().join(''), 'MEMORIA-OR-EVENTS-DASH').not.toMatch(/—|–| -- /)
   })
 
@@ -403,7 +480,7 @@ describe('memoria-or', () => {
     const later = [2, 3].map((i) => round(i).includes('Nem halt meg minden folyamata'))
     expect({ later, verbs: t.verbs() }, 'MEMORIA-OR-OWN-STUCK').toEqual({ later: [false, false], verbs: ['polip/stop'] })
     const said = t.acrobot().join('\n')
-    expect(said, 'MEMORIA-OR-OWN-STUCK-HAND').toContain('Egy nehéz futás a leállítás után is él (a fő ágens futása: ')
+    expect({ hand: /Nem tudtam leállítani a fő ágens nehéz futását \(jest, \d+ MB, a fő ágens futása: \d+\)/.test(said), discord: t.discord().join('').includes('nehéz futását') }, 'MEMORIA-OR-OWN-STUCK-HAND').toEqual({ hand: true, discord: false })
     for (const { number } of both) expect(said, 'MEMORIA-OR-OWN-STUCK-SAID').toContain(`a fő ágens futása: ${number}`)
   }, 25_000)
 

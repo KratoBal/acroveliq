@@ -43,8 +43,12 @@ WHAT IT DOES, one step per run (a step changes the memory, the next run measures
     kell csinalnom?"). DISCORD, with no language model (scripts/lib/send-discord.sh into ALERT_DISCORD_CHANNEL_ID, set in the
     crontab): only what was really stopped and whose it was, and every message ends by saying that he has nothing to do.
     ACROBOT (scripts/agent-msg.sh), who can act: a running agent without its watcher; pressure that lasts three minutes while
-    nothing could be stopped, for whatever reason; a run that did not die; an agent that cannot be started back. Limited per
-    cause (ALERT_LIMITS); what falls between two messages goes out together in the next one, a failed send is tried again.
+    nothing could be stopped, for whatever reason; a run that did not die; an agent that cannot be started back, or that
+    stands for half an hour because the memory is neither short nor free enough. Limited per cause (ALERT_LIMITS), a silent
+    watcher per agent; what falls between two messages goes out together in the next one, a failed send is tried again.
+    WHEN ACROBOT CANNOT BE TOLD for five minutes (the message queue is the dashboard, the same one the stops and starts go
+    through, barracuda 82124) the message goes to Discord too, and says so; acrobot still gets it once the queue is back. A
+    message the queue took counts as told: whether acrobot's session reads it, this guard cannot see.
     What is told later than two minutes carries the time it happened. A silent watcher is told only while it is silent: the
     message of 14:24 that day had been waiting for its hour since 13:24, and the watcher had been alive since 13:33.
   A RUN IS OVER IN 55 SECONDS: every wait is cut to what is left, so the next minute starts clean. A panel that was silent
@@ -103,10 +107,14 @@ OWN = "a fő ágens futása:"  # and the main agent's own run that did not die, 
 WATCHER_FILE_BYTES = 65536  # twenty events are about 3 kB
 WATCHER_SILENT_S = 180
 # cause: (seconds between two messages, messages a day)
-ALERT_LIMITS = {"futas": (300, 10), "agens": (300, 10), "nyomas": (3600, 6), "or": (3600, 4), "kezi": (300, 10)}
-TO_ACROBOT = {"nyomas", "or", "kezi"}  # somebody has to look; the others say what was done, on Discord
+# a cause may name its agent after a colon ("or:murena"): the limit is then that agent's own
+ALERT_LIMITS = {"futas": (300, 10), "agens": (300, 10), "nyomas": (3600, 6), "or": (3600, 4), "kezi": (300, 10), "indul": (300, 10), "all": (300, 10)}
+TO_ACROBOT = {"nyomas", "or", "kezi", "indul", "all"}  # somebody has to look; the others say what was done, on Discord
 NOTHING_TO_DO = "Neked nincs teendőd."
+NO_ACROBOT = "Acrobot most nem érhető el, ezért jön ide."
 ALERT_LATE_S = 120
+QUEUE_DOWN_S = 300
+STANDING_S = 1800
 ALERT_KEPT_S = 7200
 SWAPIN_PAGES_PER_S = 2500  # about 10 MB/s with 4 kB pages; 12:1x showed 30-60k kB/s
 # lowest priority first; acrobot is never on it
@@ -185,49 +193,72 @@ def run_text(agent: str | None, event: dict) -> str:
     kind = event.get("kind")
     kind = kind if isinstance(kind, str) and kind in nehez_futas.HEAVY else "futás"
     mb, free = (v if type(v) is int and 0 <= v < 10_000_000 else "?" for v in (event.get("mb"), event.get("free_mb")))
+    done = bool(event.get("done"))
     whose = f"{agent} nehéz futását" if agent else "a fő ágens nehéz futását"
+    number = "" if done or agent else f", {own_name(event['run'])}"
     why = f"{agent} már nem futott, de a futása ottmaradt." if event.get("why") == "arva" else f"A flotta konténerében {free} MB szabad memória maradt."
-    end = "" if event.get("done") else " Nem halt meg minden folyamata, acrobot nézi meg."
-    return f"Leállítottam {whose} ({kind}, {mb} MB). {why}{end}"
+    end = "" if done else " Nem halt meg minden folyamata: nézd meg, és állítsd le kézzel."
+    return f"{'Leállítottam' if done else 'Nem tudtam leállítani'} {whose} ({kind}, {mb} MB{number}). {why}{end}"
 
 
 def alert(state: dict, cause: str, text: str) -> None:
     state.setdefault("alerts", []).append({"cause": cause, "text": text, "t": now()})
 
 
-def run_alert(state: dict, whose: str, event: dict, line: str) -> None:
+def run_alert(state: dict, event: dict, line: str) -> None:
     """A stopped run is told on Discord; one that did not die needs a hand, and that is acrobot's."""
-    alert(state, "futas", line)
-    if not event.get("done"):
-        alert(state, "kezi", f"Egy nehéz futás a leállítás után is él ({whose}). Nézd meg a folyamatait, és állítsd le kézzel.")
+    alert(state, "futas" if event.get("done") else "kezi", line)
 
 
 def send_alerts(state: dict) -> None:
-    """What is waiting, one message per cause, within the limits. Kept until Discord has answered with a message id."""
+    """What is waiting, one message per cause, within the limits. Kept until the send has succeeded."""
     t = now()
     queue = [a for a in state.get("alerts", []) if t - a["t"] < ALERT_KEPT_S]
-    sent = {c: [x for x in times if t - x < 86400] for c, times in state.get("alerts_sent", {}).items()}
-    for cause, (gap, a_day) in ALERT_LIMITS.items():
-        mine = [a for a in queue if a["cause"] == cause]
-        times = sent.get(cause, [])
-        if not mine or len(times) >= a_day or times and t - times[-1] < gap:
-            continue
+    sent = {c: kept for c, times in state.get("alerts_sent", {}).items() if (kept := [x for x in times if t - x < 86400])}
+    failed = False  # one try a round: a queue that does not answer costs 15 seconds
+
+    def free(cause: str, bucket: str) -> bool:
+        gap, a_day = ALERT_LIMITS[cause]
+        times = sent.get(bucket, [])
+        return len(times) < a_day and not (times and t - times[-1] < gap)
+
+    def words(cause: str, bucket: str, mine: list[dict]) -> str:
         last = {a["text"]: a["t"] for a in mine[-6:]}
         text = "🟠 Memória-őr: " + "\n".join((time.strftime("(%H:%M) ", time.localtime(at)) if t - at > ALERT_LATE_S else "") + line for line, at in last.items())
         if len(mine) > 6:
             text += f"\nEzen kívül még {len(mine) - 6} ilyen eset volt."
-        if len(times) == a_day - 1:
+        if len(sent.get(bucket, [])) == ALERT_LIMITS[cause][1] - 1:
             text += "\nErről ma több üzenetet nem küldök, a többi a naplóban van."
+        return text
+
+    for bucket in sorted({a["cause"] for a in queue}):
+        cause = bucket.split(":")[0]
+        mine = [a for a in queue if a["cause"] == bucket]
+        if cause not in ALERT_LIMITS or not free(cause, bucket):
+            continue
         acrobot = cause in TO_ACROBOT
-        if not acrobot:
-            text += f"\n{NOTHING_TO_DO}"
+        text = words(cause, bucket, mine) + ("" if acrobot else f"\n{NOTHING_TO_DO}")
         if DRY_RUN or not acrobot and not CHANNEL:
             print(f"{'ACROBOT' if acrobot else 'DISCORD'} {'(proba)' if DRY_RUN else '(nincs csatorna megadva)'}: {text}")
-        elif not (tell_acrobot(text) if acrobot else send(text)):
+        elif not acrobot:
+            if not send(text):
+                continue
+        elif failed or not tell_acrobot(text):
+            failed = True
+            since = state.setdefault("queue_down", t)
+            # it stays in the queue for acrobot; what is on Discord already is not said there again
+            new, there = [a for a in mine if not a.get("on_discord")], f"{bucket}@discord"
+            if t - since >= QUEUE_DOWN_S and new and CHANNEL and free(cause, there) and send(f"{words(cause, there, new)}\n{NO_ACROBOT}"):
+                sent[there] = [*sent.get(there, []), t]
+                for a in new:
+                    a["on_discord"] = True
             continue
-        queue = [a for a in queue if a["cause"] != cause]
-        sent[cause] = [*times, t]
-    state["alerts"] = queue[-50:]
+        queue = [a for a in queue if a["cause"] != bucket]
+        sent[bucket] = [*sent.get(bucket, []), t]
+    if not failed:
+        state.pop("queue_down", None)
+    # a cause that comes every minute must not push out one that comes once
+    state["alerts"] = [a for b in sorted({a["cause"] for a in queue}) for a in [x for x in queue if x["cause"] == b][-ALERT_KEPT_S // 60:]]
     state["alerts_sent"] = sent
 
 
@@ -246,7 +277,7 @@ def send(text: str) -> bool:
 def tell_acrobot(text: str) -> bool:
     try:
         result = subprocess.run(["bash", os.path.join(ROOT, "scripts", "agent-msg.sh"), "acrobot", "acrobot", "-"],
-                                input=text, capture_output=True, text=True, timeout=left(20))
+                                input=text, capture_output=True, text=True, timeout=left(15))  # Discord may still have to be asked
     except subprocess.TimeoutExpired:
         print("FAIL: the message queue did not answer, acrobot is told next minute")
         return False
@@ -389,6 +420,8 @@ def main() -> int:
     helped = False  # this round something was stopped, or somebody has the round to do it
     refused = {a: at for a, at in state.get("refused", {}).items() if t - at < REFUSED_S}
 
+    standing = state.get("standing", {})  # agent: when it was stopped, and whether acrobot knows that it stands
+
     try:
         heavy, running, top = look()
     except (OSError, ValueError) as e:
@@ -405,16 +438,16 @@ def main() -> int:
                 line = run_text(agent, event)
                 print(f"{measured}: {agent} ore: {line}")
                 said.append(line)
-                run_alert(state, agent, event, line)
+                run_alert(state, event, line)
                 seen[agent] = event["id"]
     silent = sorted(a for a, (alive, _) in watchers.items() if not alive)
     if silent != state.get("no_watcher", []):
         print(f"{measured}: futo agens elo memoria-or nelkul: {', '.join(silent) or 'nincs, mindegyike el'}")
     state["no_watcher"] = silent
     # what waits from an earlier minute is no longer news: it is said again below while it is still so
-    state["alerts"] = [a for a in state.get("alerts", []) if a["cause"] != "or"]
+    state["alerts"] = [a for a in state.get("alerts", []) if a["cause"].split(":")[0] != "or"]
     for agent in {a for a, r in heavy if a in silent and r.mb >= HEAVY_MB}:
-        alert(state, "or", f"{agent} nehéz futása mellett nem él a saját memória-őre. A következő Bash-hívása elindítja; ha nem, a kapu bekötését kell megnézni.")
+        alert(state, f"or:{agent}", f"{agent} nehéz futása mellett nem él a saját memória-őre. A következő Bash-hívása elindítja; ha nem, a kapu bekötését kell megnézni.")
 
     if pressure:
         state.pop("high_since", None)
@@ -430,12 +463,12 @@ def main() -> int:
             helped = DRY_RUN or nehez_futas.stop(own)
             if not helped:
                 refused[own_name(own)] = t
-            event = {"kind": own.kind, "mb": own.mb, "free_mb": mb, "done": helped}
+            event = {"kind": own.kind, "mb": own.mb, "free_mb": mb, "done": helped, "run": own}
             line = run_text(None, event)
             print(f"{measured}: {'DRY RUN, ' if DRY_RUN else ''}{line}")
             if not DRY_RUN:
                 said.append(line)
-                run_alert(state, own_name(own), event, line)
+                run_alert(state, event, line)
         elif owner and (waited or owner in silent):
             action, busy_owner = ("stop", owner), run
         elif owner:
@@ -467,6 +500,10 @@ def main() -> int:
             action = ("start", next(a for a in reversed(PRIORITY) if a in stopped))
     else:
         state.pop("high_since", None)
+        for agent in stopped:
+            if t - standing.get(agent, {}).get("t", t) >= STANDING_S and not standing[agent].get("told") and agent not in running:
+                standing[agent]["told"] = True
+                alert(state, "all", f"{agent} ágenst leállítottam, és {(t - standing[agent]['t']) // 60} perce áll. Most {mb} MB szabad, magamtól csak {HIGH_KB // 1024} MB fölött indítom vissza. Ha kell a munkája, indítsd el kézzel.")
     if not pressure:
         for key in ("pressed", "run_waited", "silent_panels", "refused"):
             state.pop(key, None)
@@ -509,7 +546,7 @@ def main() -> int:
             state["start_failures"] = failures
             if failures == 5:
                 said.append(f"{measured}: {agent} visszainditasa otodszor sem sikerult (az API hibat ad), leallitva marad")
-                alert(state, "kezi", f"{agent} ágenst leállítottam, és a visszaindítása ötször nem sikerült. Percenként próbálom tovább, de nézd meg, miért nem indul.")
+                alert(state, "indul", f"{agent} ágenst leállítottam, és a visszaindítása ötször nem sikerült. Percenként próbálom tovább, de nézd meg, miért nem indul.")
     if pressure:
         state["refused"] = refused
         if not helped and state["pressed"] >= 3:
@@ -518,6 +555,7 @@ def main() -> int:
             alert(state, "nyomas", f"{what}, és {why}. A legnagyobbak: {top}.")
     # a dry run leaves the list as it was
     state["stopped"] = state.get("stopped", []) if DRY_RUN else stopped
+    state["standing"] = {a: standing.get(a, {"t": t}) for a in state["stopped"]}
     # the list first, the diary after: a diary that hangs must not lose who was stopped
     save_state(state)
     for line in said:
