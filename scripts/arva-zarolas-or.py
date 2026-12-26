@@ -14,18 +14,20 @@ IT ONLY READS the shop: one GET, /admin/stripe-settlement/unmatched-payments (co
 WHEN IT SPEAKS
   - A payment without an order: only when two runs at least 30 minutes apart both found it (acrobot 82743). The shop's own 30 minutes count
     from the OPENING of the card step, so a customer who is paying just now looks the same in one run. Then once a day while it stands.
+    In the last two hours of the window one look is enough: the next run would not see it any more.
     It goes to ALERT_DISCORD_CHANNEL_ID over the direct Discord path; without a channel, or if that fails, to acrobot.
   - It could not measure (no answer, an intent Stripe gave no answer for, a list that reached its cap): to acrobot, when there was no
     full measurement yet or for three hours, once a day. What WAS found is told all the same.
-  - Its state file is missing, damaged or cannot be written: to acrobot. Without it "two runs" means nothing.
+  - Its state file is missing, damaged or cannot be written: to acrobot, with the number of payments seen. Without it "two runs" means nothing.
+  - Anything unexpected in the guard itself: to acrobot, every time.
 The message holds the amount, the time and the Stripe id; no name, e-mail or card.
 
 NOT SEEN, by the shop's question itself: a card step opened more than 168 hours ago, and a session deleted from the cart. The missing pickup
 half of a mixed cart is not this (its intent has an order); the OS's warning list holds it (acrobot 82662). A payment refunded by hand in
 Stripe stays on the list until the window ends. If cron itself stands still, this says nothing.
 
-EXIT 0 measured, none; 1 there is at least one (told now, told before, or seen for the first time); 2 not fully measured, or a message did not
-go out; 3 the state file was missing, damaged or cannot be written. The greater number wins.
+EXIT 0 measured, none; 1 there is at least one (told now, told before, or seen for the first time); 2 not fully measured, a message did not
+go out, or the guard itself failed; 3 the state file was missing, damaged or cannot be written. The greater number wins.
 Test hooks (env): ARVA_ZAROLAS_STATE, ARVA_ZAROLAS_MSG, ARVA_ZAROLAS_NOW (epoch seconds), DISCORD_API_BASE, DISCORD_ENV_FILE.
 """
 import argparse
@@ -37,6 +39,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import traceback
 import urllib.parse
 from zoneinfo import ZoneInfo
 
@@ -47,6 +50,7 @@ from medusa_olvaso import FIZETES_ORAK_MAX, FIZETES_TURES_PERC, Unreadable, mone
 STATE = os.environ.get('ARVA_ZAROLAS_STATE') or os.path.join(HERE, '..', 'store', 'arva-zarolas-or.json')
 MSG = os.environ.get('ARVA_ZAROLAS_MSG') or os.path.join(HERE, 'agent-msg.sh')
 ISMETLES_MP = 24 * 3600 - 600  # once a day; ten minutes of slack, so an hourly run does not slip to the 25th hour
+ABLAK_VEGE_MP = 2 * 3600  # this close to the end of the window the next run may not see the payment
 VAK_MP = 3 * 3600  # without a full measurement for this long, it speaks
 A_LEVELBEN = 5  # so many payments one by one, the rest is a number
 
@@ -113,13 +117,21 @@ def run(command, stdin, name):
 
 
 def local(moment):
-    return moment.astimezone(ZoneInfo('Europe/Budapest')).strftime('%Y.%m.%d %H:%M')
+    try:
+        return moment.astimezone(ZoneInfo('Europe/Budapest')).strftime('%Y.%m.%d %H:%M')
+    except (OSError, ValueError, KeyError):  # an empty zone file has happened here (2026-08): the message must not be lost for it
+        return moment.astimezone(dt.timezone.utc).strftime('%Y.%m.%d %H:%M UTC')
 
 
 def described(payment):
     at = parse_time(payment['at'])
     return (f'{money(payment)}, {"terhelve" if payment["status"] == "succeeded" else "zárolva"}, a fizetési lépés megnyitva: '
             f'{local(at) if at else "ismeretlen időpont"}, Stripe azonosító: {payment["intent"]}')
+
+
+def last_look(payment, now, hours):
+    at = parse_time(payment['at'])
+    return at is not None and now - at.timestamp() >= hours * 3600 - ABLAK_VEGE_MP
 
 
 def message(payments, where, hours):
@@ -177,7 +189,7 @@ def main(argv=None):
         known.setdefault(payment['intent'], {'first': now, 'told': None})
     unwritable = save(state)  # before anything is sent: what is sent must be possible to remember
     trouble = unwritable or trouble
-    due = [p for p in found if unwritable or (now - known[p['intent']]['first'] >= FIZETES_TURES_PERC * 60
+    due = [p for p in found if unwritable or ((now - known[p['intent']]['first'] >= FIZETES_TURES_PERC * 60 or last_look(p, now, hours))
                                               and (known[p['intent']]['told'] is None or now - known[p['intent']]['told'] >= ISMETLES_MP))]
     print(f'{head}: {len(found)} rendeles nelkuli fizetes, ebbol most szolok {len(due)}' + (f' | NEM MERT: {"; ".join(blind)}' if blind else '')
           + (f' | ALLAPOT: {trouble}' if trouble else ''))
@@ -196,7 +208,7 @@ def main(argv=None):
             state['blindTold'] = now
         else:
             unsent = True
-    if trouble and not to_acrobot(f'A rendeles nelkuli kartyas fizetesek ore ({where}): {trouble}. Fajl: {os.path.normpath(STATE)}.'):
+    if trouble and not to_acrobot(f'A rendeles nelkuli kartyas fizetesek ore ({where}): {trouble}. Fajl: {os.path.normpath(STATE)}. Ebben a futasban latott arva fizetes: {len(found)}.'):
         unsent = True
     if not unwritable:
         unwritable = save(state)
@@ -205,5 +217,18 @@ def main(argv=None):
     return 2 if blind or unsent else 1 if found else 0
 
 
+def guarded(argv):
+    """Whatever nobody thought of: python's own exit code for it would be 1, which here means a payment was found."""
+    try:
+        return main(argv)
+    except Exception as error:  # noqa: BLE001
+        where = traceback.extract_tb(error.__traceback__)[-1]
+        what = f'{type(error).__name__} ({os.path.basename(where.filename)}:{where.lineno})'  # not its text: that may quote an answer
+        print(f'VARATLAN HIBA: {what}')
+        if '--nem-kuld' not in argv:
+            to_acrobot(f'A rendeles nelkuli kartyas fizetesek ore varatlan hibaval leallt: {what}. Ez a futas nem mert.')
+        return 2
+
+
 if __name__ == '__main__':
-    sys.exit(main())
+    sys.exit(guarded(sys.argv[1:]))

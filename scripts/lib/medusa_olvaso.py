@@ -7,6 +7,7 @@ sessions. It counts from the OPENING of the card step, not from the payment, and
 """
 import base64
 import datetime as dt
+import http.client
 import json
 import math
 import re
@@ -66,7 +67,8 @@ def get_json(opener, url, headers=None):
             return json.loads(r.read().decode('utf-8'))
     except urllib.error.HTTPError as error:
         raise Unreadable(f'{urllib.parse.urlparse(url).path}: HTTP {error.code}', error.code) from None
-    except (urllib.error.URLError, TimeoutError, ValueError) as error:
+    except (OSError, http.client.HTTPException, ValueError) as error:
+        # urllib wraps only the sending: a connection cut before or during the answer comes out bare (barracuda, #574)
         raise Unreadable(f'{urllib.parse.urlparse(url).path}: {type(error).__name__}') from None
 
 
@@ -83,7 +85,7 @@ def medusa_auth(key_file):
     try:
         with open(key_file, encoding='utf-8') as f:
             key = f.read().strip()
-    except OSError as error:
+    except (OSError, UnicodeDecodeError) as error:
         raise Unreadable(f'a Medusa-kulcs fajlja nem olvashato ({type(error).__name__})') from None
     return {'Authorization': 'Basic ' + base64.b64encode(f'{key}:'.encode()).decode()}
 

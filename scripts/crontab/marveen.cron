@@ -70,6 +70,7 @@
 10 */4 * * * /home/marveen/marveen/scripts/mentes-cron.sh ondemand
 25 * * * * /home/marveen/marveen/scripts/ondemand-mentes-or.sh >>/home/marveen/marveen/store/ondemand-mentes-or.log 2>&1
 # Card money without an order in the new shop (task t-20261226-arva-zarolas-or), not an LLM, read only: every hour, into the fleet thread
-# when two runs found the same payment. SWITCHED OFF until the shop opens: acrobot removes the word KIKAPCSOLVA and the # in front of it.
+# when two runs found the same payment. SWITCHED OFF until the shop opens: acrobot removes the word KIKAPCSOLVA and the # in front of it
+# (the guard's test accepts the line both ways).
 # Before that: one run by hand with --nem-kuld against production, and the first real run answers 3 (it starts its state file).
 #KIKAPCSOLVA 45 * * * * ALERT_DISCORD_CHANNEL_ID=1541513491700252764 MEDUSA_ADMIN_BASE=https://commerce.acropora.hu MEDUSA_ADMIN_KULCS=/home/marveen/marveen/store/.medusa-admin-key-prod /usr/bin/python3 /home/marveen/marveen/scripts/arva-zarolas-or.py >>/home/marveen/marveen/store/arva-zarolas-or.log 2>&1

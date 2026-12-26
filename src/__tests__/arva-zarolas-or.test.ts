@@ -1,7 +1,7 @@
 // scripts/arva-zarolas-or.py, the hourly guard of card money without an order. WHAT TURNS THIS RED: a payment told on one look only (a
 // customer paying just now); one that stands and is not told, or is told every hour; a failed Discord send counted as told; an unmeasured
-// hour read as "none"; a lost, damaged or unwritable state file that stays silent; a write to the shop; a name, a card or an odd id in a
-// message; the cron line switched on by this change.
+// hour, a connection cut without an answer or an unexpected failure read as "none"; a lost, damaged or unwritable state file that stays silent; a write to the shop; a name, a card or an odd id in a
+// message; the cron line changed in anything but its switch.
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { execFile } from 'node:child_process'
 import { createServer, type Server } from 'node:http'
@@ -23,7 +23,7 @@ describe('arva-zarolas-or.py', () => {
   let server: Server
   let base = ''
   let dir = ''
-  let shop: { status: number; body: unknown }
+  let shop: { status: number; body: unknown; cut?: 'before' | 'during' }
   let discord = 200
   const asked: string[] = []
   const posts: string[] = []
@@ -41,6 +41,8 @@ describe('arva-zarolas-or.py', () => {
           return res.end(JSON.stringify(discord === 200 ? { id: '123' } : { message: 'no' }))
         }
         asked.push(`${req.method} ${req.url} ${req.headers.authorization}`)
+        if (shop.cut === 'before') return void req.socket.destroy()
+        if (shop.cut === 'during') return void (res.writeHead(200, { 'Content-Length': 999 }), res.write('{"unmatched":[', () => req.socket.destroy()))
         res.statusCode = shop.status
         res.end(JSON.stringify(shop.body))
       })
@@ -168,6 +170,53 @@ describe('arva-zarolas-or.py', () => {
     expect(fleet()).toContain('a bolt meg nem ismeri a kerdest (404)')
   })
 
+  it('a connection cut before or in the middle of the answer is an unmeasured hour like any other, not a found payment', async () => {
+    for (const cut of ['before', 'during'] as const) {
+      writeFileSync(state(), JSON.stringify({ base, lastGood: T0 - HOUR, blindTold: null, payments: {} }))
+      rmSync(join(dir, 'uzenetek'), { force: true })
+      shop = { status: 200, body: none, cut }
+      const r = await run(T0)
+      expect([r.code, r.out.includes('NEM MERT: /admin/stripe-settlement/unmatched-payments: ')], cut + r.out).toEqual([2, true])
+      expect(fleet()).toBe('')
+      expect((await run(T0 + 2 * HOUR)).code).toBe(2)
+      expect(fleet(), cut).toContain('3 oraja nincs teljes meres')
+    }
+  })
+
+  it('a key file that is not text is unmeasured; anything nobody thought of reaches acrobot by its type, exit 2', async () => {
+    writeFileSync(join(dir, 'kulcs'), Buffer.from([0xff, 0xfe, 0x00]))
+    expect((await run(T0)).out).toContain('a Medusa-kulcs fajlja nem olvashato (UnicodeDecodeError)')
+    expect(fleet()).toBe('')
+    const r = await run(T0, [], { ARVA_ZAROLAS_NOW: 'nem szam' })
+    expect(r.code, r.out).toBe(2)
+    expect(fleet()).toMatch(/varatlan hibaval leallt: ValueError \(arva-zarolas-or\.py:\d+\)/)
+    expect(fleet()).not.toContain('nem szam')
+    rmSync(join(dir, 'uzenetek'))
+    expect((await run(T0, ['--nem-kuld'], { ARVA_ZAROLAS_NOW: 'nem szam' })).code).toBe(2)
+    expect(fleet()).toBe('')
+  })
+
+  it('an empty time zone file does not take the message with it: the time is said in UTC', async () => {
+    mkdirSync(join(dir, 'zona', 'Europe'), { recursive: true })
+    writeFileSync(join(dir, 'zona', 'Europe', 'Budapest'), '')
+    has(held)
+    await run(T0)
+    await run(T0 + HOUR, [], { PYTHONTZPATH: join(dir, 'zona') })
+    expect(posts[0]).toContain('a fizetési lépés megnyitva: 2026.12.26 04:12 UTC')
+  })
+
+  it('in the last two hours of the window one look is enough, and once', async () => {
+    const opened = (h: number) => new Date((T0 - h * HOUR) * 1000).toISOString()
+    has({ ...held, session_created_at: opened(165) })
+    await run(T0)
+    expect(posts).toEqual([])
+    has({ ...taken, session_created_at: opened(166.5) })
+    await run(T0 + 60)
+    await run(T0 + HOUR)
+    expect(posts).toHaveLength(1)
+    expect(posts[0]).toContain('pi_3Terhelt0000002')
+  })
+
   it('never measured yet: said at the first run, not three hours later', async () => {
     writeFileSync(state(), JSON.stringify({ base, lastGood: null, blindTold: null, payments: {} }))
     const r = await run(T0, [], { MEDUSA_ADMIN_KULCS: join(dir, 'nincs-ilyen') })
@@ -211,9 +260,12 @@ describe('arva-zarolas-or.py', () => {
       [() => writeFileSync(state(), JSON.stringify({ base: 'https://masik.example', lastGood: T0, blindTold: null, payments: {} })), 'masik bolte'],
     ] as const) {
       prepare()
+      has(held)
       rmSync(join(dir, 'uzenetek'), { force: true })
       expect((await run(T0)).code, says).toBe(3)
       expect(fleet()).toContain(says)
+      expect(fleet()).toContain('latott arva fizetes: 1.')
+      has()
       expect((await run(T0 + HOUR)).code).toBe(0)
     }
   })
@@ -240,10 +292,11 @@ describe('arva-zarolas-or.py', () => {
     expect(asked[0]).toContain('hours=72')
   })
 
-  it('the cron line is ready but switched off: acrobot turns it on when the shop opens', () => {
+  // off until the shop opens; acrobot takes the mark away then, and nothing else of the line changes
+  it('the cron line is there, whether switched on or still off', () => {
     const lines = readFileSync(join(process.cwd(), 'scripts', 'crontab', 'marveen.cron'), 'utf-8').split('\n').filter((l) => l.includes('/scripts/arva-zarolas-or.py'))
-    expect(lines).toEqual([
-      '#KIKAPCSOLVA 45 * * * * ALERT_DISCORD_CHANNEL_ID=1541513491700252764 MEDUSA_ADMIN_BASE=https://commerce.acropora.hu MEDUSA_ADMIN_KULCS=/home/marveen/marveen/store/.medusa-admin-key-prod /usr/bin/python3 /home/marveen/marveen/scripts/arva-zarolas-or.py >>/home/marveen/marveen/store/arva-zarolas-or.log 2>&1',
+    expect(lines.map((l) => l.replace(/^#KIKAPCSOLVA /, ''))).toEqual([
+      '45 * * * * ALERT_DISCORD_CHANNEL_ID=1541513491700252764 MEDUSA_ADMIN_BASE=https://commerce.acropora.hu MEDUSA_ADMIN_KULCS=/home/marveen/marveen/store/.medusa-admin-key-prod /usr/bin/python3 /home/marveen/marveen/scripts/arva-zarolas-or.py >>/home/marveen/marveen/store/arva-zarolas-or.log 2>&1',
     ])
     expect(statSync(SCRIPT).mode & 0o100).not.toBe(0)
   })
