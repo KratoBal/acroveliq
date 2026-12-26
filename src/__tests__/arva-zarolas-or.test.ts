@@ -212,6 +212,7 @@ describe('arva-zarolas-or.py', () => {
     expect(posts).toEqual([])
     has({ ...taken, session_created_at: opened(166.5) })
     await run(T0 + 60)
+    expect(posts).toHaveLength(1)
     await run(T0 + HOUR)
     expect(posts).toHaveLength(1)
     expect(posts[0]).toContain('pi_3Terhelt0000002')
