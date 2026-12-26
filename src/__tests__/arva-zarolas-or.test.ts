@@ -121,6 +121,7 @@ describe('arva-zarolas-or.py', () => {
     await run(T0 + HOUR)
     expect(posts[0]).toContain('• 4700 HUF, zárolva, a fizetési lépés megnyitva: 2026.12.26 05:12, Stripe azonosító: pi_3Zarolt00000001')
     expect(posts[0]).toContain('• 1000 HUF, terhelve,')
+    expect(posts[0]).toContain('A pénz a vevő kártyáján zárolva vagy már terhelve van, de a kosarából nem lett rendelés.')
     expect(posts[0]).toContain('az utolsó 168 órában megnyitott fizetések, 30 perc türelemmel')
     expect(posts[0]).not.toMatch(/Minta|example\.test|sk_minta|—| -- /)
   })

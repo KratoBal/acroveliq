@@ -123,7 +123,7 @@ def described(payment):
 
 
 def message(payments, where, hours):
-    lines = [f'Rendelés nélküli kártyás fizetés a boltban ({where}): {len(payments)} darab. A vevő kártyáján ott a pénz, de a kosarából nem lett rendelés.']
+    lines = [f'Rendelés nélküli kártyás fizetés a boltban ({where}): {len(payments)} darab. A pénz a vevő kártyáján zárolva vagy már terhelve van, de a kosarából nem lett rendelés.']
     lines += [f'• {described(p)}' for p in payments[:A_LEVELBEN]]
     if len(payments) > A_LEVELBEN:
         lines.append(f'• és még {len(payments) - A_LEVELBEN}')
