@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ANSWERS: Meg tudja-e most nyitni a vevo az uj boltot: elindul-e a fooldal, a kategoria, a termeklap a Kosarba gombbal, a kosar es a kartyas fizetes?
+"""ANSWERS: Meg tudja-e most nyitni a vevo az uj boltot: elindul-e a fooldal, a kategoria, a termeklap a kosargombbal, a kosar es a kartyas fizetes?
 
 bolt-el-or.py -- the five-minute guard of the open shop (task t-20261226-bolt-el-or, card fbadb109), not an LLM. The other checks watch orders,
 letters and payments; none of them notices that the pages do not open.
@@ -8,7 +8,9 @@ ONE ROUND, GET only, plain HTTP: at most ten requests, no cookie kept, no script
 a cart. The User-Agent names the guard.
   Store API   1 /store/regions   2 /store/products (100, with price and stock)   3 /store/payment-providers: is Stripe there
   storefront  4 /hu: opens and holds product links   5 one script file and   6 one style file of it: without them no button works
-              7 a category page the home page links to   8 /hu/cart   9 a product page: its name and a "Kosárba" button (10: another one, once)
+              7 a category page the home page links to   8 /hu/cart   9 a product page: its name and its own cart button (10: another one, once)
+The button and the empty cart are known by the storefront's own markers (data-testid), never by their words: Luca can rewrite those in the OS,
+and the cards of related products carry a "Kosárba" too.
 The product comes from the shop's own list in that round, another one each round, one on stock if there is any; when none of the hundred
 is, the page has to open with its name and no button is asked for. A sold-out or renamed product is therefore no outage. A redirect counts
 as a page that did not open: these addresses give the buyer none.
@@ -22,9 +24,10 @@ WHEN IT SPEAKS (into the fleet thread, ALERT_DISCORD_CHANNEL_ID, over the direct
   - two failed rounds in a row: once, in words, what a buyer cannot do. Again after 2 hours if it still stands.
   - the first good round after an alert: one sentence. One failed round alone is never told, only logged.
   - its state file cannot be written: two rounds cannot be told apart then, so acrobot is told, twice an hour.
-  - anything unexpected in the guard itself: to acrobot, twice an hour. That is no outage of the shop, only blindness.
-NOT SEEN: the last steps of the checkout (they need a cart), the payment itself (arva-zarolas-or.py), a fault that only a browser shows, and a
-fault only outside our network. If cron or this machine stands still, this says nothing.
+  - bad settings (a key file gone or unreadable) or anything unexpected in the guard itself: to acrobot, twice an hour. That is no outage of
+    the shop, only blindness.
+NOT SEEN: the last steps of the checkout (they need a cart), the payment itself (arva-zarolas-or.py), a category page that opens with an empty
+product list (some are empty), a fault that only a browser shows, and a fault only outside our network. If cron or this machine stands still, this says nothing.
 
 EXIT 0 all opened; 1 something did not; 2 bad settings, a message did not go out, or the guard itself failed; 3 the state file was damaged or cannot be written.
 Test hooks (env): BOLT_EL_STATE, BOLT_EL_MSG, BOLT_EL_NOW (epoch seconds), BOLT_EL_TIMEOUT, DISCORD_API_BASE, DISCORD_ENV_FILE.
@@ -80,7 +83,7 @@ class Shop:
             request = urllib.request.Request(base + path, headers={'User-Agent': AGENT, **self.headers[base]})
             with self.opener.open(request, timeout=TIMEOUT) as answer:
                 chunks = []
-                while chunk := answer.read(1 << 16):  # the timeout is per read; a page that drips is slow as a whole
+                while chunk := answer.read1(1 << 16):  # read() would wait for the full 64 KB, and the timeout is per network read: a dripping page would hold us
                     chunks.append(chunk)
                     if time.monotonic() - started > TIMEOUT:
                         raise Down(f'nem töltődött le {TIMEOUT:g} mp alatt')
@@ -118,10 +121,14 @@ def on_stock(product):
     return any(ok(v) for v in product.get('variants') or [])
 
 
+def markup(page):
+    """Without scripts and styles: the page's data travels in a script too, markers and words included."""
+    return re.sub(r'<(script|style)\b[\s\S]*?</\1>', ' ', page)
+
+
 def seen(page):
     """What a reader sees: no script, no markup, one space."""
-    page = re.sub(r'<(script|style)\b[\s\S]*?</\1>', ' ', page)
-    return ' '.join(html.unescape(re.sub(r'<[^>]+>', ' ', page)).split())
+    return ' '.join(html.unescape(re.sub(r'<[^>]+>', ' ', markup(page))).split())
 
 
 def heading(page):
@@ -133,6 +140,17 @@ def heading(page):
     if title.lower().startswith('hiba'):
         raise Down('a bolt hibaoldala jött')
     return title
+
+
+def buyable(page, variants):
+    """The product's own button lets the buyer go on. With several variants it carries no state until one is chosen, so there it is enough that it stands."""
+    button = re.search(r'<button\b[^>]*\bdata-testid="add-product-button"[^>]*>', markup(page))
+    if not button:
+        raise Down('nincs rajta a termék kosárgombja')
+    state = re.search(r'\bdata-elerhetoseg="([^"]*)"', button.group(0))
+    state = state.group(1) if state else None
+    if state != 'KAPHATO' and not (state is None and variants > 1):
+        raise Down(f'a készleten lévő termék gombja nem enged vásárolni ({state or "nincs állapota"})')
 
 
 def look(shop, now):
@@ -191,11 +209,10 @@ def look(shop, now):
             try:
                 page = shop.get(shop.front, '/hu/termek/' + urllib.parse.quote(product['handle']))
                 heading(page)
-                text = seen(page)
-                if ' '.join(product['title'].split()) not in text:
+                if ' '.join(product['title'].split()) not in seen(page):
                     raise Down('a termék neve nincs a lapon')
-                if on_stock(product) and 'Kosárba' not in text:
-                    raise Down('nincs rajta Kosárba gomb')
+                if on_stock(product):
+                    buyable(page, len(product['variants']))
                 return
             except Down as error:
                 why = why or error
@@ -208,7 +225,9 @@ def look(shop, now):
         heading(shop.get(shop.front, html.unescape(links[now // 300 % len(links)])))
 
     def cart():
-        if 'kosar' not in heading(shop.get(shop.front, '/hu/cart')).lower().replace('á', 'a'):
+        page = shop.get(shop.front, '/hu/cart')
+        heading(page)
+        if 'data-testid="empty-cart-message"' not in markup(page):  # we never have a cart
             raise Down('nem a kosár jött')
 
     regions = []
@@ -323,13 +342,15 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description='megnyilik-e a bolt (csak olvas)')
     parser.add_argument('--nem-kuld', action='store_true', help='egy nezes: kiir mindent, nem kuld es nem ir allapotot')
     args = parser.parse_args(argv)
+    now = int(os.environ.get('BOLT_EL_NOW') or time.time())
     try:
         shop = settings()
     except SystemExit as error:
         print(error)
+        if not args.nem_kuld and half_hour(now):
+            to_acrobot(f'bolt-el-or.py: rossz beallitas, a bolt elerhetoseget most nem merem. {error}')
         return 2
     where = urllib.parse.urlparse(shop.front).hostname
-    now = int(os.environ.get('BOLT_EL_NOW') or time.time())
     print(time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(now)), where)
     down = look(shop, now)
     print(f'  {"HIBA" if down else "RENDBEN"}: {shop.asked} keres' + ''.join(f'\n  - {what} ({why})' for what, why in down))
