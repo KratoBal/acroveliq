@@ -1174,14 +1174,36 @@ describe('fleet-gate: the install step', () => {
     const fileSha = (rel: string) => createHash('sha256').update(readFileSync(join(process.cwd(), rel))).digest('hex')
     expect(
       [
-        docs.includes(`echo '${fileSha('scripts/host/fleet-gate.sh')}  /usr/local/sbin/fleet-gate' | sha256sum -c`),
-        docs.includes(`echo '${fileSha('scripts/host/quote-templates-sync.mjs')}  /usr/local/lib/fleet-gate/quote-templates-sync.mjs' | sha256sum -c`),
-        docs.includes(`echo '${fileSha('scripts/host/naplo-szuro.py')}  /usr/local/lib/fleet-gate/naplo-szuro' | sha256sum -c`),
-        docs.includes(`echo '${fileSha('scripts/host/docstore-csomag.py')}  /usr/local/lib/fleet-gate/docstore-csomag' | sha256sum -c`),
-        docs.includes(`echo '${fileSha('scripts/host/docstore-visszaallit.py')}  /usr/local/lib/fleet-gate/docstore-visszaallit' | sha256sum -c`),
+        ...['fleet-gate.sh', 'quote-templates-sync.mjs', 'naplo-szuro.py', 'docstore-csomag.py', 'docstore-visszaallit.py'].map((f) => docs.includes(`\n  ${fileSha(`scripts/host/${f}`)} ${f} `)),
       ],
       'GATE-INSTALL-SHA',
     ).toEqual([true, true, true, true, true])
+  })
+
+  it('GATE-INSTALL-ORDER: the documented block, RUN: a file that is not the reviewed one installs nothing, a filter that fails to install leaves the old gate, and the gate is the last file', () => {
+    const docs = readFileSync(join(process.cwd(), 'docs', 'fleet-gate.md'), 'utf-8')
+    const block = docs.split('```bash\n').map((b) => b.split('```')[0]).filter((b) => b.includes('naplo-szuro.py /usr/local/lib/fleet-gate/naplo-szuro'))
+    expect(block.length, 'one install block').toBe(1)
+    const files = ['fleet-gate.sh', 'quote-templates-sync.mjs', 'naplo-szuro.py', 'docstore-csomag.py', 'docstore-visszaallit.py']
+    const attempt = (spoil: string, failing: string) => {
+      const dir = mkdtempSync(join(root, 'install-'))
+      const from = join(dir, 'tmp')
+      mkdirSync(from)
+      for (const f of files) writeFileSync(join(from, f), readFileSync(join(process.cwd(), 'scripts', 'host', f), 'utf-8') + (f === spoil ? '# changed\n' : ''))
+      // `install` is a stub that logs the destination (and fails on the named one); /root and /tmp are the test's own folders
+      const log = join(dir, 'installed')
+      writeFileSync(log, '')
+      const script = `install() { for last; do :; done; [ "$last" = "${failing}" ] && return 1; echo "$last" >> "${log}"; }\n` + block[0].replaceAll('/tmp/', `${from}/`).replace('cd /root', `cd "${dir}"`)
+      const r = spawnSync('bash', ['-c', script], { encoding: 'utf-8' })
+      return { done: r.stdout.includes('KESZ'), installed: readFileSync(log, 'utf-8').split('\n').filter(Boolean) }
+    }
+    const good = attempt('', '')
+    expect(good.done).toBe(true)
+    expect(good.installed.length).toBe(6)
+    expect(good.installed.at(-1)).toBe('/usr/local/sbin/fleet-gate')
+    for (const f of files) expect(attempt(f, ''), f).toEqual({ done: false, installed: [] })
+    const filterFails = attempt('', '/usr/local/lib/fleet-gate/naplo-szuro')
+    expect([filterFails.done, filterFails.installed]).toEqual([false, ['/usr/local/lib/fleet-gate']])
   })
 })
 
