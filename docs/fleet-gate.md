@@ -528,10 +528,10 @@ akkor a programot kell az új helyekhez igazítani.
 
 ## A `naplo-szuro` (a parancssor-nélkül terv G pontja)
 
-Minden napló, ami elhagyja a hostot (`app-log`, `hosti-naplo`), a root-tulajdonú `naplo-szuro`n megy át, MIELŐTT a flotta megkapná: a konténer stdout-ja ÉS stderr-je is (a `docker logs` a konténer stderr-jét a SAJÁT stderr-jére írja, a hibaüzenetekben pedig a titok a leggyakoribb: a kapu `2>&1`-gyel csövezi be, a kilépési kódok mindkét tagját olvassa). Ami kikerül (`[TITOK]`-ra cserélve, a sor marad): az `Authorization` és `Proxy-Authorization` fejléc értéke, `Bearer` és `Basic` jel, az URL-be írt hitelesítő (`postgres://`, `redis://`, `amqp://` is), a `név=érték`, `név: érték` és JSON `"név": "érték"` alak, ha a név `KEY`, `SECRET`, `TOKEN`, `PASSWORD`, `PASSWD`, `PASS`, `CREDENTIAL`, `DSN`, `COOKIE`, `SESSION`, `AUTH` vagy `SIGNATURE` elemet tartalmaz, **az ESCAPE-elt JSON alak is** (`\"név\":\"érték\"`, ahogy a pino és társai egy JSON-t egy JSON sztringbe írnak), az ismert jel-előtagok (`ghp_`, `github_pat_`, `xox..-`, `sk-`, `sk_live_`, `AKIA`, `AIza`), a JWT, a PEM privát-kulcs blokk, és minden 32 vagy több hexa jegyű vagy base64-szerű futam.
+Minden napló, ami elhagyja a hostot (`app-log`, `hosti-naplo`), a root-tulajdonú `naplo-szuro`n megy át, MIELŐTT a flotta megkapná: a konténer stdout-ja ÉS stderr-je is (a `docker logs` a konténer stderr-jét a SAJÁT stderr-jére írja, a hibaüzenetekben pedig a titok a leggyakoribb: a kapu `2>&1`-gyel csövezi be, a kilépési kódok mindkét tagját olvassa). Ami kikerül (`[TITOK]`-ra cserélve, a sor marad): az `Authorization` és `Proxy-Authorization` fejléc értéke, `Bearer` és `Basic` jel, az URL-be írt hitelesítő (`postgres://`, `redis://`, `amqp://` is), a `név=érték`, `név: érték` és JSON `"név": "érték"` alak, ha a név `KEY`, `SECRET`, `TOKEN`, `PASSWORD`, `PASSWD`, `PASS`, `CREDENTIAL`, `DSN`, `COOKIE`, `SESSION`, `AUTH` vagy `SIGNATURE` elemet tartalmaz, **az ESCAPE-elt JSON alak is** (`\"név\":\"érték\"`, ahogy a pino és társai egy JSON-t egy JSON sztringbe írnak), az ismert jel-előtagok (`ghp_`, `github_pat_`, `xox..-`, `sk-`, `sk_live_`, `AKIA`, `AIza`), a JWT, a PEM privát-kulcs blokk, és minden 32 vagy több hexa jegyű vagy base64-szerű futam, egyenlőségjel után is (`?sig=...`).
 **A személyes adat is kikerül (`[ADAT]`, kártya fdf05cc9), minden naplóból, nem csak a boltéból.** A Medusa élesben kérésenként egy JSON sort ír a látogató IP-címével és a teljes URL-lel, a hibasoraiban pedig az adatbázis saját szövege áll, benne az értékekkel. Ezért kikerül: az e-mail-cím (a `%40`-es alak is), a magyar és a `+` jellel írt telefonszám, a magyar adószám, bankszámlaszám és IBAN; a nyilvános IP-cím (a belső, a loopback és a Tailscale-cím marad: az mondja meg, melyik szolgáltatás nem felelt); az URL kereső (`q`, `query`, `search`) és személyes nevű paraméterének értéke; az idézőjeles érték, ha a neve személyes mező (e-mail, telefon, cím, város, irányítószám, cég, adószám, vezeték- és keresztnév); egy SQL-utasítás minden `'...'` értéke, és a PostgreSQL `Key (...)=(...)` és `Failing row contains (...)` része. A bolt ajándékkártya-kódja (`XXXX-XXXX-XXXX-XXXX`) titokként megy ki, mert aki látja, elköltheti. **Ami marad:** a Medusa rekord-azonosító (`order_01...`, `pay_col_01...`), mert a naplósort ez alapján keressük, és a böngésző megnevezése. **Rések:** név vagy cím szabad szövegben, egy puszta `name` mezőben vagy az idézőjel nélküli `city: érték` alakban; előjel nélküli telefonszám; kötőjel nélkül vagy kisbetűvel írt ajándékkártya-kód; és a kosár-azonosító, amellyel a bolt nyilvános felülete a kosarat kiadja.
 **Kivételek, és az általuk nyitott rések, kimondva:** egy UUID, egy 40 jegyű KISBETŰS hexa szó (a git commit sha) és egy út RÖVID részei megmaradnak, mert commit-azonosító, kérés-azonosító és út nélkül a napló használhatatlan. A `/`-lel kezdődő futást a `/` mentén bontja a szűrő, és minden részt külön ítél: a `/app/node_modules/pino/lib` megmarad (minden része rövid), a `/password-reset/<hosszú token>` pedig `/password-reset/[TITOK]` lesz; a `+` vagy `=` jelet hordozó `/`-es futás base64, nem út, egészében kikerül. **Rések: több szolgáltatás API-kulcsa pontosan 40 hexa jegy, és egy NÉV NÉLKÜLI ilyen átmegy a szűrőn** (név mellett a névszabály fogja); **egy `/`-lel kezdődő base64 érték, amelyben a `/`-ek úgy osztják a futást, hogy minden rész 32 jegynél rövidebb, szintén átmegy** (a véletlen base64 értékek kb. 1/64-e kezdődik `/`-lel, és még így is kell esnie). Szűkebbre nem tettük: a második réteg a flotta oldali karantén-olvasó (`scripts/naplo-olvas.sh`).
-**Költség:** egy sort a szűrő a minták ELŐTT 16 KiB-nál vág, utána 2000 karakternél, és a névminta előtagja és utótagja korlátos (64 karakter): egy korlátlan előtag a névkarakterekből álló hosszú futam költségét a hossz négyzetére emelte (mérve: 256 000 `a` karakter percekig futott).
+**Költség:** egy sort a szűrő a minták ELŐTT 16 KiB-nál vág, utána 2000 karakternél, és a névminta csak egy név ELSŐ karakterétől indul: minden karakterétől próbálva egy névkarakterekből álló hosszú futam költsége a hossz négyzetével nőtt (mérve: 256 000 `a` karakter percekig futott).
 **Zárt hibára esik:** a szűrő csak akkor ír ki bármit, ha az egész bemenetet megszűrte; hiba, a határt (4 MiB) meghaladó bemenet vagy bármi váratlan: kilépés 3, üres stdout, és a kapu NEM ad nyers naplót. Egy sor legfeljebb 2000 karakter, a kimenet legfeljebb 256 KiB: e fölött a LEGRÉGEBBI sorok maradnak ki, és az első sor megmondja, hány (a bolt egy kérés-sora kb. 500 bájt, tehát nagyjából 600 sor fér ki). **Amit nem ígér:** ismert ALAKOK listája, nem tanúsítvány; egy ismeretlen alakú titok átmegy rajta, és egy naplósor szövege támadó által befolyásolható (utasítás-szerű szöveget is hordozhat): ezt nem veszi ki, ezért a szabad szöveg a karantén-olvasón át megy, nem közvetlenül az ágens munkamenetébe.
 
  A két fájl a PR
@@ -546,22 +546,26 @@ cd /root && stat -c '%n %U:%G %a' /usr /usr/local /usr/local/lib
                                              # mindhárom: root:root 755. Ha nem: előbb ott kell rendet tenni, szólj.
 ```
 
-Utána a két fájl:
+Utána az öt fájl. **A lenyomat-ellenőrzés a telepítés ELŐTT áll, a szűrő a kapu ELŐTT, és minden lépés csak az előző sikere után
+fut** (barracuda, #576): egy új kapu a régi szűrővel a vevők adatait is kiadná. A fájlok előbb egy csak a root által írható
+mappába kerülnek, hogy az ellenőrzés és a telepítés között senki ne cserélhesse ki őket:
 
 ```bash
-cd /root
-install -o root -g root -m 0755 /tmp/fleet-gate.sh /usr/local/sbin/fleet-gate
-install -d -o root -g root -m 0755 /usr/local/lib/fleet-gate
-install -o root -g root -m 0644 /tmp/quote-templates-sync.mjs /usr/local/lib/fleet-gate/quote-templates-sync.mjs
-install -o root -g root -m 0755 /tmp/naplo-szuro.py /usr/local/lib/fleet-gate/naplo-szuro
-install -o root -g root -m 0755 /tmp/docstore-csomag.py /usr/local/lib/fleet-gate/docstore-csomag
-install -o root -g root -m 0755 /tmp/docstore-visszaallit.py /usr/local/lib/fleet-gate/docstore-visszaallit
-echo '1c9228ea1009ef3bfba93a6489d199ce8381bce6d0dc391a7d8534913be3b1f4  /usr/local/sbin/fleet-gate' | sha256sum -c
-echo 'd958d5a4050ebbf52610ca70f3574a3e572bf349751fbd7b011411a68a322834  /usr/local/lib/fleet-gate/quote-templates-sync.mjs' | sha256sum -c
-echo 'e8780287a24daf336fa40d400ee1f0a4910afe60244e4c98509fff5c9163741a  /usr/local/lib/fleet-gate/naplo-szuro' | sha256sum -c
-echo 'd91fb3d777553d9b8a928e8dadc215a0b479a5c8b93d8c61f9d78b86ac2effdb  /usr/local/lib/fleet-gate/docstore-csomag' | sha256sum -c
-echo '5c2dd27671322b749f32087edbfbfd6d271527a3e4ecb39f4d46f055ee45f6b9  /usr/local/lib/fleet-gate/docstore-visszaallit' | sha256sum -c
-                                             # mind az öt: OK. Ha nem: állj meg, és szólj.
+cd /root && D=$(mktemp -d) && \
+cp /tmp/fleet-gate.sh /tmp/quote-templates-sync.mjs /tmp/naplo-szuro.py /tmp/docstore-csomag.py /tmp/docstore-visszaallit.py "$D"/ && cd "$D" && \
+printf '%s  %s\n' \
+  1c9228ea1009ef3bfba93a6489d199ce8381bce6d0dc391a7d8534913be3b1f4 fleet-gate.sh \
+  d958d5a4050ebbf52610ca70f3574a3e572bf349751fbd7b011411a68a322834 quote-templates-sync.mjs \
+  eb7742b23eb3f97021110be880c812c7ee9dc0a70982527402865d6cd91d8f17 naplo-szuro.py \
+  d91fb3d777553d9b8a928e8dadc215a0b479a5c8b93d8c61f9d78b86ac2effdb docstore-csomag.py \
+  5c2dd27671322b749f32087edbfbfd6d271527a3e4ecb39f4d46f055ee45f6b9 docstore-visszaallit.py | sha256sum -c && \
+install -d -o root -g root -m 0755 /usr/local/lib/fleet-gate && \
+install -o root -g root -m 0755 naplo-szuro.py /usr/local/lib/fleet-gate/naplo-szuro && \
+install -o root -g root -m 0644 quote-templates-sync.mjs /usr/local/lib/fleet-gate/quote-templates-sync.mjs && \
+install -o root -g root -m 0755 docstore-csomag.py /usr/local/lib/fleet-gate/docstore-csomag && \
+install -o root -g root -m 0755 docstore-visszaallit.py /usr/local/lib/fleet-gate/docstore-visszaallit && \
+install -o root -g root -m 0755 fleet-gate.sh /usr/local/sbin/fleet-gate && echo KESZ
+                                             # öt OK, utána KESZ. Ha nincs KESZ: állj meg, és szólj; a kapu ekkor még a régi.
 ```
 
 Az öt lenyomat a repó fájljaié (a `naplo-szuro` a `scripts/host/naplo-szuro.py`, a `docstore-csomag` és a `docstore-visszaallit` a `scripts/host/` azonos nevű `.py` fájljai); a teszt (`GATE-INSTALL-SHA`) piros, ha valamelyik fájl úgy
@@ -708,8 +712,8 @@ elutasítást kap). A megfeleltetés:
   nem ismeri fel (a réseit a `naplo-szuro` szakasza sorolja), az a flotta kulcsának tulajdonosa számára látszik: a napló
   olvasási kitettség, ugyanúgy, mint a `coolify-deploy-log`. Mielőtt egy naplórészlet jelentésbe
   vagy üzenetbe kerül, nézd meg, mit ír (a kulcs-visszafejtési hibáknál különösen). Telepítése a kapu újratelepítése:
-  a `quote-templates-sync` szakasz telepítési lépése (a `stat` sor, az `install`, a két
-  `sha256sum -c` sor) ezt is viszi.
+  a `quote-templates-sync` szakasz telepítési lépése (a `stat` sor, a `sha256sum -c`,
+  az `install` sorok) ezt is viszi.
 
 - **A `psql-ro` a `fleet_ro` szereppel csatlakozik** (Balázs, 12:23 UTC): táblánkénti és
   oszloponkénti `SELECT` (Balázs, 2026-10-13 13:04:44 UTC), se superuser, se `pg_execute_server_program`. Írni nem tud, és a `COPY ... TO PROGRAM` sem ad neki

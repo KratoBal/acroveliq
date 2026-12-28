@@ -66,7 +66,10 @@ try:
     check('a bearer token in prose', True, gone(t, f'sent bearer {t} to upstream'))
     check('a basic token in prose', True, gone(t, f'sent Basic {t} to upstream'))
     check('URL credentials', 'connect postgres://[TITOK]@db:5432/x ok', run(f'connect postgres://app:{t}@db:5432/x ok')[0])
-    check('a redis URL with a password and no user', True, gone('hunter2pw', 'redis://:hunter2pw@cache:6379'.replace('://:', '://u:')))
+    check('URL credentials after a scheme glued to a name', 'x_postgres://[TITOK]@db/x', run(f'x_postgres://app:{t}@db/x')[0])
+    check('URL credentials with an @ in the user name and in the password', 'smtp://[TITOK]@mail:25', run('smtp://bolt@ex.hu:pw1@pw2@mail:25')[0])
+    check('a redis URL with a password and no user', 'redis://[TITOK]@cache:6379/0', run('redis://:hunter2pw@cache:6379/0')[0])
+    check('a URL with no host name and no credentials stays', ('listening on http://:9000/x and http://:::9000', 0), run('listening on http://:9000/x and http://:::9000'))
     check('an amqp URL', True, gone(t, f'amqp://guest:{t}@mq/'))
     for name in ('API_KEY', 'apiKey', 'client_secret', 'ACCESS_TOKEN', 'password', 'DB_PASSWD', 'db_pass', 'credentials', 'DATABASE_DSN',
                  'cookie', 'sessionId', 'Auth', 'x-signature'):
@@ -98,6 +101,15 @@ try:
     check('a long upper-case 40 hex word is NOT the commit exemption', True, gone('AB12' * 10, 'x ' + 'AB12' * 10 + ' y'))
     check('a 64 hex run', True, gone('0f' * 32, 'sha256 ' + '0f' * 32))
     check('a long base64-like run', True, gone(tail(44, 'aB9+/x'), 'blob ' + tail(44, 'aB9+/x') + ' end'))
+
+    for name in ('sig', 'state', 'jegy', 'fbclid', 'gclid'):
+        check(f'a long value after an = goes, whatever its name: {name}', f'/x?{name}=[TITOK]&n=1', run(f'/x?{name}=' + '0f' * 32 + '&n=1')[0])
+    check('a long run with an = and more text after it', 'x [TITOK]b y', run('x ' + tail(40, 'aB9x') + '=b y')[0])
+    check('a base64 run with its == and text right after', 'x [TITOK]z y', run('x ' + tail(40, 'aB9x') + '==z y')[0])
+    check('what is kept is kept after an = too', ('sha=' + 'a1b2c3d4e5' * 4 + ' id=3f2504e0-4f89-41d3-9a0c-0305e82c3301 --config=/app/node_modules/some-package/lib/nested/file', 0),
+          run('sha=' + 'a1b2c3d4e5' * 4 + ' id=3f2504e0-4f89-41d3-9a0c-0305e82c3301 --config=/app/node_modules/some-package/lib/nested/file'))
+    check('a secret name longer than 64 characters on either side of the word', True, gone('s3cretvalue1', 'a' * 70 + '_token_' + 'b' * 70 + '=s3cretvalue1 next'))
+    check('a name after another assignment', True, gone('s3cretvalue1', 'a=b=token=s3cretvalue1 next'))
 
     print('what a log needs stays')
     keep = [
@@ -150,6 +162,11 @@ try:
     ns.filter_text('x' * (ns.MAX_INPUT - 10))
     check('a 4 MiB line of one name character, the input limit, is filtered in under 3 s', True, time.monotonic() - started < 3.0)
     check('the line is cut at 16 KiB before the patterns', True, ns.PRE_CUT == 16 * 1024)
+    # a whole input of lines built to be slow: before, one such line cost 0.9 s, so 4 MiB of them more than three minutes; now about 1.5 s here
+    for piece in ('a.', 'billing-', '7K3M-QX9P-2ZRT-H4BW', 'key.'):
+        started = time.monotonic()
+        ns.filter_text('\n'.join([(piece * 8192)[:16383]] * 64))
+        check(f'1 MiB of 16 KiB lines of {piece} is filtered in under 8 s', True, time.monotonic() - started < 8.0)
     # a secret that sits within the first 16 KiB of a very long line is still caught
     check('a secret near the start of a 1 MiB line is still caught', True, gone(tail(20, 'Ss9'), 'password=' + tail(20, 'Ss9') + ' ' + 'z ' * 500000))
 
@@ -214,8 +231,11 @@ try:
     check('a duplicate key\'s values', 'Key (last_name, phone)=([ADAT]) already exists.', run('Key (last_name, phone)=(Minta, 201112233) already exists.')[0])
     check('a duplicate key that is a record id stays', (f'Key (order_id)=(order_{ULID}) is not present', 0), run(f'Key (order_id)=(order_{ULID}) is not present'))
 
+    check('a cart id and an order id stay as the value of a parameter', (f'/x?cart_id=cart_{ULID}&order=order_{ULID}', 0), run(f'/x?cart_id=cart_{ULID}&order=order_{ULID}'))
+
     print('an object printed with its fields, plain, JSON and escaped JSON')
     check('node\'s own print', "  phone: '[ADAT]', address_1: '[ADAT]', customer_id: 'cus_1',", run("  phone: '201112233', address_1: 'Minta utca 1.', customer_id: 'cus_1',")[0])
+    check('Stripe\'s address', "address: { line1: '[ADAT]', line2: '', postal_code: '[ADAT]' }", run("address: { line1: 'Minta utca 1.', line2: '', postal_code: '1117' }")[0])
     check('JSON, camel case, a quote inside the value', '{"firstName":"[ADAT]","city":"[ADAT]","n":1}', run('{"firstName":"An\\"na","city":"Budapest","n":1}')[0])
     check('escaped JSON', '{"m":"{\\"last_name\\":\\"[ADAT]\\",\\"ok\\":true}"}', run('{"m":"{\\"last_name\\":\\"Minta\\",\\"ok\\":true}"}')[0])
     check('a value cut in the middle', 'shipping_address.company="[ADAT]', run('shipping_address.company="Minta Kf')[0])

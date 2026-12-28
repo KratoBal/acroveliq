@@ -46,8 +46,8 @@ They are not made narrower here: the quarantine reader is the second layer.
 FAIL CLOSED: output is written only when the whole input was filtered. An error, an input over the limit, anything unexpected:
 exit 3, nothing on stdout. A line is cut at 16 KiB BEFORE any pattern runs (the cost of the patterns must not depend on how long an outsider's line is), and at
 2000 characters after (`[...]`), the output at 256 KiB: the OLDEST lines go, a first line says so (a shop request is a 500 byte line, so
-256 KiB is about 600 of them, and the question is nearly always about the newest). The name pattern is bounded (64 characters before and
-after the keyword): an unbounded prefix made a long run of name characters cost the square of its length. The last
+256 KiB is about 600 of them, and the question is nearly always about the newest). The name pattern starts only at the first character of a name, the
+URL one at the `://`: tried from every character, a long run of name characters costs the square of its length. The last
 line of the output is `# szurve: <N> elem` (how many replacements it made), so a reader sees whether there was anything.
 
 Exit: 0 filtered; 3 failed (nothing on stdout). Python 3, stdlib only.
@@ -64,12 +64,15 @@ MAX_LINE = 2000
 PRE_CUT = 16 * 1024
 
 _Q = r'(?:\\+["\']|["\'])'  # a quote, plain or escaped any number of times (a JSON object inside a JSON string)
-_NAME = r'[A-Za-z0-9_.-]{0,64}(?:key|secret|token|passw(?:or)?d|passwd|pass|credential|dsn|cookie|session|auth|signature)[A-Za-z0-9_.-]{0,64}'
+# a whole name, taken only from its first character: tried from every character, a 16 KiB run of them cost 0.2 s (and the scheme of
+# URL_CREDS, tried the same way, 0.7 s: it starts at the `://` now)
+_NAME = (r'(?<![A-Za-z0-9_.-])(?=[A-Za-z0-9_.-]*?(?:key|secret|token|passw(?:or)?d|passwd|pass|credential|dsn|cookie|session|auth|signature))'
+         r'[A-Za-z0-9_.-]+')
 
 # an Authorization header: the rest of the value up to a quote that closes it, or the end of the line
 HEADER = re.compile(r'(?i)((?:proxy-)?authorization' + _Q + r'?\s*[:=]\s*' + _Q + r'?)([^"\'\\\n]+)')
 SCHEME = re.compile(r'(?i)\b(bearer|basic)(\s+)[A-Za-z0-9._~+/=-]{8,}')
-URL_CREDS = re.compile(r'(?i)\b([a-z][a-z0-9+.-]*://)[^\s/@:"\'\\]+:[^\s/@"\'\\]+@')
+URL_CREDS = re.compile(r'(://)[^\s/:"\'\\]*:[^\s/"\'\\]+@')  # to the LAST `@`: a user name can be an e-mail address, a password can hold one
 NAMED_QUOTED = re.compile(r'(?i)(' + _NAME + r')(' + _Q + r')?(\s*[:=]\s*)(' + _Q + r')(.*?)(' + _Q + r')')
 NAMED_BARE = re.compile(r'(?i)(' + _NAME + r')(' + _Q + r')?(\s*[:=]\s*)(?!' + _Q + r')(?!\[TITOK\])([^\s,;&}\]"\'\\]+)')
 PREFIXES = re.compile(
@@ -79,7 +82,7 @@ PREFIXES = re.compile(
 )
 PEM_BEGIN = re.compile(r'-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----')
 PEM_END = re.compile(r'-----END [A-Z0-9 ]*PRIVATE KEY-----')
-LONG = re.compile(r'(?<![A-Za-z0-9+/_=-])[A-Za-z0-9+/_-]{32,}={0,2}(?![A-Za-z0-9+/_=-])')
+LONG = re.compile(r'(?<![A-Za-z0-9+/_-])[A-Za-z0-9+/_-]{32,}={0,2}')  # an `=` on either side does not shield it: `?sig=<a long value>`
 UUID = re.compile(r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$')
 SHA40 = re.compile(r'^[0-9a-f]{40}$')
 # a Medusa record id: a lower-case prefix and a ULID (26 Crockford base32 characters, the first one 0 until the year 3084)
@@ -91,7 +94,7 @@ GIFT_CARD = re.compile(r'(?<![A-Za-z0-9-])' + _CROCKFORD4 + r'(?:-' + _CROCKFORD
 # names that mean a person's data even with no quotes around the value (nobody writes `first_name:` in prose)
 _P_COMPOUND = (r'(?:first|last|full|customer|recipient|contact|buyer|guest|sender|billing|shipping|company)[_-]?name'
                r'|(?:tax|vat)[_-]?(?:number|id)|(?:postal|zip)[_-]?code|phone[_-]?number|address[_-]?(?:line[_-]?)?[12]')
-_P_SIMPLE = r'e-?mail(?:[_-]?address)?|(?:tele)?phone|telefon(?:szam)?|mobile|address|street|city|province|company|recipient|adoszam|irsz|iban|bank[_-]?account'
+_P_SIMPLE = r'e-?mail(?:[_-]?address)?|(?:tele)?phone|telefon(?:szam)?|mobile|address|line[12]|street|city|province|company|recipient|adoszam|irsz|iban|bank[_-]?account'
 _P_LEAD = r'(?<![A-Za-z0-9])(?:customer|billing|shipping|recipient|contact|buyer|guest)?[_-]?'
 P_QUOTED = re.compile(r'(?i)(' + _P_LEAD + r'(?:' + _P_COMPOUND + '|' + _P_SIMPLE + r')(?:' + _Q + r')?\s*[:=]\s*)(\\*["\'])(.*?)((?<!\\)\2|$)')
 P_BARE = re.compile(r'(?i)(' + _P_LEAD + r'(?:' + _P_COMPOUND + r')(?:' + _Q + r')?\s*[:=]\s*)(?![\s\[{"\'\\]|(?:null|undefined|true|false)\b)([^,;&}\])"\'\\]+)')
