@@ -72,7 +72,7 @@ _NAME = (r'(?<![A-Za-z0-9_.-])(?=[A-Za-z0-9_.-]*?(?:key|secret|token|passw(?:or)
 # an Authorization header: the rest of the value up to a quote that closes it, or the end of the line
 HEADER = re.compile(r'(?i)((?:proxy-)?authorization' + _Q + r'?\s*[:=]\s*' + _Q + r'?)([^"\'\\\n]+)')
 SCHEME = re.compile(r'(?i)\b(bearer|basic)(\s+)[A-Za-z0-9._~+/=-]{8,}')
-URL_CREDS = re.compile(r'(://)[^\s/:"\'\\]+:[^\s/"\'\\]+@')  # to the LAST `@`: a user name can be an e-mail address, a password can hold one
+URL_CREDS = re.compile(r'(://)[^\s/:"\'\\]*:[^\s/"\'\\]+@')  # to the LAST `@`: a user name can be an e-mail address, a password can hold one
 NAMED_QUOTED = re.compile(r'(?i)(' + _NAME + r')(' + _Q + r')?(\s*[:=]\s*)(' + _Q + r')(.*?)(' + _Q + r')')
 NAMED_BARE = re.compile(r'(?i)(' + _NAME + r')(' + _Q + r')?(\s*[:=]\s*)(?!' + _Q + r')(?!\[TITOK\])([^\s,;&}\]"\'\\]+)')
 PREFIXES = re.compile(

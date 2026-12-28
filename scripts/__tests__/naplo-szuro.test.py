@@ -68,7 +68,8 @@ try:
     check('URL credentials', 'connect postgres://[TITOK]@db:5432/x ok', run(f'connect postgres://app:{t}@db:5432/x ok')[0])
     check('URL credentials after a scheme glued to a name', 'x_postgres://[TITOK]@db/x', run(f'x_postgres://app:{t}@db/x')[0])
     check('URL credentials with an @ in the user name and in the password', 'smtp://[TITOK]@mail:25', run('smtp://bolt@ex.hu:pw1@pw2@mail:25')[0])
-    check('a redis URL with a password and no user', True, gone('hunter2pw', 'redis://:hunter2pw@cache:6379'.replace('://:', '://u:')))
+    check('a redis URL with a password and no user', 'redis://[TITOK]@cache:6379/0', run('redis://:hunter2pw@cache:6379/0')[0])
+    check('a URL with no host name and no credentials stays', ('listening on http://:9000/x and http://:::9000', 0), run('listening on http://:9000/x and http://:::9000'))
     check('an amqp URL', True, gone(t, f'amqp://guest:{t}@mq/'))
     for name in ('API_KEY', 'apiKey', 'client_secret', 'ACCESS_TOKEN', 'password', 'DB_PASSWD', 'db_pass', 'credentials', 'DATABASE_DSN',
                  'cookie', 'sessionId', 'Auth', 'x-signature'):

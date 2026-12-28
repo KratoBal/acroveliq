@@ -556,7 +556,7 @@ cp /tmp/fleet-gate.sh /tmp/quote-templates-sync.mjs /tmp/naplo-szuro.py /tmp/doc
 printf '%s  %s\n' \
   1c9228ea1009ef3bfba93a6489d199ce8381bce6d0dc391a7d8534913be3b1f4 fleet-gate.sh \
   d958d5a4050ebbf52610ca70f3574a3e572bf349751fbd7b011411a68a322834 quote-templates-sync.mjs \
-  93f566a47e09c5e44141873b2ff26afda7b444f4279263c568ebe8e0e1a30466 naplo-szuro.py \
+  eb7742b23eb3f97021110be880c812c7ee9dc0a70982527402865d6cd91d8f17 naplo-szuro.py \
   d91fb3d777553d9b8a928e8dadc215a0b479a5c8b93d8c61f9d78b86ac2effdb docstore-csomag.py \
   5c2dd27671322b749f32087edbfbfd6d271527a3e4ecb39f4d46f055ee45f6b9 docstore-visszaallit.py | sha256sum -c && \
 install -d -o root -g root -m 0755 /usr/local/lib/fleet-gate && \
