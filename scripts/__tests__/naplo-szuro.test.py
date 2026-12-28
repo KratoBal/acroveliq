@@ -7,11 +7,15 @@
 #     error text that says "token expired" with no value);
 #   - the filter releasing anything when it fails (an input over the limit: exit 3 and an EMPTY stdout);
 #   - a line over 2000 characters or an output over 256 KiB getting out whole;
-#   - the replacement count line missing or wrong.
+#   - the replacement count line missing or wrong;
+#   - a buyer's data in the shapes of the shop's two logs getting through (card fdf05cc9), or a record id, an own address, a
+#     version or a time being taken for one; the NEWEST lines being the ones dropped over the output limit.
+# Every person, address and number below is made up.
 # The secrets are ASSEMBLED HERE at run time from short pieces: a literal token in this file would be what the repository's own
 # secret scan stops, and no test sample is a real credential.
 import importlib.util
 import os
+import re
 import subprocess
 import sys
 import time
@@ -136,7 +140,8 @@ try:
 
     print('a long line costs a bounded time (barracuda, point G review 2, point 2)')
     for label, line in (('1 MiB of token=\" pieces', 'token="' * 150000), ('1 MiB of escaped name pieces', '"key\\":\\"' * 116000),
-                        ('1 MiB of one name character', 'a' * (1 << 20)), ('1 MiB of ab- pieces', 'ab-' * 350000), ('1 MiB of /a pieces', '/a' * 500000)):
+                        ('1 MiB of @ pieces', 'a@a.' * 270000), ('1 MiB of digits and dashes', '06-1 ' * 210000), ('1 MiB of open SQL literals', "insert into x '" * 70000),
+                        ('1 MiB of query names', '&q=' * 350000), ('1 MiB of one name character', 'a' * (1 << 20)), ('1 MiB of ab- pieces', 'ab-' * 350000), ('1 MiB of /a pieces', '/a' * 500000)):
         started = time.monotonic()
         body, n = run(line)
         elapsed = time.monotonic() - started
@@ -148,6 +153,96 @@ try:
     # a secret that sits within the first 16 KiB of a very long line is still caught
     check('a secret near the start of a 1 MiB line is still caught', True, gone(tail(20, 'Ss9'), 'password=' + tail(20, 'Ss9') + ' ' + 'z ' * 500000))
 
+    print('the shop (card fdf05cc9): a request line of Medusa in production (its express-loader.js, field by field)')
+    ULID = '01KDJ3ZV8Q4M7T2N5R9W1XYABC'
+
+    def request(path, ip='84.2.33.44', referrer='-'):
+        return ('{"level":"http","client_ip":"%s","request_id":"-","http_version":"1.1","method":"GET","path":"%s","status":200,'
+                '"response_size":"512","request_size":0,"duration":12.4,"referrer":"%s","user_agent":"Mozilla/5.0 (X11; Linux x86_64) '
+                'Chrome/131.0.0.0 Safari/537.36","timestamp":"2026-12-28T07:00:00.000Z"}' % (ip, path, referrer))
+
+    def path_of(path):
+        return run(request(path, ip='10.0.1.7'))[0].split('"path":"')[1].split('"')[0]
+
+    check('the visitor\'s address goes, everything else on the line stays', (request('/store/products?limit=12', ip='[ADAT]'), 1), run(request('/store/products?limit=12')))
+    check('an IPv6 visitor too', (request('/x', ip='[ADAT]'), 1), run(request('/x', ip='2a02:ab88:1234:5600:1c2d:3e4f:5a6b:7c8d')))
+    check('a short IPv6 and an IPv4 written as IPv6', 'a [ADAT] b ::ffff:[ADAT] c', run('a 2a02:ab88::5 b ::ffff:84.2.33.44 c')[0])
+    for ip in ('10.0.1.7', '172.18.0.4', '192.168.1.2', '127.0.0.1', '100.88.199.87', '::1', 'fd00::12'):
+        check('an own address stays: ' + ip, (request('/x', ip=ip), 0), run(request('/x', ip=ip)))
+    for label, path, want in (
+        ('a customer search', '/admin/customers?q=Minta+Anna&limit=20', '/admin/customers?q=[ADAT]&limit=20'),
+        ('a percent-encoded accented search', '/admin/orders?limit=5&q=Pr%C3%B3ba%20B%C3%A9la', '/admin/orders?limit=5&q=[ADAT]'),
+        ('a pickup point search (the buyer\'s town and street)', '/store/gls/pickup-points?q=1117+Budapest', '/store/gls/pickup-points?q=[ADAT]'),
+        ('a tax number lookup', '/store/tax-lookup?tax_number=12345678-1-42', '/store/tax-lookup?tax_number=[ADAT]'),
+        ('an e-mail filter', '/admin/customers?email=anna%40example.com', '/admin/customers?email=[ADAT]'),
+        ('a bracketed filter', '/admin/customers?email[$ilike]=anna&offset=0', '/admin/customers?email[$ilike]=[ADAT]&offset=0'),
+        ('a nested, percent-encoded filter', '/admin/x?filters%5Blast_name%5D=Minta', '/admin/x?filters%5Blast_name%5D=[ADAT]'),
+        ('an e-mail inside a path', '/admin/x/anna@example.com/y', '/admin/x/[ADAT]/y'),
+        ('a reset link', '/hu/uj-jelszo?token=abc123def456', '/hu/uj-jelszo?token=[TITOK]'),
+    ):
+        check(label, want, path_of(path))
+    link = tail(118, 'eyJvIjoib3Jk') + '.' + tail(43, 'aB3_dE5-gH')
+    check('the payment link: both halves of its token go (and the short word after them)', '/store/order-payment/[TITOK].[TITOK]', path_of(f'/store/order-payment/{link}/session'))
+    check('the payment link in a referrer', True, tail(30, 'eyJvIjoib3Jk') not in run(request('/x', referrer=f'https://shop.acropora.hu/hu/rendeles-fizetese/{link}'))[0])
+    check('the storefront\'s order view signature: the order stays, the signature goes', f'v 1798441335.order_{ULID}.[TITOK]', run(f'v 1798441335.order_{ULID}.' + '0f' * 32)[0])
+    check('Stripe\'s client secret and webhook secret', "a: '[TITOK]', b: '[TITOK]'",
+          run("a: 'pi_" + tail(24, '3Qa') + '_sec' + 'ret_' + tail(25, 'Zy9') + "', b: 'wh" + 'sec_' + tail(32, 'k2M') + "'")[0])
+
+    print('a record id is what a log line is looked up by')
+    for prefix in ('order', 'cart', 'cus', 'pay', 'pay_col', 'payses', 'variant', 'ordli', 'cuaddr', 'prod'):
+        check('a Medusa id stays: ' + prefix, (f'Order {prefix}_{ULID}: the mail waits', 0), run(f'Order {prefix}_{ULID}: the mail waits'))
+    check('and as a part of a path', (f'/admin/orders/order_{ULID}/fulfillments', 0), run(f'/admin/orders/order_{ULID}/fulfillments'))
+    for label, near in (('one character more', f'order_{ULID}Z'), ('an upper-case prefix', f'ORDER_{ULID}'), ('not a ULID\'s first digit', 'order_7' + ULID[1:]),
+                        ('a letter a ULID does not have', 'order_' + ULID[:-1] + 'U')):
+        check('not a record id, so a long run: ' + label, 'x [TITOK] y', run(f'x {near} y')[0])
+
+    print('the error lines: the database\'s own words, with the values in them (the shape is the output of Medusa\'s own logger)')
+    check('a unique violation as Medusa words it', 'Customer with email: [ADAT], has_account: true, already exists.', run('Customer with email: anna.minta@example.com, has_account: true, already exists.')[0])
+    check('its unquoted names', 'Customer address with first_name: [ADAT], postal_code: [ADAT], already exists.',
+          run('Customer address with first_name: Anna Zsófia, postal_code: 1117, already exists.')[0])
+    sql = ('{"level":"error","message":"insert into \\"customer_address\\" (\\"id\\", \\"first_name\\", \\"phone\\") values (\'cuaddr_' + ULID +
+           '\', \'O\'\'Minta Anna\', \'201112233\', NULL, true) - value too long for type character varying(10)","timestamp":"2026-12-28 08:07:03"}')
+    check('an SQL statement: every literal goes, the record id, the columns and the reason stay',
+          sql.replace("O''Minta Anna", '[ADAT]').replace('201112233', '[ADAT]'), run(sql)[0])
+    check('an update and a select', "update \"cart\" set \"x\" = '[ADAT]' where \"id\" = 'cart_%s'" % ULID, run("update \"cart\" set \"x\" = 'Minta utca 1.' where \"id\" = 'cart_%s'" % ULID)[0])
+    check('a select\'s condition', "select * from \"customer\" where \"last_name\" = '[ADAT]' limit 1", run("select * from \"customer\" where \"last_name\" = 'Minta' limit 1")[0])
+    check('a literal that never closes goes to the end of the line', "insert into t values ('[ADAT]'", run("insert into t values ('Minta Anna, Budapest")[0])
+    check('quotes outside an SQL statement stay', ("Cannot find module './x' from 'y'", 0), run("Cannot find module './x' from 'y'"))
+    row = '{"cause":"Error: null value {\\n  detail: \'Failing row contains (cus_%s, Anna (Zs), Minta, 201112233).\',\\n  code: \'23502\'\\n}","level":"error"}' % ULID
+    check('a failing row goes whole, what follows it stays', row.replace("(cus_%s, Anna (Zs), Minta, 201112233)" % ULID, '([ADAT])'), run(row)[0])
+    check('a failing row cut in the middle', 'Failing row contains ([ADAT]', run('Failing row contains (cus_1, Anna, Min')[0])
+    check('a duplicate key\'s values', 'Key (last_name, phone)=([ADAT]) already exists.', run('Key (last_name, phone)=(Minta, 201112233) already exists.')[0])
+    check('a duplicate key that is a record id stays', (f'Key (order_id)=(order_{ULID}) is not present', 0), run(f'Key (order_id)=(order_{ULID}) is not present'))
+
+    print('an object printed with its fields, plain, JSON and escaped JSON')
+    check('node\'s own print', "  phone: '[ADAT]', address_1: '[ADAT]', customer_id: 'cus_1',", run("  phone: '201112233', address_1: 'Minta utca 1.', customer_id: 'cus_1',")[0])
+    check('JSON, camel case, a quote inside the value', '{"firstName":"[ADAT]","city":"[ADAT]","n":1}', run('{"firstName":"An\\"na","city":"Budapest","n":1}')[0])
+    check('escaped JSON', '{"m":"{\\"last_name\\":\\"[ADAT]\\",\\"ok\\":true}"}', run('{"m":"{\\"last_name\\":\\"Minta\\",\\"ok\\":true}"}')[0])
+    check('a value cut in the middle', 'shipping_address.company="[ADAT]', run('shipping_address.company="Minta Kf')[0])
+    check('an empty or missing value is not a replacement', ('{"phone":"","city":null,"first_name":null}', 0), run('{"phone":"","city":null,"first_name":null}'))
+
+    print('numbers of a person, wherever they stand')
+    for number in ('+36 20 111 2233', '+36201112233', '%2B36201112233', '06 20 111 2233', '06-1-222-3344', '0620/1112233', '(06 30) 111-2233'[1:], '0036 20 111 2233',
+                   '36201112233', '+43 660 1234567', '12345678-1-42', '11111111-22222222', '11111111-22222222-33333333', 'HU42117730161111101800000000',
+                   'HU42 1177 3016 1111 1018 0000 0000'):
+        check('goes: ' + number, 'x [ADAT] y', run(f'x {number} y')[0])
+    for mail in ('anna@example.com', 'anna.minta+bolt@mail.example.co.uk', 'anna%40example.com', 'anna%2540example.com', 'ügyfél@example.hu', tail(40, 'anna') + '@example.com'):
+        check('goes: ' + mail, 'to [ADAT], sent', run(f'to {mail}, sent')[0])
+    card = '7K3M-QX9P-2ZRT-H4BW'
+    check('a gift card code is money: it goes as a secret', f'code [TITOK] used', run(f'code {card} used')[0])
+
+    print('what looks like a person\'s data and is not')
+    for text in ('2026-12-28T06:20:30.061234567Z start', '2026-12-28 06:20:30 took 1234567 ms at 1798441335000', 'Chrome/131.0.0.0 Edg/131.0.2903.86', 'medusa 2.23.2, node 22.22.0',
+                 'at /app/node_modules/.pnpm/@medusajs+framework@2.23.2_@types+node@20.19.43/node_modules/@medusajs/framework/dist/x.js:10:5', '@medusajs/medusa/file-local',
+                 "connect ECONNREFUSED 10.0.1.7:5432 { errno: -111, address: '10.0.1.7', port: 5432 }", 'listen EADDRINUSE: address already in use :::9000',
+                 'Order X: the confirmation email: BREVO_HTTP_400, not sent', 'capacity: \'12\', velocity="3"', '{"rum":1,"m":"LCP","v":1234.5,"p":"termek"}',
+                 '/hu/termek/red-sea-reefer-250?variant=1&page=2', 'request 20261228-1 ok', 'std::vector at 12:34:56'):
+        check('stays: ' + text[:60], (text, 0), run(text))
+
+    print('the holes in the personal rules, said aloud')
+    for text in ('sent to Minta Anna', "{ name: 'Minta Anna' }", 'called 201112233 back', 'code 7k3mqx9p2zrth4bw', 'city: Budapest'):
+        check('passes: ' + text, (text, 0), run(text))
+
     print('limits, counts and failing closed')
     long_line = 'ab ' * 2000  # words: a 5000-character run would itself be a long-run replacement
     body, n = run(long_line)
@@ -155,6 +250,10 @@ try:
     big = '\n'.join('line %06d ordinary text of some length to fill the output up' % i for i in range(20000))
     out, n = ns.filter_text(big)
     check('an output over 256 KiB is cut, and says so', [True, True], [len(out) <= 256 * 1024 + 200, '# levagva' in out])
+    kept = out.split('\n')
+    check('over the limit the NEWEST lines stay, the first line says how many of the oldest went', [True, True, 20000],
+          [kept[0].startswith('# levagva'), kept[-3].startswith('line 019999 '), int(re.search(r'legregebbi (\d+) sor', kept[0]).group(1)) + len(kept) - 3])
+    check('an output just under the limit is whole', False, '# levagva' in ns.filter_text('\n'.join(['ab ' * 340] * 256))[0])
     check('the count line says how many replacements were made', 2, run('token=abc12345 and password=def67890')[1])
     check('no replacement: the count is 0', 0, run('nothing secret here')[1])
     check('the count line is the last line', True, ns.filter_text('a\nb\n')[0].endswith('# szurve: 0 elem\n'))
@@ -174,7 +273,7 @@ try:
 
     print('the source')
     src = open(PROGRAM, encoding='utf-8').read()
-    check('it imports only the standard library it names', True, all(m in ('re', 'sys') for m in [l.split()[1] for l in src.splitlines() if l.startswith('import ')]))
+    check('it imports only the standard library it names', True, all(m in ('ipaddress', 're', 'sys') for m in [l.split()[1] for l in src.splitlines() if l.startswith('import ')]))
     check('it opens no file and no network', False, any(w in src for w in ('open(', 'socket', 'urllib', 'subprocess', 'os.system')))
 finally:
     pass

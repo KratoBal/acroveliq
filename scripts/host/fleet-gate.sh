@@ -127,10 +127,11 @@ host_config() {
       ENV_GET_KEY="t9gxx94ecwekwruxngps5i6v"
       ENV_GET_NAMES="MEDUSA_ADMIN_URL MEDUSA_PROJECTION_SCHEDULE_ENABLED"
       QUOTE_SYNC_KEY="t9gxx94ecwekwruxngps5i6v"
-      # app-log: api, web, partner (the Coolify app uuids, scripts/eles-verziok.sh)
-      APP_LOG_KEYS="t9gxx94ecwekwruxngps5i6v dnt6jzza68wnuamvi93whn28 iknrqjk9xeyydc5fibrk5tbp"
-      # kep: the same three apps; the fields are fixed and hold no value of the environment
-      KEP_KEYS="$APP_LOG_KEYS"
+      # kep: api, web, partner (the Coolify app uuids, scripts/eles-verziok.sh); the fields are fixed and hold no value of the environment
+      KEP_KEYS="t9gxx94ecwekwruxngps5i6v dnt6jzza68wnuamvi93whn28 iknrqjk9xeyydc5fibrk5tbp"
+      # app-log: the same three, and the shop's backend (Medusa) and storefront, in this order (card fdf05cc9). NOT the shop's
+      # database or Redis: their logs hold statements and keys, and nobody needs them to follow an order.
+      APP_LOG_KEYS="$KEP_KEYS obpxbcqgjturybmemmdi7wid mlovbgbstanavr3ikrasa7hy"
       BACKUP_GET="dump:acropora dump:medusa docstore"
       BACKUP_PUT="dump:acropora_ai"
       ;;

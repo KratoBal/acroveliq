@@ -43,6 +43,11 @@ const ONDEMAND_DB = 'lvtynx0fmigablkmlqmkdrea'
 const API = 't9gxx94ecwekwruxngps5i6v'
 const WEB = 'dnt6jzza68wnuamvi93whn28'
 const PARTNER = 'iknrqjk9xeyydc5fibrk5tbp'
+// the live shop's four containers: the first two are on the app-log list, its database and its Redis are not
+const SHOP_BACKEND = 'obpxbcqgjturybmemmdi7wid'
+const SHOP_FRONT = 'mlovbgbstanavr3ikrasa7hy'
+const SHOP_DB = 'xdfswedgxuehokvymhjotpfs'
+const SHOP_REDIS = 'wtxfteehp8vvmmmanhtl3aqd'
 
 /** One case's world: stubs that log every call, a backup root, a document store. */
 function world(host: string) {
@@ -71,7 +76,7 @@ function world(host: string) {
   const docker = stub(
     'docker',
     `case "$*" in
-  "ps --format {{.Names}}") printf '%s\\n' ${OS_DB}-163020 ${AI_DB}-091011 ${STAGE_OS_DB}-200500 ${API}-120000 coolify-db xdfswedgxuehokvymhjotpfs-1 ${WEB}-120100 ${ONDEMAND_DB}-1 ;;
+  "ps --format {{.Names}}") printf '%s\\n' ${OS_DB}-163020 ${AI_DB}-091011 ${STAGE_OS_DB}-200500 ${API}-120000 coolify-db ${SHOP_DB}-1 ${WEB}-120100 ${ONDEMAND_DB}-1 ${SHOP_BACKEND}-084150 ${SHOP_FRONT}-084644 ${SHOP_REDIS}-1 ;;
   "ps -a --format {{.Names}}") printf '%s\\n' restore-proba-ai-old coolify-db ;;
   "ps --format {{.Names}}|{{.Image}}|{{.Status}}") echo "${OS_DB}-163020|img|Up" ;;
   *" pg_dump "*) if [ -f "${dir}/dump-fail" ]; then printf 'HALF'; exit 1; elif [ -f "${dir}/dump-broken" ]; then printf 'BROKEN'; else printf 'DUMPDATA'; fi ;;
@@ -257,6 +262,26 @@ describe('fleet-gate: what passes', () => {
       `fleet-gate: app-log konténer: ${API}-120000\n`,
       `fleet-gate: app-log konténer: ${WEB}-120100\n`,
     ])
+  })
+
+  it('GATE-APP-LOG-SHOP: the shop\'s backend and storefront are readable, a buyer\'s data on their lines does not leave; its database and Redis, both running, are refused', () => {
+    const p = world(PROD)
+    writeFileSync(join(p.dir, 'extra-out'), '{"level":"http","client_ip":"84.2.33.44","path":"/admin/customers?q=Minta+Anna&limit=5","status":200}\n')
+    writeFileSync(join(p.dir, 'extra-err'), 'Customer with email: anna.minta@example.com, already exists.\n')
+    const call = (r: { calls: string[] }) => r.calls.filter((c) => c.startsWith('docker')).at(-1)
+    for (const [key, container] of [[SHOP_BACKEND, `${SHOP_BACKEND}-084150`], [SHOP_FRONT, `${SHOP_FRONT}-084644`]]) {
+      const r = p.run(`app-log ${key} 50`)
+      expect([r.code, call(r), r.err], key).toEqual([0, `docker [logs] [--timestamps] [--tail] [50] [${container}]`, `fleet-gate: app-log konténer: ${container}\n`])
+      expect(r.out, key).toContain('{"level":"http","client_ip":"[ADAT]","path":"/admin/customers?q=[ADAT]&limit=5","status":200}')
+      expect(r.out, key).toContain('Customer with email: [ADAT], already exists.')
+      expect(r.out.trimEnd().split('\n').at(-1), key).toBe('# szurve: 3 elem')
+    }
+    // refused by the list, before docker is asked anything; and the shop is on no other list than the log's
+    for (const command of [`app-log ${SHOP_DB}`, `app-log ${SHOP_REDIS}`, `app-log ${ONDEMAND_DB}`, `kep ${SHOP_BACKEND}`, `kep ${SHOP_FRONT}`, `env-get ${SHOP_BACKEND}`]) {
+      const r = p.run(command)
+      expect([r.code, r.out, r.calls.filter((c) => c.startsWith('docker'))], command).toEqual([2, '', []])
+    }
+    expect(world(STAGE).run(`app-log ${SHOP_BACKEND}`).code).toBe(2)
   })
 
   it('GATE-COOLIFY: the two Coolify reads are named, their SQL is the gate\'s, and the uuid is the only argument', () => {
