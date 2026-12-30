@@ -38,12 +38,16 @@ RIASZT:
      kosar bolti felenel (a kosar egy visszaigazolasa a kiszallitott felen all) es egy masikbol szetbontott rendelesnel (a szetbontas
      sajat levelet kuld). A teszten merve 2026-12-22: #303, #296 bolti fel, #291 a #290-bol szetbontva.
   2. Egy allapot-level failed, ELESEN collected, vagy 10 percnel tovabb pending.
-  3. Kartyas rendeles Kiszallitas vagy Lezart allapotban, de a kartya nincs terhelve (a payment.state nem CAPTURED).
+  3. Kartyas rendeles Kiszallitas vagy Lezart allapotban, de a kartya nincs terhelve (a payment.state nem CAPTURED es nem visszateritett:
+     amit visszateritettunk, azt elobb megterheltuk). EZT 14 NAPRA (KISZALLITAS_NAP) nezi vissza, az --orak-tol fuggetlenul, a lista
+     soraibol: a penteki rendelest hetfon adjak fel, es akkor mar kint volna az ablakbol (barracuda 86057).
   4. Kartyas rendeles, amelynek a fizetese elbukott vagy megszunt (FAILED, CANCELED), es a rendeles NINCS lezarva sikertelenkent vagy
      torolve (ott a fizetes megszunese varhato); vagy 30 percnel (KARTYA_TURES_PERC) tovabb var a vevo 3DS-lepesere (REQUIRES_ACTION),
      ami addig atmeneti allapot (barracuda, #535).
   5. Elakadt level a webshopban (a szama > 0): egy 422 ott vegleges, kezzel kell ujraprobalni.
-  6. A rendeleslista csonka (truncated), vagy a lapozas (20 x 100) betelt: a legujabb rendelesek hianyozhatnak.
+  6. A rendeleslista csonka (truncated), vagy a lapozas (20 x 100) betelt, ES az ablaknal regebbi rendelest nem latott: az ablakbol
+     hianyozhat rendeles. A csonka lista a LEGREGEBBIEKET hagyja el (az OS a legujabb ezret olvassa), ezert ezer rendeles folott
+     minden futas csonka volna, baj nelkul.
   7. (Ha a Medusa be van allitva) a Medusa tobb rendelest ad az ablakra, mint az OS listaja. Az OS listaja maga is a Medusabol olvas,
      tehat ez nem egy 'at nem ert' rendelest mer, hanem azt, hogy a ket olvasas elter (egy kozben jott rendeles, vagy a lista hianya;
      barracuda, #535).
@@ -93,6 +97,8 @@ LEVEL_TURES_PERC = 10  # minutes an order's own mail may take before it is missi
 SZAMLA_TURES_ORA = 6  # hours a paid order may stay without an invoice before it is named (a warning)
 LISTA_LAPOK = 20  # pages of 100: the list's reading limit
 SHIPPED = ('out_for_delivery', 'closed')
+CHARGED = ('CAPTURED', 'PARTIALLY_REFUNDED', 'REFUNDED')  # what was given back had been taken first
+KISZALLITAS_NAP = 14  # how old an order may be when it is shipped, for rule 3; the card hold itself lasts 7 days
 CARD_FAILED = ('FAILED', 'CANCELED')
 CARD_WAITING = 'REQUIRES_ACTION'  # a 3DS step the customer has to finish: transient, so it alerts only after the grace
 KARTYA_TURES_PERC = 30  # minutes a card payment may wait for the customer's 3DS step
@@ -128,23 +134,34 @@ def read_live(since, hours, with_outbox=True):
     except (urllib.error.URLError, TimeoutError) as error:
         raise Unreadable(f'OS belepes: {type(error).__name__}') from None
 
-    items, truncated, page_limit_hit = [], False, False
+    items, older, cut, seen_older, seen_enough = [], [], False, False, False
+    far = min(since, dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=KISZALLITAS_NAP))
     for page in range(1, LISTA_LAPOK + 1):
         # view=all: the list's default is the OPEN orders only, a closed or canceled order of the window would be missing
         body = _get(opener, f'{BASE}/webshop-orders?view=all&pageSize=100&page={page}')
         page_items = body.get('items') or []
-        truncated = truncated or bool(body.get('truncated'))
-        fresh = [o for o in page_items if (_time(o.get('createdAt')) or since) >= since]
-        items.extend(fresh)
-        # newest first: a page with an order older than the window is the last one needed
-        if len(fresh) < len(page_items) or len(page_items) < 100:
+        cut = cut or bool(body.get('truncated'))
+        for order in page_items:
+            at = _time(order.get('createdAt')) or since
+            if at >= since:
+                items.append(order)
+            elif at >= far:
+                older.append(order)
+            else:
+                seen_enough = True
+            seen_older = seen_older or at < since
+        # newest first: a page with an order older than what is looked at is the last one needed
+        if seen_enough or len(page_items) < 100:
             break
-        if page == LISTA_LAPOK:
-            page_limit_hit = True
+    else:
+        cut = True
+    # a cut list drops the OLDEST orders: once one older than the window was seen, the window is whole
+    truncated = cut and not seen_older
     details = {item['id']: _get(opener, f'{BASE}/webshop-orders/{urllib.parse.quote(item["id"])}') for item in items}
     # --elakadt-nelkul: knowingly not read (no request at all), named in the line
     outbox = read_outbox(opener) if with_outbox else {'skipped': True}
-    return {'items': items, 'details': details, 'outbox': outbox, 'truncated': truncated, 'pageLimitHit': page_limit_hit,
+    return {'items': items, 'details': details, 'outbox': outbox, 'truncated': truncated,
+            'older': older, 'olderCut': cut and not seen_enough,
             'hours': hours, 'medusaIds': read_medusa(since) if MEDUSA_BASE else None,
             'unmatched': read_unmatched(hours) if MEDUSA_BASE else None,
             'csp': read_csp() if KIRAKAT_BASE and KIRAKAT_ACCESS_FILE else None}
@@ -223,14 +240,22 @@ def read_medusa(since):
             return ids
 
 
+def _not_charged(item):
+    """A shipped or closed card order whose card was never charged: goods gone, no money. From the list row alone."""
+    payment, status = item.get('payment') or {}, (item.get('status') or {}).get('code')
+    if status not in SHIPPED or not _is_card(payment.get('method')) or payment.get('state') in CHARGED:
+        return None
+    return f'#{item.get("displayId")}: kartyas rendeles {status} allapotban, de a kartya NINCS terhelve ({payment.get("state") or "-"})'
+
+
 def itelet(data, now, live):
     """The verdict: (alerts, warnings, counts). Pure: the same data gives the same answer (the calibration runs it on sample files)."""
     alerts, warnings = [], []
     delivered = ('sent',) if live else ('sent', 'collected')
     if data.get('truncated'):
-        alerts.append('az OS rendeleslistaja CSONKA: a legujabb rendelesek hianyozhatnak')
-    if data.get('pageLimitHit'):
-        alerts.append(f'a lapozasi hatar ({LISTA_LAPOK} x 100) betelt: lehet meg rendeles az ablakban')
+        alerts.append('az OS rendeleslistaja CSONKA: az ablakbol hianyozhat rendeles')
+    if data.get('olderCut') and not data.get('truncated'):
+        warnings.append(f'a kiszallitott, nem terhelt rendeleseket nem tudta {KISZALLITAS_NAP} napra visszanezni: a lista rovidebb')
     counts = {'orders': 0, 'captured': 0, 'authorized': 0, 'paid': 0, 'invoiced': 0, 'mailProblems': 0}
     details = data.get('details') or {}
     for item in data.get('items') or []:
@@ -280,8 +305,8 @@ def itelet(data, now, live):
             alerts.append(f'{tag}: a kartyas fizetes {state}')
         if card and state == CARD_WAITING and status not in CLOSED_UNPAID and age_min > KARTYA_TURES_PERC:
             alerts.append(f'{tag}: a kartyas fizetes {round(age_min)} perce var a vevo 3DS-lepesere')
-        if status in SHIPPED and card and state != 'CAPTURED':
-            alerts.append(f'{tag}: kartyas rendeles {status} allapotban, de a kartya NINCS terhelve ({state or "-"})')
+        if (why := _not_charged(item)):
+            alerts.append(why)
         paid_at = None
         if card and state == 'CAPTURED':
             paid_at = created_at
@@ -304,6 +329,7 @@ def itelet(data, now, live):
             warnings.append(f'{tag}: a dijbekero hianyzik')
         if item.get('proformaExpired'):
             warnings.append(f'{tag}: a dijbekero lejart')
+    alerts += [why for why in map(_not_charged, data.get('older') or []) if why]
     outbox = data.get('outbox') or {}
     counts['notMeasured'] = []
     counts['skipped'] = ['elakadt levelek (--elakadt-nelkul)'] if outbox.get('skipped') else []
@@ -405,7 +431,9 @@ def main(argv=None):
     try:
         if args.minta:
             data = json.load(open(args.minta, encoding='utf-8'))
-            data['items'] = [o for o in data.get('items') or [] if (_time(o.get('createdAt')) or since) >= since]
+            rows_all, far = data.get('items') or [], min(since, now - dt.timedelta(days=KISZALLITAS_NAP))
+            data['items'] = [o for o in rows_all if (_time(o.get('createdAt')) or since) >= since]
+            data['older'] = [o for o in rows_all if far <= (_time(o.get('createdAt')) or since) < since]
             data['hours'] = args.orak
             if args.elakadt_nelkul:
                 data['outbox'] = {'skipped': True}

@@ -99,10 +99,20 @@ describe('the verdict on sample data', () => {
     expect(late.out).toMatch(/#4: a kartyas fizetes 45 perce var a vevo 3DS-lepesere/)
   })
 
-  it('a stuck mail, a cut list and the page limit alert', () => {
+  it('shipped and never charged: seen two weeks back on the list row, whatever the window; given back is not uncharged', () => {
+    const shipped = (n: number, hours: number, state: string, method = 'Stripe') =>
+      order(n, { createdAt: minutesBefore(hours * 60), status: { code: 'out_for_delivery' }, payment: { method, state } })
+    const r = run([shipped(1, 60, 'AUTHORIZED'), shipped(2, 13 * 24, 'CANCELED'), shipped(3, 15 * 24, 'AUTHORIZED'), shipped(4, 60, 'CAPTURED')])
+    expect(r.code).toBe(1)
+    expect(r.out).toMatch(/^RIASZT T10 TESZT 24 ora: #1: kartyas rendeles out_for_delivery allapotban, de a kartya NINCS terhelve \(AUTHORIZED\); #2: [^;|]* \| 0 rendeles /)
+    expect(run([shipped(5, 60, 'REFUNDED'), shipped(6, 2, 'PARTIALLY_REFUNDED'), shipped(7, 60, 'AWAITING', 'Utánvét')]).code).toBe(0)
+  })
+
+  it('a stuck mail and a cut list alert; an older part that could not be read is only a remark', () => {
     expect(run([], { outbox: { count: 2 } }).out).toMatch(/^RIASZT .*elakadt level az OS-ben: 2/)
     expect(run([], { truncated: true }).code).toBe(1)
-    expect(run([], { pageLimitHit: true }).code).toBe(1)
+    const older = run([], { olderCut: true })
+    expect([older.code, /FIGYELEM: a kiszallitott, nem terhelt rendeleseket nem tudta 14 napra visszanezni/.test(older.out)]).toEqual([0, true])
   })
 
   it('the Medusa side: an order the OS never got alerts; all of them there is OK with the count', () => {
@@ -236,6 +246,8 @@ describe('the live path against a stand-in OS', () => {
   let unmatched: { status: number; body: unknown } = { status: 404, body: {} }
   let csp: { status: number; body: unknown } = { status: 405, body: {} }
   const auths: Record<string, string | undefined> = {}
+  /** The list's pages, when a test needs its own; each row as [number, hours since it was placed]. */
+  let list: { pages: [number, number][][]; truncated: boolean } | null = null
   // the live path measures its window from the REAL clock: an order dated from the fixed NOW falls out of it a day later
   const liveOrder = () => order(5, { createdAt: new Date(Date.now() - 60 * 60_000).toISOString() })
   beforeAll(async () => {
@@ -252,6 +264,12 @@ describe('the live path against a stand-in OS', () => {
         res.setHeader('Set-Cookie', 'session=x; Path=/')
         return res.end('{}')
       }
+      if (req.url?.startsWith('/webshop-orders?') && list) {
+        const rows = list.pages[Number(new URL(req.url, base).searchParams.get('page')) - 1] ?? []
+        const items = rows.map(([n, hours]) => order(n, { createdAt: new Date(Date.now() - hours * 3600_000).toISOString() }).item)
+        return res.end(JSON.stringify({ items, truncated: list.truncated }))
+      }
+      if (list && /^\/webshop-orders\/order_\d+$/.test(req.url ?? '')) return res.end(JSON.stringify(liveOrder().detail))
       if (req.url?.startsWith('/webshop-orders?')) return res.end(JSON.stringify({ items: [liveOrder().item] }))
       if (req.url === '/webshop-orders/order_5') return res.end(JSON.stringify(liveOrder().detail))
       if (req.url === '/health/webshop-mail-outbox') return answer(health)
@@ -292,6 +310,26 @@ describe('the live path against a stand-in OS', () => {
     expect(calls[0]).toBe('POST /auth/login/password')
     expect(calls.slice(1).every((c) => c.startsWith('GET '))).toBe(true)
     expect(calls.slice(1).map((c) => c.split('?')[0])).toEqual(['GET /webshop-orders', 'GET /webshop-orders/order_5', 'GET /health/webshop-mail-outbox'])
+  })
+
+  it('reads the list two weeks back, asks the detail of the window only, and a list cut below the window is not an alert', async () => {
+    const page = (from: number, hours: number): [number, number][] => Array.from({ length: 100 }, (_, i) => [from + i, hours])
+    const asked = async (pages: [number, number][][], truncated: boolean) => {
+      list = { pages, truncated }
+      calls.length = 0
+      const r = await live()
+      list = null
+      return { code: r.status, lists: calls.filter((c) => c.includes('?view=all')).length, details: calls.filter((c) => /order_\d+$/.test(c)).length, out: r.stdout }
+    }
+    const whole = await asked([[[1, 1], ...page(100, 30).slice(1)], page(200, 200), page(300, 340), page(400, 400)], true)
+    expect(whole).toMatchObject({ code: 0, lists: 3, details: 1 })
+    expect(whole.out).not.toMatch(/CSONKA|visszanezni/)
+    const short = await asked([[[1, 1], [2, 30]]], true)
+    expect(short).toMatchObject({ code: 0, lists: 1, details: 1 })
+    expect(short.out).toMatch(/nem tudta 14 napra visszanezni/)
+    const cut = await asked([[[1, 1], [2, 2]]], true)
+    expect(cut).toMatchObject({ code: 1, details: 2 })
+    expect(cut.out).toMatch(/CSONKA: az ablakbol hianyozhat rendeles/)
   })
 
   it('a stuck-mail list the account may not read (403) does not stop the verdict: exit 2, the line says what was not measured', async () => {

@@ -21,7 +21,7 @@ HOW FAR BACK: 48 hours, so an order that stays wrong is told again the next day 
 order list was last read, at most 30 days; if even that is too short, it says so.
 SWITCHES, both off: the check reads the payments without an order with MEDUSA_ADMIN_BASE and MEDUSA_ADMIN_KULCS (a file), the storefront's CSP
 reports with KIRAKAT_BASE and KIRAKAT_HOZZAFERES (a file). They are set in the cron line and handed on as they are.
-NOT SEEN: an order older than the window; if cron itself stands still, this says nothing (--allapot does).
+NOT SEEN: an order older than the window (a shipped card order that was never charged is looked for two weeks back by the check itself); if cron itself stands still, this says nothing (--allapot does).
 
 EXIT 0 nothing wrong; 1 there is an alert (told now or before); 2 something was not measured, a message did not go out, or the guard itself
 failed; 3 the state file was damaged or cannot be written. The greater number wins.
