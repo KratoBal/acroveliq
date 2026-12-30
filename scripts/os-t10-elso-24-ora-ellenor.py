@@ -390,7 +390,14 @@ def main(argv=None):
     parser.add_argument('--reszletes', action='store_true')
     parser.add_argument('--elakadt-nelkul', action='store_true',
                         help='az elakadt leveleket tudatosan nem olvassa (a flotta fiokjanak nincs hozza joga); a sor kimondja')
+    parser.add_argument('--json', action='store_true', help='a sor helyett egy JSON: line, alerts, notMeasured, read (a rendeles-or.py olvassa)')
     args = parser.parse_args(argv)
+
+    def unreadable(why):
+        text = f'NEM MERHETO T10 {hours} ora: {why}'
+        print(json.dumps({'line': text, 'alerts': [], 'notMeasured': [str(why)], 'read': False}) if args.json else text)
+        return 2
+
     now = _time(args.most) if args.most else dt.datetime.now(dt.timezone.utc)
     since = now - dt.timedelta(hours=args.orak)
     live = args.eles or ('staging' not in BASE and not args.minta)
@@ -405,14 +412,13 @@ def main(argv=None):
         else:
             data = read_live(since, args.orak, with_outbox=not args.elakadt_nelkul)
     except Unreadable as error:
-        print(f'NEM MERHETO T10 {hours} ora: {error}')
-        return 2
+        return unreadable(error)
     except (OSError, ValueError) as error:
-        print(f'NEM MERHETO T10 {hours} ora: {type(error).__name__}')
-        return 2
+        return unreadable(type(error).__name__)
     alerts, warnings, counts = itelet(data, now, live)
-    print(line(alerts, warnings, counts, hours, live))
-    if args.reszletes:
+    said = line(alerts, warnings, counts, hours, live)
+    print(json.dumps({'line': said, 'alerts': alerts, 'notMeasured': counts.get('notMeasured') or [], 'read': True}) if args.json else said)
+    if args.reszletes and not args.json:
         print('\n'.join(rows(data)))
     return 1 if alerts else 2 if counts.get('notMeasured') else 0
 
