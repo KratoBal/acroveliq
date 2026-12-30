@@ -48,8 +48,8 @@ RIASZT:
      hianyozhat rendeles. A csonka lista a LEGREGEBBIEKET hagyja el (az OS a legujabb ezret olvassa), ezert ezer rendeles folott
      minden futas csonka volna, baj nelkul.
   7. A bolt sajat rendeleslistaja tobb rendelest ad az ablakra, mint az OS listaja. Az OS listaja maga is a Medusabol olvas,
-     tehat ez nem egy 'at nem ert' rendelest mer, hanem azt, hogy a ket olvasas elter (egy kozben jott rendeles, vagy a lista hianya;
-     barracuda, #535).
+     tehat ez nem egy 'at nem ert' rendelest mer, hanem azt, hogy az OS listajabol hianyzik egy (barracuda, #535). A bolt listajat keri
+     elobb: egy kozben jott rendeles igy csak a kesobbi, OS-listaban van benne, es nem riaszt (barracuda, #582).
   8. RENDELES NELKULI FIZETES: a Stripe a vevo penzet terhelte vagy zarolja, de a kosarbol nem lett
      rendeles. A bolt a sajat fizetesi munkameneteibol szamolja, 30 perc turelemmel. Ha egy fizetest nem tudott megkerdezni, vagy a
      lista korlatba utkozott, a sor NEM MERT-kent mondja, nem nullakent.
@@ -115,7 +115,8 @@ def _is_card(method):
 def read_live(since, hours, with_outbox=True):
     """The orders of the window from the OS, their details, the stuck mails; and through the OS what the shop itself says."""
     opener = os_session(BASE, EMAIL, PASSWORD_FILE)
-
+    # BEFORE the OS's list: an order placed between the two is then only in the later one, and is not taken for a missing one (barracuda, #582)
+    shop_ids = of_the_shop(read_order_ids, opener, BASE, since)
     items, older, cut, seen_older, seen_enough = [], [], False, False, False
     far = min(since, dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=KISZALLITAS_NAP))
     for page in range(1, LISTA_LAPOK + 1):
@@ -144,7 +145,7 @@ def read_live(since, hours, with_outbox=True):
     outbox = read_outbox(opener) if with_outbox else {'skipped': True}
     return {'items': items, 'details': details, 'outbox': outbox, 'truncated': truncated,
             'older': older, 'olderCut': cut and not seen_enough,
-            'hours': hours, 'medusaIds': of_the_shop(read_order_ids, opener, BASE, since),
+            'hours': hours, 'medusaIds': shop_ids,
             'unmatched': of_the_shop(read_unmatched, opener, BASE, hours),
             'csp': read_csp() if KIRAKAT_BASE and KIRAKAT_ACCESS_FILE else None}
 
@@ -310,7 +311,7 @@ def itelet(data, now, live):
     counts['notCovered'] = []
     unmatched = data.get('unmatched')
     if not unmatched or unmatched.get('old'):
-        counts['notCovered'].append(f'rendeles nelkuli fizetes (az OS meg nem mondja)')
+        counts['notCovered'].append('rendeles nelkuli fizetes (az OS meg nem mondja)')
     elif unmatched.get('unreadable'):
         counts['notMeasured'].append(f'rendeles nelkuli fizetes ({unmatched["unreadable"]})')
     else:

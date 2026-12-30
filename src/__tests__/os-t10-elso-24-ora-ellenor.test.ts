@@ -247,6 +247,7 @@ describe('the live path against a stand-in OS', () => {
   let unmatched: { status: number; body: unknown } = { status: 404, body: {} }
   let orderIds: { status: number; body: unknown } = { status: 404, body: {} }
   let csp: { status: number; body: unknown } = { status: 405, body: {} }
+  let placedAfterTheList = false
   const auths: Record<string, string | undefined> = {}
   /** The list's pages, when a test needs its own; each row as [number, hours since it was placed]. */
   let list: { pages: [number, number][][]; truncated: boolean } | null = null
@@ -272,7 +273,12 @@ describe('the live path against a stand-in OS', () => {
         return res.end(JSON.stringify({ items, truncated: list.truncated }))
       }
       if (list && /^\/webshop-orders\/order_\d+$/.test(req.url ?? '')) return res.end(JSON.stringify(liveOrder().detail))
-      if (req.url?.startsWith('/webshop-orders?')) return res.end(JSON.stringify({ items: [liveOrder().item] }))
+      if (req.url?.startsWith('/webshop-orders?')) {
+        res.end(JSON.stringify({ items: [liveOrder().item] }))
+        // an order placed after the list was read: from here on the shop knows one more
+        if (placedAfterTheList) orderIds = { status: 200, body: { ids: ['order_5', 'order_6'] } }
+        return
+      }
       if (req.url === '/webshop-orders/order_5') return res.end(JSON.stringify(liveOrder().detail))
       if (req.url === '/health/webshop-mail-outbox') return answer(health)
       if (req.url?.startsWith('/health/webshop-unmatched-payments?')) return answer(unmatched)
@@ -311,7 +317,7 @@ describe('the live path against a stand-in OS', () => {
     expect(r.status, r.stdout + r.stderr).toBe(0)
     expect(calls[0]).toBe('POST /auth/login/password')
     expect(calls.slice(1).every((c) => c.startsWith('GET '))).toBe(true)
-    expect(calls.slice(1).map((c) => c.split('?')[0])).toEqual(['GET /webshop-orders', 'GET /webshop-orders/order_5', 'GET /health/webshop-mail-outbox', 'GET /health/webshop-order-ids', 'GET /health/webshop-unmatched-payments'])
+    expect(calls.slice(1).map((c) => c.split('?')[0])).toEqual(['GET /health/webshop-order-ids', 'GET /webshop-orders', 'GET /webshop-orders/order_5', 'GET /health/webshop-mail-outbox', 'GET /health/webshop-unmatched-payments'])
   })
 
   it('reads the list two weeks back, asks the detail of the window only, and a list cut below the window is not an alert', async () => {
@@ -430,6 +436,11 @@ describe('the live path against a stand-in OS', () => {
     expect(Math.abs(Date.now() - 24 * 3600_000 - Date.parse(asked))).toBeLessThan(60_000)
     orderIds = { status: 200, body: { ids: ['order_5', 'order_6'] } }
     expect((await live()).stdout).toMatch(/^RIASZT .*a Medusa 1 rendelessel tobbet ad/)
+    orderIds = { status: 200, body: { ids: ['order_5'] } }
+    placedAfterTheList = true
+    const meanwhile = await live()
+    placedAfterTheList = false
+    expect(meanwhile.status, meanwhile.stdout).toBe(0)
     for (const bad of [{ status: 503, body: {} }, { status: 200, body: {} }, { status: 200, body: { ids: [5] } }]) {
       orderIds = bad
       const r = await live()
