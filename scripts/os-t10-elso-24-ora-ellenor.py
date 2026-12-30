@@ -13,17 +13,16 @@ heartbeat-alakban: kilepesi kod es egy osszesito sor.
   A TESZTEN: OS_FLOTTA_BASE=https://api-staging.acropora.hu OS_FLOTTA_EMAIL=flotta-smoke-admin@acropora.hu
              OS_FLOTTA_JELSZO=/home/marveen/marveen/exchange/stage-smoke/admin-password python3 os-t10-elso-24-ora-ellenor.py
 
-  A Medusa-oldali egyeztetes OPCIONALIS: MEDUSA_ADMIN_BASE (pl. https://commerce.acropora.hu) es MEDUSA_ADMIN_KULCS (egy fajl utja, benne
-  a Medusa titkos admin kulcsa). Nelkule a sor kimondja, hogy nem mert. A kulcs a fajlban marad, a sorba sosem kerul.
-  Ugyanezzel a kulccsal kerdezi a RENDELES NELKULI FIZETEST is (GET /admin/stripe-settlement/unmatched-payments, commerce #1214).
+  A BOLT SAJAT RENDELESLISTAJAT ES A RENDELES NELKULI FIZETEST is az OS-tol kerdezi (GET /health/webshop-order-ids es
+  /health/webshop-unmatched-payments): a flottanak nincs kulcsa a bolthoz. Egy regebbi OS-en (404) a sor kimondja, hogy nem merte.
 
   A CSP-JELENTESEK szama a kirakattol jon (GET /api/csp-jelentes, commerce #1215): KIRAKAT_BASE es KIRAKAT_HOZZAFERES (a
   kirakat-vedelem `felhasznalo:jelszo` FAJLJA) mellett, ugyanazok a valtozok, mint a cutover-nap-ellenor.py-nal.
 
-  A KET TITOK (Medusa-kulcs, kirakat-hozzaferes) csak https-en megy, es atiranyitast nem kovet: egy 3xx valasz NEM MERT.
+  A KET TITOK (az OS jelszava, a kirakat-hozzaferes) csak https-en megy, es atiranyitast nem kovet: egy 3xx valasz NEM MERT.
 
-KILEPES: 0 OK, 1 RIASZT, 2 nem olvashato (a bejelentkezes, a rendeleslista, a reszletek vagy a BEALLITOTT Medusa-egyeztetes nem
-olvashato). A 2 nem riasztas: egy figyelo ne mondjon OK-t arra, amit nem tudott elolvasni.
+KILEPES: 0 OK, 1 RIASZT, 2 nem mert (a bejelentkezes, a rendeleslista vagy a reszletek nem olvashatok, vagy a sor NEM MERT-kent
+nevez meg egy reszt). A 2 nem riasztas: egy figyelo ne mondjon OK-t arra, amit nem tudott elolvasni.
 AZ ELAKADT LEVELEK SZAMA a GET /health/webshop-mail-outbox `stuck` mezoje (acropora-os #3645), a flotta fiokjanak jogaval. Regebbi
 OS-en (404) a teljes lista (GET /webshop-mail-outbox) a tartalek: az SETTINGS_MANAGE jogot ker, ami a flotta fiokjanak elesen nincs
 (acrobot 77731: a ket SETTINGS_MANAGE vegpont 403). Ha nem olvashato, a sor kimondja (NEM MERT: elakadt levelek), a tobbi itelet ATTOL MEG LEFUT: egy
@@ -48,10 +47,10 @@ RIASZT:
   6. A rendeleslista csonka (truncated), vagy a lapozas (20 x 100) betelt, ES az ablaknal regebbi rendelest nem latott: az ablakbol
      hianyozhat rendeles. A csonka lista a LEGREGEBBIEKET hagyja el (az OS a legujabb ezret olvassa), ezert ezer rendeles folott
      minden futas csonka volna, baj nelkul.
-  7. (Ha a Medusa be van allitva) a Medusa tobb rendelest ad az ablakra, mint az OS listaja. Az OS listaja maga is a Medusabol olvas,
+  7. A bolt sajat rendeleslistaja tobb rendelest ad az ablakra, mint az OS listaja. Az OS listaja maga is a Medusabol olvas,
      tehat ez nem egy 'at nem ert' rendelest mer, hanem azt, hogy a ket olvasas elter (egy kozben jott rendeles, vagy a lista hianya;
      barracuda, #535).
-  8. (Ha a Medusa be van allitva) RENDELES NELKULI FIZETES: a Stripe a vevo penzet terhelte vagy zarolja, de a kosarbol nem lett
+  8. RENDELES NELKULI FIZETES: a Stripe a vevo penzet terhelte vagy zarolja, de a kosarbol nem lett
      rendeles. A bolt a sajat fizetesi munkameneteibol szamolja, 30 perc turelemmel. Ha egy fizetest nem tudott megkerdezni, vagy a
      lista korlatba utkozott, a sor NEM MERT-kent mondja, nem nullakent.
      Az ablaka legalabb 72 ora, a --orak-tol fuggetlenul: a bolt a fizetesi lepes MEGNYITASATOL szamol, nem a fizetestol. Emiatt a
@@ -64,8 +63,8 @@ FIGYELEM (a sorban, nem riaszt):
   - fizetett (kartya CAPTURED vagy beerkezett utalas), de 6 ora (SZAMLA_TURES_ORA) utan sincs szamlaja;
   - kiszallitott vagy lezart, de nincs szamlaja; a statusz regota all; a kartya-zarolas lejar; a dijbekero hianyzik vagy lejart.
 
-NEM FEDI, ES A SOR KIMONDJA, AMIG IGY VAN: a rendeles nelkuli fizetest es a CSP-jelenteseket, ha a hozzajuk kello valtozo nincs
-beallitva, vagy a bolt meg nem ismeri a vegpontot (404, a kirakaton 405). Ez nem 2-es kilepes. Ha be van allitva es a vegpont mas
+NEM FEDI, ES A SOR KIMONDJA, AMIG IGY VAN: a rendeles nelkuli fizetest, ha az OS meg nem ismeri a kerdest (404), es a CSP-jelenteseket,
+ha a kirakat cime nincs beallitva, vagy a kirakat meg nem ismeri a vegpontot (405). Ez nem 2-es kilepes. Ha be van allitva es a vegpont mas
 hibat ad, az NEM MERT, es a kilepes 2 (riasztassal 1).
 A CSP-szamlalo a kirakat indulasa ota szamol (a sor kiirja, miota), es egy ujrainditas nullazza.
 
@@ -74,7 +73,6 @@ A sorban csak rendelesszam, darabszam, allapot es ido all; nev, cim, e-mail nem.
 import argparse
 import base64
 import datetime as dt
-import http.cookiejar
 import json
 import os
 import sys
@@ -84,14 +82,12 @@ import urllib.request
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'lib'))
 from medusa_olvaso import (  # noqa: E402
-    Unreadable, count_of as _count, get_json as _get, get_with_secret as _get_with_secret, medusa_auth, money as _money,
-    parse_time as _time, payment_window, read_unmatched as ask_unmatched)
+    Unreadable, count_of as _count, get_json as _get, get_with_secret as _get_with_secret, money as _money, os_session,
+    parse_time as _time, payment_window, read_order_ids, read_unmatched)
 
-BASE = os.environ.get('OS_FLOTTA_BASE') or 'https://api.acropora.hu'
+BASE = (os.environ.get('OS_FLOTTA_BASE') or 'https://api.acropora.hu').rstrip('/')
 PASSWORD_FILE = os.environ.get('OS_FLOTTA_JELSZO') or '/home/marveen/marveen/store/.os-flotta-jelszo'
 EMAIL = os.environ.get('OS_FLOTTA_EMAIL') or 'flotta@acropora.hu'
-MEDUSA_BASE = os.environ.get('MEDUSA_ADMIN_BASE') or ''
-MEDUSA_KEY_FILE = os.environ.get('MEDUSA_ADMIN_KULCS') or ''
 
 LEVEL_TURES_PERC = 10  # minutes an order's own mail may take before it is missing
 SZAMLA_TURES_ORA = 6  # hours a paid order may stay without an invoice before it is named (a warning)
@@ -117,22 +113,8 @@ def _is_card(method):
 
 
 def read_live(since, hours, with_outbox=True):
-    """The orders of the window from the OS, their details, the stuck mails; and the Medusa order ids when the Medusa side is set."""
-    try:
-        password = open(PASSWORD_FILE, encoding='utf-8').read().strip()
-    except OSError as error:
-        raise Unreadable(f'a jelszofajl nem olvashato ({type(error).__name__})') from None
-    jar = http.cookiejar.CookieJar()
-    opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
-    login = urllib.request.Request(BASE + '/auth/login/password',
-                                   data=json.dumps({'email': EMAIL, 'password': password}).encode(),
-                                   headers={'Content-Type': 'application/json'}, method='POST')
-    try:
-        opener.open(login, timeout=30).read()
-    except urllib.error.HTTPError as error:
-        raise Unreadable(f'OS belepes: HTTP {error.code}') from None
-    except (urllib.error.URLError, TimeoutError) as error:
-        raise Unreadable(f'OS belepes: {type(error).__name__}') from None
+    """The orders of the window from the OS, their details, the stuck mails; and through the OS what the shop itself says."""
+    opener = os_session(BASE, EMAIL, PASSWORD_FILE)
 
     items, older, cut, seen_older, seen_enough = [], [], False, False, False
     far = min(since, dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=KISZALLITAS_NAP))
@@ -162,8 +144,8 @@ def read_live(since, hours, with_outbox=True):
     outbox = read_outbox(opener) if with_outbox else {'skipped': True}
     return {'items': items, 'details': details, 'outbox': outbox, 'truncated': truncated,
             'older': older, 'olderCut': cut and not seen_enough,
-            'hours': hours, 'medusaIds': read_medusa(since) if MEDUSA_BASE else None,
-            'unmatched': read_unmatched(hours) if MEDUSA_BASE else None,
+            'hours': hours, 'medusaIds': of_the_shop(read_order_ids, opener, BASE, since),
+            'unmatched': of_the_shop(read_unmatched, opener, BASE, hours),
             'csp': read_csp() if KIRAKAT_BASE and KIRAKAT_ACCESS_FILE else None}
 
 
@@ -199,10 +181,10 @@ def read_outbox(opener):
     return {'unreadable': f'{path}: nincs {field} a valaszban'} if n is None else {'count': n}
 
 
-def read_unmatched(hours):
-    """Card money with no order behind it, as the shop counts it (commerce #1214). An older shop (404) does not know it."""
+def of_the_shop(ask, *args):
+    """One question the OS asks the shop for us. An OS from before the question (404) does not know it: said, not an exit 2."""
     try:
-        return ask_unmatched(MEDUSA_BASE, MEDUSA_KEY_FILE, hours)
+        return ask(*args)
     except Unreadable as error:
         return {'old': True} if error.status == 404 else {'unreadable': str(error)}
 
@@ -224,20 +206,6 @@ def read_csp():
         return {'unreadable': '/api/csp-jelentes: a valasz alakja ismeretlen'}
     names = side['enforced'].get('by_directive')
     return {'enforced': enforced, 'reportOnly': report_only, 'since': body.get('since'), 'enforcedBy': names if isinstance(names, dict) else {}}
-
-
-def read_medusa(since):
-    """The ids of the Medusa orders created in the window (the shop's own count)."""
-    auth = medusa_auth(MEDUSA_KEY_FILE)
-    ids, offset = [], 0
-    while True:
-        query = urllib.parse.urlencode({'created_at[$gte]': since.isoformat(), 'fields': 'id', 'limit': 100, 'offset': offset})
-        body = _get_with_secret(MEDUSA_BASE, f'/admin/orders?{query}', auth)
-        orders = body.get('orders') or []
-        ids.extend(o.get('id') for o in orders if o.get('id'))
-        offset += len(orders)
-        if not orders or offset >= int(body.get('count') or 0):
-            return ids
 
 
 def _not_charged(item):
@@ -342,7 +310,7 @@ def itelet(data, now, live):
     counts['notCovered'] = []
     unmatched = data.get('unmatched')
     if not unmatched or unmatched.get('old'):
-        counts['notCovered'].append(f'rendeles nelkuli fizetes ({"a bolt meg nem mondja" if unmatched else "nincs Medusa-kulcs"})')
+        counts['notCovered'].append(f'rendeles nelkuli fizetes (az OS meg nem mondja)')
     elif unmatched.get('unreadable'):
         counts['notMeasured'].append(f'rendeles nelkuli fizetes ({unmatched["unreadable"]})')
     else:
@@ -370,7 +338,9 @@ def itelet(data, now, live):
         if csp['enforced']:
             warnings.append(f'a kirakat CSP-szabalya letiltott valamit ({_directives(csp.get("enforcedBy") or {})}): a reszlet a kirakat naplojaban')
     medusa_ids = data.get('medusaIds')
-    if medusa_ids is not None:
+    if isinstance(medusa_ids, dict) and medusa_ids.get('unreadable'):
+        counts['notMeasured'].append(f'a bolt sajat rendeleslistaja ({medusa_ids["unreadable"]})')
+    elif isinstance(medusa_ids, list):
         os_ids = {item.get('id') for item in data.get('items') or []}
         missing = [mid for mid in medusa_ids if mid not in os_ids]
         counts['medusa'] = len(medusa_ids)

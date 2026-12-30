@@ -73,7 +73,7 @@
 # when two runs found the same payment. SWITCHED OFF until the shop opens: acrobot removes the word KIKAPCSOLVA and the # in front of it
 # (the guard's test accepts the line both ways).
 # Before that: one run by hand with --nem-kuld against production, and the first real run answers 3 (it starts its state file).
-#KIKAPCSOLVA 45 * * * * ALERT_DISCORD_CHANNEL_ID=1541513491700252764 MEDUSA_ADMIN_BASE=https://commerce.acropora.hu MEDUSA_ADMIN_KULCS=/home/marveen/marveen/store/.medusa-admin-key-prod /usr/bin/python3 /home/marveen/marveen/scripts/arva-zarolas-or.py >>/home/marveen/marveen/store/arva-zarolas-or.log 2>&1
+#KIKAPCSOLVA 45 * * * * ALERT_DISCORD_CHANNEL_ID=1541513491700252764 /usr/bin/python3 /home/marveen/marveen/scripts/arva-zarolas-or.py >>/home/marveen/marveen/store/arva-zarolas-or.log 2>&1
 # Can a buyer open and use the new shop (task t-20261226-bolt-el-or), not an LLM, at most ten GETs: every five minutes, into the fleet thread
 # after two failed rounds in a row, and one sentence at recovery. SWITCHED OFF until the shop opens: acrobot removes the word KIKAPCSOLVA and
 # the # in front of it (the guard's test accepts the line both ways). While the storefront is behind its login, or shop.acropora.hu is still
@@ -83,9 +83,9 @@
 # acrobot when a mail did not go out (above all the one sent when an order is placed: the terms are in it), a shipped card order was not charged, or
 # mails are stuck; once a day for the same order and reason. It runs before the shop opens too: no order, no word, and `rendeles-or.py --allapot`
 # proves that it measures (step 11.4 of the opening sheet).
-# TWO SWITCHES for the opening day, set in front of /usr/bin/python3: MEDUSA_ADMIN_BASE=https://commerce.acropora.hu with
-# MEDUSA_ADMIN_KULCS=<file> (payments without an order; arva-zarolas-or.py above tells the same, with two looks), and
-# KIRAKAT_BASE=https://shop.acropora.hu with KIRAKAT_HOZZAFERES=<file> (CSP reports, only a remark in the log).
+# It tells the payments without an order too (from the OS, no key of the shop); arva-zarolas-or.py above tells the same, with two looks.
+# ONE SWITCH for the opening day, set in front of /usr/bin/python3: KIRAKAT_BASE=https://shop.acropora.hu with KIRAKAT_HOZZAFERES=<file>
+# (CSP reports, only a remark in the log).
 4-59/15 * * * * /usr/bin/python3 /home/marveen/marveen/scripts/rendeles-or.py >>/home/marveen/marveen/store/rendeles-or.log 2>&1
 # One real question to Sutyerak a day (card bb05b3dd), at the cost of one model answer: on the way an employee's question goes, and it tells acrobot when no
 # real answer came after two tries. After the 05:30 release and before the working day. From 2026-12-07 to 12-30 Sutyerak ran without its tools, unseen.

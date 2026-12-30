@@ -61,12 +61,17 @@ describe('marveen.cron', () => {
     })
   })
 
-  // card d42be4a0: with either switch on (acrobot sets them on the opening day), and with a key only as a file path
+  // acrobot 86741: the fleet holds no key of the shop, so no line may ask for one
+  it('MARVEEN-CRON-NINCS-BOLTI-KULCS: no line names the shop\'s admin key', () => {
+    expect(readFileSync(CRON, 'utf-8')).not.toMatch(/MEDUSA_ADMIN|medusa-admin-key/)
+  })
+
+  // card d42be4a0: with its switch on or off (acrobot sets it on the opening day), and with the access only as a file path
   it('MARVEEN-CRON-RENDELES-OR: the order guard runs every 15 minutes into its own log, and both scripts exist', () => {
     const live = readFileSync(CRON, 'utf-8')
       .split('\n')
       .filter((l) => l.includes('rendeles-or.py') && !l.startsWith('#'))
-      .map((l) => l.replace(/ (?:(?:MEDUSA_ADMIN_BASE|KIRAKAT_BASE)=https:\/\/\S+|(?:MEDUSA_ADMIN_KULCS|KIRAKAT_HOZZAFERES)=\/home\/marveen\/marveen\/store\/\S+)/g, ''))
+      .map((l) => l.replace(/ (?:KIRAKAT_BASE=https:\/\/\S+|KIRAKAT_HOZZAFERES=\/home\/marveen\/marveen\/store\/\S+)/g, ''))
     expect(
       { live, scripts: ['rendeles-or.py', 'os-t10-elso-24-ora-ellenor.py'].map((name) => existsSync(join(process.cwd(), 'scripts', name))) },
       'MARVEEN-CRON-RENDELES-OR',
