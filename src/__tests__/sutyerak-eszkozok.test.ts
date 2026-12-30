@@ -1,9 +1,8 @@
 // Sutyerak without its tools (card bb05b3dd): the real gateway (sutyerak/gateway.py) over HTTP with a stand-in `claude`, and the daily question
 // (scripts/sutyerak-or.py) against a stand-in OS. WHAT TURNS THIS RED: a run without its tools reaches the employee with any of its text, or
 // with the general sentence; acrobot is not told, or is told at every question, or of a run that died of something else; a healthy run is
-// refused; the daily question calls it good when
-// the answer is an error, empty, holds a written-out tool call, or no OS reading of that very thread stands behind it; it speaks at the first
-// failure, or not at all after two; an unsent message ends like a sent one.
+// refused; the daily question calls it good when the answer is an error, empty, holds a written-out tool call, or no OS reading of that very
+// thread stands behind it; it speaks at the first failure, or not at all after two; an unsent message ends like a sent one.
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
