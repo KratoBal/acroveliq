@@ -6,9 +6,32 @@
 export PATH="$HOME/.local/bin:$HOME/.bun/bin:/home/linuxbrew/.linuxbrew/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
 
 INSTALL_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+LOG="$INSTALL_DIR/store/morning.log"
+
+# ONE OWNER (acrobot 86062, 2026-12-30): when the dashboard's own scheduler runs the briefing (the "reggeli-napindito"
+# task), this trigger starts nothing. The session it starts takes the Telegram connection from the main one and asks the
+# owner questions in its name. The file and what counts as on are the scheduler's (src/web/scheduled-tasks-io.ts):
+# everything but "enabled": false, a damaged file too, because the scheduler runs that one with its defaults.
+# No file, or switched off: this script sends, as before. MORNING_FORCE=1 is a person's deliberate re-send, it passes.
+OWN_TASK="$HOME/.claude/scheduled-tasks/reggeli-napindito/task-config.json"
+if [ "${MORNING_FORCE:-0}" != "1" ] && [ -e "$OWN_TASK" ]; then
+  OWN="$(python3 - "$OWN_TASK" <<'PY'
+import json, sys
+try:
+    config = json.load(open(sys.argv[1], encoding="utf-8"))
+    print("ki" if isinstance(config, dict) and config.get("enabled") is False else "be")
+except (OSError, ValueError):
+    print("serult")
+PY
+)"
+  if [ "$OWN" = "be" ] || [ "$OWN" = "serult" ]; then
+    echo "=== Reggeli napindító $(date) -- SKIP: a saját ütemezés küldi ($OWN: $OWN_TASK) ===" >> "$LOG"
+    exit 0
+  fi
+fi
+
 CLAUDE="$(command -v claude)"
 [ -z "$CLAUDE" ] && echo "ERROR: claude not found on PATH" >&2 && exit 1
-LOG="$INSTALL_DIR/store/morning.log"
 
 # Load config
 if [ -f "$INSTALL_DIR/.env" ]; then
