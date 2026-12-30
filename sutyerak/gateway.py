@@ -238,7 +238,7 @@ def run_claude(t: dict, is_new: bool, prompt: str, body: dict, emit) -> dict:
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         timer = threading.Timer(RUN_TIMEOUT, proc.kill)
         timer.start()
-        answer, tool_calls, result, missing = "", 0, None, list(TOOLS)
+        answer, tool_calls, result, missing = "", 0, None, None
         try:
             for line in proc.stdout:
                 try:
@@ -273,6 +273,8 @@ def run_claude(t: dict, is_new: bool, prompt: str, body: dict, emit) -> dict:
             raise ToolsMissing(f"missing: {', '.join(missing)}; {err.strip()}")
         if not result or result.get("is_error"):
             raise RuntimeError((result or {}).get("result") or err or f"exit {proc.returncode}")
+        if missing is None:
+            raise ToolsMissing("the run never said which tools it got")
         answer = result.get("result", "")
         return {"answer": answer, "toolCalls": tool_calls, "turns": result.get("num_turns")}
 
