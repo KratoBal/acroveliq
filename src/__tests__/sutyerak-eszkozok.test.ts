@@ -2,7 +2,7 @@
 // (scripts/sutyerak-or.py) against a stand-in OS. WHAT TURNS THIS RED: a run without its tools reaches the employee with any of its text, or
 // with the general sentence; acrobot is not told, or is told at every question, or of a run that died of something else; a healthy run is
 // refused; the daily question calls it good when the answer is an error, empty, holds a written-out tool call, or no OS reading of that very
-// thread stands behind it; it speaks at the first failure, or not at all after two; an unsent message ends like a sent one.
+// thread stands behind it; an answer that breaks off, or a fault of the script itself, ends it without a message; it speaks at the first failure, or not at all after two; an unsent message ends like a sent one.
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -13,6 +13,7 @@ import { join } from 'node:path'
 
 const REPO = process.cwd()
 const TOOLS = ['mcp__sutyerak__acrobot_atadas', 'mcp__sutyerak__os_endpoints', 'mcp__sutyerak__os_get']
+const FELBE = 'a kapcsolat a valasz kozben szakad meg'
 const XML = '<invoke name="mcp__sutyerak__os_get">'
 let dir = ''
 let child: ChildProcess | undefined
@@ -104,7 +105,17 @@ describe('gateway.py', () => {
     expect((await ask()).slice(1)).toEqual([sentence])
     await new Promise((done) => setTimeout(done, 500))
     expect(told().split('== acrobot acrobot').length - 1).toBe(1)
+    expect(told()).toContain('servers: none; ')
     expect(told()).toContain('blocked by enterprise policy: sutyerak')
+  })
+
+  it('a tool server that did not start in time: acrobot is told that it failed, not only the list of allowed servers', async () => {
+    const [init, ...rest] = run([], 'Négy.')
+    const ask = await start([{ ...init, mcp_servers: [{ name: 'sutyerak', status: 'failed' }] }, ...rest])
+    await ask()
+    await until(() => told().includes('Részlet'))
+    expect(told()).toContain('servers: sutyerak: failed; ')
+    expect(told()).toContain('os_read_mcp.py elindul-e')
   })
 
   it('one tool missing, or a run that never says what it got: the same', async () => {
@@ -136,6 +147,10 @@ describe('sutyerak-or.py', () => {
         if (req.url !== '/assistant/ask') return res.end('{}')
         const answer = answers[Math.min(turn++, answers.length - 1)]!
         if (typeof answer === 'number') return res.writeHead(answer).end('{}')
+        if (answer[0] === FELBE) {
+          res.writeHead(200, answer[1] === 'hossz' ? { 'content-length': '500' } : {}).write('{"type":"thread"')
+          return setTimeout(() => res.destroy(), 100)
+        }
         res.end(answer.map((e) => JSON.stringify(e)).join('\n') + '\n')
       })
     }).listen(0, '127.0.0.1')
@@ -186,6 +201,9 @@ describe('sutyerak-or.py', () => {
     ['an answer after a refused reading', good(), [{ ...reading, status: 401 }, other], 'olvasások: [401]'],
     ['an answer after a catalogue search only', good(), [{ ...reading, tool: 'os_endpoints' }], 'olvasások: nincs'],
     ['the OS refuses', 503, [reading], '/assistant/ask: HTTP 503'],
+    ['the answer breaks off, in chunks', [FELBE], [reading], '/assistant/ask: IncompleteRead'],
+    ['the answer breaks off, its length was told', [FELBE, 'hossz'], [reading], '/assistant/ask: IncompleteRead'],
+    ['a fault nobody thought of (a line of another shape in the tool log)', good(), [['t1']], 'váratlan hiba az őrben (AttributeError)'],
   ])('%s, twice: acrobot is told both reasons', async (_name, answer, log, why) => {
     const r = await run([answer], log)
     expect(r).toMatchObject({ code: 1, asked: 2 })

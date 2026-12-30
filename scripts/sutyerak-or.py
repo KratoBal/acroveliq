@@ -17,6 +17,7 @@ if cron itself stands still, this says nothing.
 EXIT 0 a real answer came; 1 none came, acrobot was told; 2 none came, and the message did not go out either.
 Env: OS_FLOTTA_BASE, OS_FLOTTA_JELSZO (a file), OS_FLOTTA_EMAIL. Test hooks: SUTYERAK_OR_NAPLO, SUTYERAK_OR_MSG, SUTYERAK_OR_VAR (seconds).
 """
+import http.client
 import json
 import os
 import re
@@ -49,7 +50,7 @@ def post(path, body, token=None, timeout=30):
             return answer.read().decode('utf-8', 'replace')
     except urllib.error.HTTPError as error:
         raise NoAnswer(f'{path}: HTTP {error.code}') from None
-    except (OSError, ValueError) as error:  # URLError and a timeout are OSError
+    except (OSError, ValueError, http.client.HTTPException) as error:  # URLError and a timeout are OSError, an answer cut in half is not
         raise NoAnswer(f'{path}: {type(error).__name__}') from None
 
 
@@ -113,6 +114,8 @@ def main():
             return 0
         except NoAnswer as why:
             reasons.append(str(why))
+        except Exception as error:  # a fault of this script is no real answer either, and must not end without a message
+            reasons.append(f'váratlan hiba az őrben ({type(error).__name__})')
     text = ('[SUTYERAK-OR] A napi próbakérdésre kétszer sem jött valódi válasz, tehát a dolgozók sem kapnak.\n'
             + ''.join(f'- {i}. próba: {why}\n' for i, why in enumerate(reasons, 1))
             + 'Először: /etc/claude-code/managed-settings.json engedélyezett szerverei, majd /home/marveen/sutyerak/log/conversations.jsonl vége.')

@@ -238,7 +238,7 @@ def run_claude(t: dict, is_new: bool, prompt: str, body: dict, emit) -> dict:
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         timer = threading.Timer(RUN_TIMEOUT, proc.kill)
         timer.start()
-        answer, tool_calls, result, missing = "", 0, None, None
+        answer, tool_calls, result, missing, servers = "", 0, None, None, []
         try:
             for line in proc.stdout:
                 try:
@@ -246,9 +246,11 @@ def run_claude(t: dict, is_new: bool, prompt: str, body: dict, emit) -> dict:
                 except ValueError:
                     continue
                 if ev.get("type") == "system" and ev.get("subtype") == "init":
-                    # the CLI waits for the tool server before this event, so what is not here will not come
+                    # measured with claude 2.1.358: this event waits for the tool server, 30 s at most; a slower one is "failed" here and its
+                    # tools do not come; a server the managed settings do not allow is not in mcp_servers at all
                     missing = [name for name in TOOLS if name not in (ev.get("tools") or [])]
                     if missing:
+                        servers = [f"{one.get('name')}: {one.get('status')}" for one in ev.get("mcp_servers") or []]
                         proc.kill()
                         break
                 elif ev.get("type") == "stream_event":
@@ -270,7 +272,7 @@ def run_claude(t: dict, is_new: bool, prompt: str, body: dict, emit) -> dict:
             timer.cancel()
         err = proc.stderr.read()[-500:]
         if missing:
-            raise ToolsMissing(f"missing: {', '.join(missing)}; {err.strip()}")
+            raise ToolsMissing(f"missing: {', '.join(missing)}; servers: {', '.join(servers) or 'none'}; {err.strip()}")
         if not result or result.get("is_error"):
             raise RuntimeError((result or {}).get("result") or err or f"exit {proc.returncode}")
         if missing is None:
@@ -287,7 +289,8 @@ def tell_acrobot(why: str) -> None:
             return
         told_at = time.monotonic()
     text = ("[SUTYERAK] A futás az eszközei nélkül indult, a dolgozó hibamondatot kapott. "
-            f"Nézd meg az engedélyezett szerverek listáját (/etc/claude-code/managed-settings.json). Részlet: {why[:400]}")
+            "Nézd meg az engedélyezett szerverek listáját (/etc/claude-code/managed-settings.json), és hogy a sutyerak/os_read_mcp.py elindul-e. "
+            f"Részlet: {why[:400]}")
     try:
         done = subprocess.run(["bash", os.path.join(ROOT, "scripts", "agent-msg.sh"), "acrobot", "acrobot", "-"],
                               input=text, text=True, capture_output=True, timeout=60)
