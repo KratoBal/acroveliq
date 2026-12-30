@@ -87,3 +87,6 @@
 # MEDUSA_ADMIN_KULCS=<file> (payments without an order; arva-zarolas-or.py above tells the same, with two looks), and
 # KIRAKAT_BASE=https://shop.acropora.hu with KIRAKAT_HOZZAFERES=<file> (CSP reports, only a remark in the log).
 4-59/15 * * * * /usr/bin/python3 /home/marveen/marveen/scripts/rendeles-or.py >>/home/marveen/marveen/store/rendeles-or.log 2>&1
+# One real question to Sutyerak a day (card bb05b3dd), at the cost of one model answer: on the way an employee's question goes, and it tells acrobot when no
+# real answer came after two tries. After the 05:30 release and before the working day. From 2026-12-07 to 12-30 Sutyerak ran without its tools, unseen.
+40 7 * * * /usr/bin/python3 /home/marveen/marveen/scripts/sutyerak-or.py >>/home/marveen/marveen/store/sutyerak-or.log 2>&1
