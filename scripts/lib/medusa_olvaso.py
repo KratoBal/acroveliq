@@ -1,13 +1,14 @@
-"""The read-only questions to the shop's Medusa admin API that more than one check asks: os-t10-elso-24-ora-ellenor.py (the first hours)
-and arva-zarolas-or.py (every hour). GET only. The secret key is read from a file, goes only into a header, and is never printed.
+"""The read-only questions about the shop that more than one check asks: os-t10-elso-24-ora-ellenor.py (the orders) and
+arva-zarolas-or.py (every hour). They go to the OS, as the fleet's account; the OS asks the shop with its own connection. The fleet
+holds no admin key of the shop (acrobot 86741). GET only, after one login; the password goes only into the login's body.
 
-CARD MONEY WITHOUT AN ORDER (GET /admin/stripe-settlement/unmatched-payments, commerce #1214): the shop answers from its own payment
-sessions. It counts from the OPENING of the card step, not from the payment, and it says itself what it could not measure (`unread`,
-`truncated`). What it does not see is written in the shop's own unmatched.ts.
+CARD MONEY WITHOUT AN ORDER (GET /health/webshop-unmatched-payments): the shop answers from its own payment sessions. It counts from the
+OPENING of the card step, not from the payment, and it says itself what it could not measure (`unread`, `truncated`). What it does not
+see is written in the shop's own unmatched.ts. An OS that could not get a whole answer says 503, never an empty list.
 """
-import base64
 import datetime as dt
 import http.client
+import http.cookiejar
 import json
 import math
 import re
@@ -20,7 +21,8 @@ FIZETES_ORAK_MAX = 168  # the shop's own limit for the window of the payments wi
 # the shop counts from the OPENING of the payment step: one opened two days ago and paid now is outside a 24 hour window, and would be
 # read as none (barracuda 78809). So this question looks back at least this long, whatever the window of the orders is.
 FIZETES_ORAK_MIN = 72
-UNMATCHED_PATH = '/admin/stripe-settlement/unmatched-payments'
+UNMATCHED_PATH = '/health/webshop-unmatched-payments'
+ORDER_IDS_PATH = '/health/webshop-order-ids'
 
 
 class Unreadable(Exception):
@@ -80,28 +82,53 @@ def get_with_secret(base, path, auth):
     return get_json(urllib.request.build_opener(NoRedirect), base + path, auth)
 
 
-def medusa_auth(key_file):
-    """The secret key goes as the Basic user, never printed."""
+def os_session(base, email, password_file):
+    """An opener logged in to the OS as the fleet's account; its cookie stays in memory. https only (plain http only to this machine)."""
+    where = urllib.parse.urlparse(base)
+    if where.scheme != 'https' and where.hostname not in ('127.0.0.1', 'localhost'):
+        raise Unreadable('OS belepes: a cim nem https, a jelszot nyilt csatornan nem kuldom')
     try:
-        with open(key_file, encoding='utf-8') as f:
-            key = f.read().strip()
+        with open(password_file, encoding='utf-8') as f:
+            password = f.read().strip()
     except (OSError, UnicodeDecodeError) as error:
-        raise Unreadable(f'a Medusa-kulcs fajlja nem olvashato ({type(error).__name__})') from None
-    return {'Authorization': 'Basic ' + base64.b64encode(f'{key}:'.encode()).decode()}
+        raise Unreadable(f'a jelszofajl nem olvashato ({type(error).__name__})') from None
+    opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()), NoRedirect)
+    login = urllib.request.Request(base + '/auth/login/password', data=json.dumps({'email': email, 'password': password}).encode(),
+                                   headers={'Content-Type': 'application/json'}, method='POST')
+    try:
+        with opener.open(login, timeout=30) as r:
+            r.read()
+    except urllib.error.HTTPError as error:
+        raise Unreadable(f'OS belepes: HTTP {error.code}') from None
+    except (OSError, http.client.HTTPException) as error:
+        raise Unreadable(f'OS belepes: {type(error).__name__}') from None
+    return opener
 
 
 def payment_window(hours):
     return min(FIZETES_ORAK_MAX, max(FIZETES_ORAK_MIN, math.ceil(hours)))
 
 
-def read_unmatched(base, key_file, hours):
+def read_unmatched(opener, base, hours):
     """Card money with no order behind it, as the shop counts it. `found` keeps the fields of the answer this fleet uses; whoever prints
-    one of them checks its shape first. Raises Unreadable (its `status` is 404 on a shop that does not know the question)."""
-    query = urllib.parse.urlencode({'hours': payment_window(hours), 'grace_minutes': FIZETES_TURES_PERC})
-    body = get_with_secret(base, f'{UNMATCHED_PATH}?{query}', medusa_auth(key_file))
+    one of them checks its shape first. Raises Unreadable (its `status` is 404 on an OS that does not know the question)."""
+    asked = payment_window(hours)
+    query = urllib.parse.urlencode({'hours': asked, 'grace_minutes': FIZETES_TURES_PERC})
+    body = get_json(opener, f'{base}{UNMATCHED_PATH}?{query}')
     found, unread = (body.get('unmatched'), count_of(body.get('unread'))) if isinstance(body, dict) else (None, None)
     if not isinstance(found, list) or not all(isinstance(p, dict) for p in found) or unread is None or not isinstance(body.get('truncated'), bool):
         raise Unreadable(f'{UNMATCHED_PATH}: a valasz alakja ismeretlen')
+    if body.get('hours') != asked:
+        raise Unreadable(f'{UNMATCHED_PATH}: nem a kert ablakot merte')
     return {'found': [{'intent': p.get('payment_intent'), 'status': p.get('status'), 'at': p.get('session_created_at'),
                        'amount': p.get('amount'), 'currency': p.get('currency')} for p in found],
             'unread': unread, 'truncated': body['truncated']}
+
+
+def read_order_ids(opener, base, since):
+    """The ids of the orders created from `since` on, from the shop's own order list. Raises Unreadable like read_unmatched."""
+    body = get_json(opener, f'{base}{ORDER_IDS_PATH}?{urllib.parse.urlencode({"since": since.isoformat()})}')
+    ids = body.get('ids') if isinstance(body, dict) else None
+    if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids):
+        raise Unreadable(f'{ORDER_IDS_PATH}: a valasz alakja ismeretlen')
+    return ids

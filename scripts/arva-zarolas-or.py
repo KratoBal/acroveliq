@@ -4,10 +4,10 @@
 arva-zarolas-or.py -- the hourly guard of the new shop (task t-20261226-arva-zarolas-or, card 6bfe8bc8), not an LLM. Neither the shop's
 nor the OS's order list shows such a payment, only Stripe does, and a held amount stays held for days.
 
-IT ONLY READS the shop: one GET, /admin/stripe-settlement/unmatched-payments (commerce #1214), the same question the T10 check asks
-(scripts/lib/medusa_olvaso.py). It releases no hold and writes no order.
+IT ONLY READS, through the OS, as the fleet's account: one login and one GET, /health/webshop-unmatched-payments, the same question the T10
+check asks (scripts/lib/medusa_olvaso.py). The fleet holds no key of the shop. It releases no hold and writes no order.
 
-  MEDUSA_ADMIN_BASE=https://... MEDUSA_ADMIN_KULCS=<file with the secret admin key> python3 arva-zarolas-or.py
+  python3 arva-zarolas-or.py        the live OS (OS_FLOTTA_BASE, OS_FLOTTA_EMAIL, OS_FLOTTA_JELSZO=<file> for another one)
   ... --nem-kuld    one look: prints every payment found and the message it would send; no state is read or written, nothing is sent
   ... --orak 72     how far back (72 to 168 hours; 168 is the default and the shop's own limit)
 
@@ -45,8 +45,11 @@ from zoneinfo import ZoneInfo
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, 'lib'))
-from medusa_olvaso import FIZETES_ORAK_MAX, FIZETES_TURES_PERC, Unreadable, money, parse_time, payment_window, read_unmatched  # noqa: E402
+from medusa_olvaso import FIZETES_ORAK_MAX, FIZETES_TURES_PERC, Unreadable, money, os_session, parse_time, payment_window, read_unmatched  # noqa: E402
 
+BASE = (os.environ.get('OS_FLOTTA_BASE') or 'https://api.acropora.hu').rstrip('/')
+PASSWORD_FILE = os.environ.get('OS_FLOTTA_JELSZO') or '/home/marveen/marveen/store/.os-flotta-jelszo'
+EMAIL = os.environ.get('OS_FLOTTA_EMAIL') or 'flotta@acropora.hu'
 STATE = os.environ.get('ARVA_ZAROLAS_STATE') or os.path.join(HERE, '..', 'store', 'arva-zarolas-or.json')
 MSG = os.environ.get('ARVA_ZAROLAS_MSG') or os.path.join(HERE, 'agent-msg.sh')
 ISMETLES_MP = 24 * 3600 - 600  # once a day; ten minutes of slack, so an hourly run does not slip to the 25th hour
@@ -135,7 +138,7 @@ def last_look(payment, now, hours):
 
 
 def message(payments, where, hours):
-    lines = [f'Rendelés nélküli kártyás fizetés a boltban ({where}): {len(payments)} darab. A pénz a vevő kártyáján zárolva vagy már terhelve van, de a kosarából nem lett rendelés.']
+    lines = [f'Rendelés nélküli kártyás fizetés a boltban (az OS szerint, {where}): {len(payments)} darab. A pénz a vevő kártyáján zárolva vagy már terhelve van, de a kosarából nem lett rendelés.']
     lines += [f'• {described(p)}' for p in payments[:A_LEVELBEN]]
     if len(payments) > A_LEVELBEN:
         lines.append(f'• és még {len(payments) - A_LEVELBEN}')
@@ -149,17 +152,15 @@ def main(argv=None):
     parser.add_argument('--orak', type=int, default=FIZETES_ORAK_MAX)
     parser.add_argument('--nem-kuld', action='store_true', help='egy nezes: kiir mindent, nem kuld es nem ir allapotot')
     args = parser.parse_args(argv)
-    base = (os.environ.get('MEDUSA_ADMIN_BASE') or '').rstrip('/')
-    where = urllib.parse.urlparse(base).hostname or 'nincs MEDUSA_ADMIN_BASE'
+    base = BASE
+    where = urllib.parse.urlparse(base).hostname
     hours = payment_window(args.orak)
     now = int(os.environ.get('ARVA_ZAROLAS_NOW') or time.time())
     stamp = dt.datetime.fromtimestamp(now, dt.timezone.utc).strftime('%Y-%m-%dT%H:%MZ')
 
     found, blind = [], []
     try:
-        if not base:
-            raise Unreadable('nincs MEDUSA_ADMIN_BASE')
-        answer = read_unmatched(base, os.environ.get('MEDUSA_ADMIN_KULCS') or '', hours)
+        answer = read_unmatched(os_session(base, EMAIL, PASSWORD_FILE), base, hours)
         for payment in answer['found']:
             # the id is the memory's key and goes into a message: an odd one is said to be unmeasured, never printed
             (found if re.fullmatch(r'pi_[A-Za-z0-9_]{6,80}', str(payment['intent'])) else blind).append(payment)
@@ -169,7 +170,7 @@ def main(argv=None):
         if answer['truncated']:
             blind.append('a lista korlatba utkozott')
     except Unreadable as error:
-        blind = ['a bolt meg nem ismeri a kerdest (404)' if error.status == 404 else str(error)]
+        blind = ['az OS meg nem ismeri a kerdest (404)' if error.status == 404 else str(error)]
 
     head = f'{stamp} {where}, ablak {hours} ora, turelem {FIZETES_TURES_PERC} perc'
     if args.nem_kuld:

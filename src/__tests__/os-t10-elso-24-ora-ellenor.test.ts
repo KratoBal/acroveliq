@@ -66,7 +66,7 @@ describe('the verdict on sample data', () => {
     const r = run([order(1, { payment: { method: 'Stripe', state: 'CAPTURED' }, invoiceNumber: 'E-1' })])
     expect(r.code).toBe(0)
     expect(r.out).toMatch(/^OK T10 TESZT 24 ora: 1 rendeles \(Medusa-egyeztetes nem mert\); kartya terhelt 1, zarolt 0; fizetett 1, szamlazott 1/)
-    expect(r.out).toMatch(/ \| NEM FEDI: rendeles nelkuli fizetes \(nincs Medusa-kulcs\); CSP-jelentesek \(nincs kirakat-cim vagy hozzaferes\)$/)
+    expect(r.out).toMatch(/ \| NEM FEDI: rendeles nelkuli fizetes \(az OS meg nem mondja\); CSP-jelentesek \(nincs kirakat-cim vagy hozzaferes\)$/)
   })
 
   it("the order's own mail: failed or missing after 10 minutes alerts, inside the 10 minutes it does not", () => {
@@ -194,7 +194,7 @@ describe('the verdict on sample data', () => {
   it('a shop that does not know the routes yet is named as not covered, without exit 2', () => {
     const r = run([], { unmatched: { old: true }, csp: { old: true } })
     expect(r.code).toBe(0)
-    expect(r.out).toMatch(/NEM FEDI: rendeles nelkuli fizetes \(a bolt meg nem mondja\); CSP-jelentesek \(a kirakat meg nem mondja\)$/)
+    expect(r.out).toMatch(/NEM FEDI: rendeles nelkuli fizetes \(az OS meg nem mondja\); CSP-jelentesek \(a kirakat meg nem mondja\)$/)
   })
 
   it('CSP: an enforced block is a warning, a report-only one just a number; both say since when', () => {
@@ -243,8 +243,11 @@ describe('the live path against a stand-in OS', () => {
   let loginStatus = 200
   let outboxStatus = 200
   let health: { status: number; body: unknown } = { status: 200, body: { stuck: 0 } }
+  // an OS from before the two questions (404) is the starting state
   let unmatched: { status: number; body: unknown } = { status: 404, body: {} }
+  let orderIds: { status: number; body: unknown } = { status: 404, body: {} }
   let csp: { status: number; body: unknown } = { status: 405, body: {} }
+  let placedAfterTheList = false
   const auths: Record<string, string | undefined> = {}
   /** The list's pages, when a test needs its own; each row as [number, hours since it was placed]. */
   let list: { pages: [number, number][][]; truncated: boolean } | null = null
@@ -270,11 +273,16 @@ describe('the live path against a stand-in OS', () => {
         return res.end(JSON.stringify({ items, truncated: list.truncated }))
       }
       if (list && /^\/webshop-orders\/order_\d+$/.test(req.url ?? '')) return res.end(JSON.stringify(liveOrder().detail))
-      if (req.url?.startsWith('/webshop-orders?')) return res.end(JSON.stringify({ items: [liveOrder().item] }))
+      if (req.url?.startsWith('/webshop-orders?')) {
+        res.end(JSON.stringify({ items: [liveOrder().item] }))
+        // an order placed after the list was read: from here on the shop knows one more
+        if (placedAfterTheList) orderIds = { status: 200, body: { ids: ['order_5', 'order_6'] } }
+        return
+      }
       if (req.url === '/webshop-orders/order_5') return res.end(JSON.stringify(liveOrder().detail))
       if (req.url === '/health/webshop-mail-outbox') return answer(health)
-      if (req.url?.startsWith('/admin/stripe-settlement/unmatched-payments?')) return answer(unmatched)
-      if (req.url?.startsWith('/admin/orders?')) return answer({ status: 200, body: { orders: [{ id: 'order_5' }], count: 1 } })
+      if (req.url?.startsWith('/health/webshop-unmatched-payments?')) return answer(unmatched)
+      if (req.url?.startsWith('/health/webshop-order-ids?')) return answer(orderIds)
       if (req.url === '/api/csp-jelentes') return answer(csp)
       if (req.url === '/webshop-mail-outbox') {
         res.statusCode = outboxStatus
@@ -296,7 +304,7 @@ describe('the live path against a stand-in OS', () => {
       execFile(
         'python3',
         [SCRIPT, ...extra],
-        { env: { ...process.env, OS_FLOTTA_BASE: base, OS_FLOTTA_JELSZO: pw, OS_FLOTTA_EMAIL: 'flotta@example.test', MEDUSA_ADMIN_BASE: '', KIRAKAT_BASE: '', ...env } },
+        { env: { ...process.env, OS_FLOTTA_BASE: base, OS_FLOTTA_JELSZO: pw, OS_FLOTTA_EMAIL: 'flotta@example.test', KIRAKAT_BASE: '', ...env } },
         (error, stdout, stderr) => resolve({ status: error ? ((error as { code?: number }).code ?? 1) : 0, stdout, stderr }),
       ),
     )
@@ -309,7 +317,7 @@ describe('the live path against a stand-in OS', () => {
     expect(r.status, r.stdout + r.stderr).toBe(0)
     expect(calls[0]).toBe('POST /auth/login/password')
     expect(calls.slice(1).every((c) => c.startsWith('GET '))).toBe(true)
-    expect(calls.slice(1).map((c) => c.split('?')[0])).toEqual(['GET /webshop-orders', 'GET /webshop-orders/order_5', 'GET /health/webshop-mail-outbox'])
+    expect(calls.slice(1).map((c) => c.split('?')[0])).toEqual(['GET /health/webshop-order-ids', 'GET /webshop-orders', 'GET /webshop-orders/order_5', 'GET /health/webshop-mail-outbox', 'GET /health/webshop-unmatched-payments'])
   })
 
   it('reads the list two weeks back, asks the detail of the window only, and a list cut below the window is not an alert', async () => {
@@ -371,23 +379,21 @@ describe('the live path against a stand-in OS', () => {
     health = { status: 200, body: { stuck: 0 } }
   })
 
-  it('with the shop and the storefront set: each is asked with its own secret, and what they say is in the line', async () => {
+  it('the shop through the OS and the storefront with its own access: what they say is in the line', async () => {
     loginStatus = 200
-    const key = join(dir, 'kulcs')
     const access = join(dir, 'hozzaferes')
-    writeFileSync(key, 'sk_minta\n')
     writeFileSync(access, 'nev:jelszo\n')
-    const env = { MEDUSA_ADMIN_BASE: base, MEDUSA_ADMIN_KULCS: key, KIRAKAT_BASE: base, KIRAKAT_HOZZAFERES: access }
+    const env = { KIRAKAT_BASE: base, KIRAKAT_HOZZAFERES: access }
     const basic = (t: string) => `Basic ${Buffer.from(t).toString('base64')}`
 
-    // an older shop and storefront: said, no exit 2
+    // an older OS and storefront: said, no exit 2
     const old = await live([], env)
     expect(old.status, old.stdout).toBe(0)
-    expect(old.stdout).toMatch(/NEM FEDI: rendeles nelkuli fizetes \(a bolt meg nem mondja\); CSP-jelentesek \(a kirakat meg nem mondja\)/)
+    expect(old.stdout).toMatch(/NEM FEDI: rendeles nelkuli fizetes \(az OS meg nem mondja\); CSP-jelentesek \(a kirakat meg nem mondja\)/)
 
     unmatched = {
       status: 200,
-      body: { unmatched: [{ payment_intent: 'pi_1', status: 'requires_capture', session_created_at: '2026-12-21T15:00:00.000Z', amount: 4700, currency: 'huf' }], unread: 0, truncated: false },
+      body: { hours: 72, unmatched: [{ payment_intent: 'pi_1', status: 'requires_capture', session_created_at: '2026-12-21T15:00:00.000Z', amount: 4700, currency: 'huf' }], unread: 0, truncated: false },
     }
     csp = { status: 200, body: { since: '2026-12-21T05:30:00.000Z', enforced: { total: 1, by_directive: { 'frame-src': 1 } }, report_only: { total: 2, by_directive: {} } } }
     calls.length = 0
@@ -395,9 +401,8 @@ describe('the live path against a stand-in OS', () => {
     expect(r.status, r.stdout).toBe(1)
     expect(r.stdout).toMatch(/rendeles nelkuli fizetes: 4700 HUF zarolva/)
     expect(r.stdout).toMatch(/CSP-jelentes 1 letiltott, 2 csak jelentett/)
-    expect(r.stdout).not.toMatch(/NEM FEDI|sk_minta|jelszo/)
-    expect(calls).toContain('GET /admin/stripe-settlement/unmatched-payments?hours=72&grace_minutes=30')
-    expect(auths['/admin/stripe-settlement/unmatched-payments']).toBe(basic('sk_minta:'))
+    expect(r.stdout).not.toMatch(/NEM FEDI|jelszo/)
+    expect(calls).toContain('GET /health/webshop-unmatched-payments?hours=72&grace_minutes=30')
     expect(auths['/api/csp-jelentes']).toBe(basic('nev:jelszo'))
 
     // an answer in another shape is not a zero
@@ -409,12 +414,45 @@ describe('the live path against a stand-in OS', () => {
     expect(odd.status, odd.stdout).toBe(2)
     expect(odd.stdout).toMatch(/NEM MERT: rendeles nelkuli fizetes \(.*alakja ismeretlen\); CSP-jelentesek \(.*alakja ismeretlen\)/)
 
+    unmatched = { status: 404, body: {} }
+    csp = { status: 405, body: {} }
+
     // the access goes out over https only
     const plain = await live([], { KIRAKAT_BASE: 'http://kirakat.invalid', KIRAKAT_HOZZAFERES: access })
     expect(plain.stdout).toMatch(/NEM MERT: CSP-jelentesek \(\/api\/csp-jelentes: a cim nem https/)
-    const plainShop = await live([], { MEDUSA_ADMIN_BASE: 'http://bolt.invalid', MEDUSA_ADMIN_KULCS: key })
-    expect(plainShop.status).toBe(2)
-    expect(plainShop.stdout).toMatch(/^NEM MERHETO .*\/admin\/orders: a cim nem https/)
+    const plainOs = await live([], { OS_FLOTTA_BASE: 'http://os.invalid' })
+    expect(plainOs.status).toBe(2)
+    expect(plainOs.stdout).toMatch(/^NEM MERHETO .*OS belepes: a cim nem https/)
+  })
+
+  it('the shop\'s own order list, through the OS: one more order alerts; what cannot be read is said and hides no alert', async () => {
+    loginStatus = 200
+    orderIds = { status: 200, body: { ids: ['order_5'] } }
+    calls.length = 0
+    const same = await live()
+    expect(same.status, same.stdout).toBe(0)
+    expect(same.stdout).toMatch(/^OK .*1 rendeles \(Medusa 1\)/)
+    const asked = new URL(calls.find((c) => c.includes('webshop-order-ids'))!.slice(4), base).searchParams.get('since')!
+    expect(Math.abs(Date.now() - 24 * 3600_000 - Date.parse(asked))).toBeLessThan(60_000)
+    orderIds = { status: 200, body: { ids: ['order_5', 'order_6'] } }
+    expect((await live()).stdout).toMatch(/^RIASZT .*a Medusa 1 rendelessel tobbet ad/)
+    orderIds = { status: 200, body: { ids: ['order_5'] } }
+    placedAfterTheList = true
+    const meanwhile = await live()
+    placedAfterTheList = false
+    expect(meanwhile.status, meanwhile.stdout).toBe(0)
+    for (const bad of [{ status: 503, body: {} }, { status: 200, body: {} }, { status: 200, body: { ids: [5] } }]) {
+      orderIds = bad
+      const r = await live()
+      expect(r.status, r.stdout).toBe(2)
+      expect(r.stdout).toMatch(/NEM MERT: a bolt sajat rendeleslistaja \(\/health\/webshop-order-ids: /)
+    }
+    health = { status: 200, body: { stuck: 3 } }
+    const both = await live()
+    health = { status: 200, body: { stuck: 0 } }
+    orderIds = { status: 404, body: {} }
+    expect(both.status).toBe(1)
+    expect(both.stdout).toMatch(/^RIASZT .*elakadt level az OS-ben: 3.*NEM MERT: a bolt sajat rendeleslistaja/)
   })
 
   it('a secret follows no redirect: the other address gets no request, and the answer is not measured', async () => {
@@ -428,10 +466,8 @@ describe('the live path against a stand-in OS', () => {
     await new Promise<void>((resolve) => other.listen(0, '127.0.0.1', resolve))
     const otherBase = `http://127.0.0.1:${(other.address() as AddressInfo).port}`
     const paths: string[] = []
-    let ordersToo = false
     const moved = createServer((req, res) => {
       paths.push(req.url!.split('?')[0])
-      if (!ordersToo && req.url!.startsWith('/admin/orders')) return res.end(JSON.stringify({ orders: [{ id: 'order_5' }], count: 1 }))
       res.statusCode = 302
       res.setHeader('Location', otherBase + req.url)
       res.end()
@@ -440,18 +476,15 @@ describe('the live path against a stand-in OS', () => {
     const movedBase = `http://127.0.0.1:${(moved.address() as AddressInfo).port}`
     const secret = join(dir, 'titok')
     writeFileSync(secret, 'nev:jelszo\n')
-    const env = { MEDUSA_ADMIN_BASE: movedBase, MEDUSA_ADMIN_KULCS: secret, KIRAKAT_BASE: movedBase, KIRAKAT_HOZZAFERES: secret }
-    const r = await live([], env)
-    ordersToo = true
-    const orders = await live([], env)
+    const r = await live([], { KIRAKAT_BASE: movedBase, KIRAKAT_HOZZAFERES: secret })
+    const login = await live([], { OS_FLOTTA_BASE: movedBase })
     other.close()
     moved.close()
-    expect(paths).toEqual(expect.arrayContaining(['/admin/orders', '/admin/stripe-settlement/unmatched-payments', '/api/csp-jelentes']))
+    expect(paths).toEqual(['/api/csp-jelentes', '/auth/login/password'])
     expect(seen).toEqual([])
-    expect(r.status, r.stdout).toBe(2)
-    expect(r.stdout).toMatch(/NEM MERT: rendeles nelkuli fizetes \(.*HTTP 302\); CSP-jelentesek \(.*HTTP 302\)/)
-    expect(orders.status).toBe(2)
-    expect(orders.stdout).toMatch(/\/admin\/orders: HTTP 302/)
+    expect([r.status, login.status], r.stdout).toEqual([2, 2])
+    expect(r.stdout).toMatch(/NEM MERT: CSP-jelentesek \(.*HTTP 302\)/)
+    expect(login.stdout).toMatch(/OS belepes: HTTP 302/)
   })
 
   it('a refused login is exit 2', async () => {

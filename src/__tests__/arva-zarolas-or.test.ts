@@ -25,6 +25,10 @@ describe('arva-zarolas-or.py', () => {
   let dir = ''
   let shop: { status: number; body: unknown; cut?: 'before' | 'during' }
   let discord = 200
+  let login = 200
+  /** Set when the OS answers another window than the asked one. */
+  let shift = 0
+  const logins: unknown[] = []
   const asked: string[] = []
   const posts: string[] = []
   const none = { hours: 168, unmatched: [] as unknown[], unread: 0, truncated: false }
@@ -40,11 +44,21 @@ describe('arva-zarolas-or.py', () => {
           res.statusCode = discord
           return res.end(JSON.stringify(discord === 200 ? { id: '123' } : { message: 'no' }))
         }
-        asked.push(`${req.method} ${req.url} ${req.headers.authorization}`)
+        if (req.url === '/auth/login/password') {
+          logins.push(JSON.parse(sent))
+          if (!login) return void req.socket.destroy()
+          res.statusCode = login
+          res.setHeader('Set-Cookie', 'session=x; Path=/')
+          return res.end('{}')
+        }
+        asked.push(`${req.method} ${req.url} ${req.headers.cookie}`)
         if (shop.cut === 'before') return void req.socket.destroy()
         if (shop.cut === 'during') return void (res.writeHead(200, { 'Content-Length': 999 }), res.write('{"unmatched":[', () => req.socket.destroy()))
         res.statusCode = shop.status
-        res.end(JSON.stringify(shop.body))
+        // the OS says which window it measured
+        const { body } = shop
+        const says = body && !Array.isArray(body) && 'hours' in (body as object) ? { ...(body as object), hours: Number(new URL(req.url!, base).searchParams.get('hours')) + shift } : body
+        res.end(JSON.stringify(says))
       })
     })
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
@@ -58,12 +72,13 @@ describe('arva-zarolas-or.py', () => {
     if (dir) rmSync(dir, { recursive: true, force: true })
     dir = mkdtempSync(join(tmpdir(), 'arva-'))
     mkdirSync(join(dir, 'store'))
-    writeFileSync(join(dir, 'kulcs'), 'sk_minta\n')
+    writeFileSync(join(dir, 'jelszo'), 'titok_minta\n')
     writeFileSync(join(dir, 'discord.env'), 'DISCORD_BOT_TOKEN=minta\n')
     writeFileSync(join(dir, 'msg.sh'), `#!/bin/bash\n[ -e "${dir}/msg-rossz" ] && exit 1\necho "== $1 $2" >>"${dir}/uzenetek"; cat >>"${dir}/uzenetek"\n`)
     writeFileSync(state(), JSON.stringify({ base, lastGood: T0 - HOUR, blindTold: null, payments: {} }))
-    asked.length = posts.length = 0
-    discord = 200
+    asked.length = posts.length = logins.length = 0
+    discord = login = 200
+    shift = 0
     shop = { status: 200, body: none }
   })
   const has = (...unmatched: unknown[]) => (shop = { status: 200, body: { ...none, unmatched } })
@@ -75,7 +90,7 @@ describe('arva-zarolas-or.py', () => {
         'python3', [SCRIPT, ...args],
         {
           env: {
-            ...process.env, MEDUSA_ADMIN_BASE: base, MEDUSA_ADMIN_KULCS: join(dir, 'kulcs'), ARVA_ZAROLAS_STATE: state(), ARVA_ZAROLAS_MSG: join(dir, 'msg.sh'),
+            ...process.env, OS_FLOTTA_BASE: base, OS_FLOTTA_EMAIL: 'flotta@example.test', OS_FLOTTA_JELSZO: join(dir, 'jelszo'), ARVA_ZAROLAS_STATE: state(), ARVA_ZAROLAS_MSG: join(dir, 'msg.sh'),
             ARVA_ZAROLAS_NOW: String(at), ALERT_DISCORD_CHANNEL_ID: '42', DISCORD_API_BASE: base, DISCORD_ENV_FILE: join(dir, 'discord.env'), ...env,
           },
         },
@@ -83,11 +98,12 @@ describe('arva-zarolas-or.py', () => {
       ),
     )
 
-  it('nothing found: exit 0, no message, one GET with the shop\'s largest window, and the line says window and grace', async () => {
+  it('nothing found: exit 0, no message, one login and one GET with the shop\'s largest window, and the line says window and grace', async () => {
     const r = await run(T0)
     expect(r.code, r.out).toBe(0)
     expect(r.out).toContain('ablak 168 ora, turelem 30 perc: 0 rendeles nelkuli fizetes')
-    expect(asked).toEqual([`GET /admin/stripe-settlement/unmatched-payments?hours=168&grace_minutes=30 Basic ${Buffer.from('sk_minta:').toString('base64')}`])
+    expect(logins).toEqual([{ email: 'flotta@example.test', password: 'titok_minta' }])
+    expect(asked).toEqual(['GET /health/webshop-unmatched-payments?hours=168&grace_minutes=30 session=x'])
     expect([posts, fleet()]).toEqual([[], ''])
   })
 
@@ -125,7 +141,7 @@ describe('arva-zarolas-or.py', () => {
     expect(posts[0]).toContain('• 1000 HUF, terhelve,')
     expect(posts[0]).toContain('A pénz a vevő kártyáján zárolva vagy már terhelve van, de a kosarából nem lett rendelés.')
     expect(posts[0]).toContain('az utolsó 168 órában megnyitott fizetések, 30 perc türelemmel')
-    expect(posts[0]).not.toMatch(/Minta|example\.test|sk_minta|—| -- /)
+    expect(posts[0]).not.toMatch(/Minta|example\.test|titok_minta|—| -- /)
   })
 
   it('many at once: five written out, the rest a number, and all of them count as told', async () => {
@@ -167,7 +183,7 @@ describe('arva-zarolas-or.py', () => {
     shop = { status: 404, body: {} }
     await run(T0 + 5 * HOUR)
     await run(T0 + 7 * HOUR)
-    expect(fleet()).toContain('a bolt meg nem ismeri a kerdest (404)')
+    expect(fleet()).toContain('az OS meg nem ismeri a kerdest (404)')
   })
 
   it('a connection cut before or in the middle of the answer is an unmeasured hour like any other, not a found payment', async () => {
@@ -176,16 +192,16 @@ describe('arva-zarolas-or.py', () => {
       rmSync(join(dir, 'uzenetek'), { force: true })
       shop = { status: 200, body: none, cut }
       const r = await run(T0)
-      expect([r.code, r.out.includes('NEM MERT: /admin/stripe-settlement/unmatched-payments: ')], cut + r.out).toEqual([2, true])
+      expect([r.code, r.out.includes('NEM MERT: /health/webshop-unmatched-payments: ')], cut + r.out).toEqual([2, true])
       expect(fleet()).toBe('')
       expect((await run(T0 + 2 * HOUR)).code).toBe(2)
       expect(fleet(), cut).toContain('3 oraja nincs teljes meres')
     }
   })
 
-  it('a key file that is not text is unmeasured; anything nobody thought of reaches acrobot by its type, exit 2', async () => {
-    writeFileSync(join(dir, 'kulcs'), Buffer.from([0xff, 0xfe, 0x00]))
-    expect((await run(T0)).out).toContain('a Medusa-kulcs fajlja nem olvashato (UnicodeDecodeError)')
+  it('a password file that is not text is unmeasured; anything nobody thought of reaches acrobot by its type, exit 2', async () => {
+    writeFileSync(join(dir, 'jelszo'), Buffer.from([0xff, 0xfe, 0x00]))
+    expect((await run(T0)).out).toContain('a jelszofajl nem olvashato (UnicodeDecodeError)')
     expect(fleet()).toBe('')
     const r = await run(T0, [], { ARVA_ZAROLAS_NOW: 'nem szam' })
     expect(r.code, r.out).toBe(2)
@@ -220,10 +236,28 @@ describe('arva-zarolas-or.py', () => {
 
   it('never measured yet: said at the first run, not three hours later', async () => {
     writeFileSync(state(), JSON.stringify({ base, lastGood: null, blindTold: null, payments: {} }))
-    const r = await run(T0, [], { MEDUSA_ADMIN_KULCS: join(dir, 'nincs-ilyen') })
-    expect([r.code, r.out.includes('a Medusa-kulcs fajlja nem olvashato')]).toEqual([2, true])
+    const r = await run(T0, [], { OS_FLOTTA_JELSZO: join(dir, 'nincs-ilyen') })
+    expect([r.code, r.out.includes('a jelszofajl nem olvashato')]).toEqual([2, true])
     expect(fleet()).toContain('meg egy teljes meres sem volt')
-    expect(asked).toEqual([])
+    expect([logins, asked]).toEqual([[], []])
+  })
+
+  it('a refused login, and an answer for another window, are unmeasured, not a zero', async () => {
+    login = 401
+    const refused = await run(T0)
+    expect([refused.code, refused.out.includes('NEM MERT: OS belepes: HTTP 401'), asked.length]).toEqual([2, true, 0])
+    login = 0 // the connection is cut without an answer
+    const cut = await run(T0)
+    expect([cut.code, cut.out.includes('NEM MERT: OS belepes: '), cut.out.includes('VARATLAN')]).toEqual([2, true, false])
+    login = 200
+    shift = -144
+    const other = await run(T0)
+    expect([other.code, other.out.includes('nem a kert ablakot merte')]).toEqual([2, true])
+  })
+
+  it('the password goes out over https only, and nothing is asked before it', async () => {
+    const r = await run(T0, ['--nem-kuld'], { OS_FLOTTA_BASE: 'http://os.invalid' })
+    expect([r.code, r.out.includes('a cim nem https')]).toEqual([2, true])
   })
 
   it('a partial answer is not a good measurement: what was found is told, what vanished from it is not forgotten', async () => {
@@ -297,7 +331,7 @@ describe('arva-zarolas-or.py', () => {
   it('the cron line is there, whether switched on or still off', () => {
     const lines = readFileSync(join(process.cwd(), 'scripts', 'crontab', 'marveen.cron'), 'utf-8').split('\n').filter((l) => l.includes('/scripts/arva-zarolas-or.py'))
     expect(lines.map((l) => l.replace(/^#KIKAPCSOLVA /, ''))).toEqual([
-      '45 * * * * ALERT_DISCORD_CHANNEL_ID=1541513491700252764 MEDUSA_ADMIN_BASE=https://commerce.acropora.hu MEDUSA_ADMIN_KULCS=/home/marveen/marveen/store/.medusa-admin-key-prod /usr/bin/python3 /home/marveen/marveen/scripts/arva-zarolas-or.py >>/home/marveen/marveen/store/arva-zarolas-or.log 2>&1',
+      '45 * * * * ALERT_DISCORD_CHANNEL_ID=1541513491700252764 /usr/bin/python3 /home/marveen/marveen/scripts/arva-zarolas-or.py >>/home/marveen/marveen/store/arva-zarolas-or.log 2>&1',
     ])
     expect(statSync(SCRIPT).mode & 0o100).not.toBe(0)
   })
