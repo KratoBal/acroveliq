@@ -48,6 +48,21 @@ describe('marveen.cron', () => {
     })
   })
 
+  // card d42be4a0: with either switch on (acrobot sets them on the opening day), and with a key only as a file path
+  it('MARVEEN-CRON-RENDELES-OR: the order guard runs every 15 minutes into its own log, and both scripts exist', () => {
+    const live = readFileSync(CRON, 'utf-8')
+      .split('\n')
+      .filter((l) => l.includes('rendeles-or.py') && !l.startsWith('#'))
+      .map((l) => l.replace(/ (?:(?:MEDUSA_ADMIN_BASE|KIRAKAT_BASE)=https:\/\/\S+|(?:MEDUSA_ADMIN_KULCS|KIRAKAT_HOZZAFERES)=\/home\/marveen\/marveen\/store\/\S+)/g, ''))
+    expect(
+      { live, scripts: ['rendeles-or.py', 'os-t10-elso-24-ora-ellenor.py'].map((name) => existsSync(join(process.cwd(), 'scripts', name))) },
+      'MARVEEN-CRON-RENDELES-OR',
+    ).toEqual({
+      live: ['4-59/15 * * * * /usr/bin/python3 /home/marveen/marveen/scripts/rendeles-or.py >>/home/marveen/marveen/store/rendeles-or.log 2>&1'],
+      scripts: [true, true],
+    })
+  })
+
   // task t-20261225-ondemand-cron: the film scripts exist only in that database, so both the copy and its reader must come back
   it('MARVEEN-CRON-ONDEMAND: the OnDemand backup runs every four hours, its reader every hour, and both scripts can run', () => {
     const live = readFileSync(CRON, 'utf-8')

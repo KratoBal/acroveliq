@@ -79,3 +79,11 @@
 # the # in front of it (the guard's test accepts the line both ways). While the storefront is behind its login, or shop.acropora.hu is still
 # the old shop, this line would tell an outage. Before that: one run by hand with --nem-kuld and KIRAKAT_HOZZAFERES.
 #KIKAPCSOLVA */5 * * * * ALERT_DISCORD_CHANNEL_ID=1541513491700252764 KIRAKAT_BASE=https://shop.acropora.hu MEDUSA_STORE_BASE=https://commerce.acropora.hu MEDUSA_STORE_KULCS=/home/marveen/marveen/store/.commerce-prod-publishable-key /usr/bin/python3 /home/marveen/marveen/scripts/bolt-el-or.py >>/home/marveen/marveen/store/bolt-el-or.log 2>&1
+# The orders of the new shop (card d42be4a0, acrobot 86050), not an LLM, read only: every 15 minutes, round the clock, without an end date. It tells
+# acrobot when a mail did not go out (above all the one sent when an order is placed: the terms are in it), a shipped card order was not charged, or
+# mails are stuck; once a day for the same order and reason. It runs before the shop opens too: no order, no word, and `rendeles-or.py --allapot`
+# proves that it measures (step 11.4 of the opening sheet).
+# TWO SWITCHES for the opening day, set in front of /usr/bin/python3: MEDUSA_ADMIN_BASE=https://commerce.acropora.hu with
+# MEDUSA_ADMIN_KULCS=<file> (payments without an order; arva-zarolas-or.py above tells the same, with two looks), and
+# KIRAKAT_BASE=https://shop.acropora.hu with KIRAKAT_HOZZAFERES=<file> (CSP reports, only a remark in the log).
+4-59/15 * * * * /usr/bin/python3 /home/marveen/marveen/scripts/rendeles-or.py >>/home/marveen/marveen/store/rendeles-or.log 2>&1
