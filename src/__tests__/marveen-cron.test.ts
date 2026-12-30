@@ -48,6 +48,19 @@ describe('marveen.cron', () => {
     })
   })
 
+  it('MARVEEN-CRON-SUTYERAK-OR: Sutyerak gets one real question every morning, and its script exists', () => {
+    const live = readFileSync(CRON, 'utf-8')
+      .split('\n')
+      .filter((l) => l.includes('sutyerak-or.py') && !l.startsWith('#'))
+    expect(
+      { live, script: existsSync(join(process.cwd(), 'scripts', 'sutyerak-or.py')) },
+      'MARVEEN-CRON-SUTYERAK-OR',
+    ).toEqual({
+      live: ['40 7 * * * /usr/bin/python3 /home/marveen/marveen/scripts/sutyerak-or.py >>/home/marveen/marveen/store/sutyerak-or.log 2>&1'],
+      script: true,
+    })
+  })
+
   // card d42be4a0: with either switch on (acrobot sets them on the opening day), and with a key only as a file path
   it('MARVEEN-CRON-RENDELES-OR: the order guard runs every 15 minutes into its own log, and both scripts exist', () => {
     const live = readFileSync(CRON, 'utf-8')

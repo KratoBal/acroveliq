@@ -29,6 +29,11 @@ thread the Claude session is resumed, so a follow-up ("bontsd havonta") works
 on what was already read. The token rotates (10 minutes); it is passed to the
 tool process per run and never written into the session.
 
+A run without its tools is refused before the first word: the first event of a run
+lists what the model got, and a model that has no tools writes its tool calls out as
+text (an employee saw raw XML from 2026-12-07 to 12-30, while the fleet's list of
+allowed servers lacked this one). The employee gets a sentence, acrobot a message.
+
 Isolation of a run: no built-in tools (--tools ""), only the sutyerak MCP
 (--strict-mcp-config), no settings sources, an empty working directory and a
 private CLAUDE_CONFIG_DIR; authentication by the fleet setup token (the
@@ -61,6 +66,9 @@ RUN_TIMEOUT = 240
 THREAD_IDLE_S = 2 * 3600
 THREAD_MAX_S = 24 * 3600
 MAX_PARALLEL = 3
+TOOLS = ("mcp__sutyerak__os_get", "mcp__sutyerak__os_endpoints", "mcp__sutyerak__acrobot_atadas")
+TELL_S = 3600  # a run without tools is told to acrobot at most this often
+NO_TOOLS = "Sutyerák most nem éri el az Acropora OS adatait, ezért nem tud válaszolni. Próbáld meg később."
 
 THREADS_DIR = os.path.join(STATE, "threads")
 LOG_DIR = os.path.join(STATE, "log")
@@ -74,6 +82,11 @@ slots = threading.BoundedSemaphore(MAX_PARALLEL)
 thread_locks: dict[str, threading.Lock] = {}
 locks_guard = threading.Lock()
 log_guard = threading.Lock()
+told_at = None  # monotonic time of the last message about missing tools
+
+
+class ToolsMissing(RuntimeError):
+    """The run started without Sutyerák's tools: no answer of it can be true."""
 
 
 def read(path: str) -> str:
@@ -204,7 +217,7 @@ def run_claude(t: dict, is_new: bool, prompt: str, body: dict, emit) -> dict:
             "--tools", "",
             "--strict-mcp-config", "--mcp-config", mcp_path,
             "--setting-sources", "",
-            "--allowedTools", "mcp__sutyerak__os_get", "mcp__sutyerak__os_endpoints", "mcp__sutyerak__acrobot_atadas",
+            "--allowedTools", *TOOLS,
             "--system-prompt", system_prompt(),
         ]
         if is_new:
@@ -225,14 +238,22 @@ def run_claude(t: dict, is_new: bool, prompt: str, body: dict, emit) -> dict:
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         timer = threading.Timer(RUN_TIMEOUT, proc.kill)
         timer.start()
-        answer, tool_calls, result = "", 0, None
+        answer, tool_calls, result, missing, servers = "", 0, None, None, []
         try:
             for line in proc.stdout:
                 try:
                     ev = json.loads(line)
                 except ValueError:
                     continue
-                if ev.get("type") == "stream_event":
+                if ev.get("type") == "system" and ev.get("subtype") == "init":
+                    # measured with claude 2.1.358: this event waits for the tool server, 30 s at most; a slower one is "failed" here and its
+                    # tools do not come; a server the managed settings do not allow is not in mcp_servers at all
+                    missing = [name for name in TOOLS if name not in (ev.get("tools") or [])]
+                    if missing:
+                        servers = [f"{one.get('name')}: {one.get('status')}" for one in ev.get("mcp_servers") or []]
+                        proc.kill()
+                        break
+                elif ev.get("type") == "stream_event":
                     inner = ev.get("event", {})
                     if inner.get("type") == "content_block_start" and inner.get("content_block", {}).get("type") == "text" and answer:
                         # a text block after a tool call: keep it a new paragraph
@@ -250,10 +271,34 @@ def run_claude(t: dict, is_new: bool, prompt: str, body: dict, emit) -> dict:
         finally:
             timer.cancel()
         err = proc.stderr.read()[-500:]
+        if missing:
+            raise ToolsMissing(f"missing: {', '.join(missing)}; servers: {', '.join(servers) or 'none'}; {err.strip()}")
         if not result or result.get("is_error"):
             raise RuntimeError((result or {}).get("result") or err or f"exit {proc.returncode}")
+        if missing is None:
+            raise ToolsMissing("the run never said which tools it got")
         answer = result.get("result", "")
         return {"answer": answer, "toolCalls": tool_calls, "turns": result.get("num_turns")}
+
+
+def tell_acrobot(why: str) -> None:
+    """One message an hour at most; a failure to send it is logged, the employee already has the sentence."""
+    global told_at
+    with log_guard:
+        if told_at is not None and time.monotonic() - told_at < TELL_S:
+            return
+        told_at = time.monotonic()
+    text = ("[SUTYERAK] A futás az eszközei nélkül indult, a dolgozó hibamondatot kapott. "
+            "Nézd meg az engedélyezett szerverek listáját (/etc/claude-code/managed-settings.json), és hogy a sutyerak/os_read_mcp.py elindul-e. "
+            f"Részlet: {why[:400]}")
+    try:
+        done = subprocess.run(["bash", os.path.join(ROOT, "scripts", "agent-msg.sh"), "acrobot", "acrobot", "-"],
+                              input=text, text=True, capture_output=True, timeout=60)
+        failed = None if done.returncode == 0 else f"exit {done.returncode}"
+    except (OSError, subprocess.SubprocessError) as e:
+        failed = type(e).__name__
+    if failed:
+        log_conversation({"event": "tell-failed", "error": failed})
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -334,7 +379,10 @@ class Handler(BaseHTTPRequestHandler):
                               "new": is_new, "context": body.get("context"), "question": question,
                               "answer": out["answer"], "durationMs": ms, "toolCalls": out["toolCalls"]})
         except Exception as e:
-            emit({"type": "error", "message": "Sutyerák most nem tud válaszolni."})
+            no_tools = isinstance(e, ToolsMissing)
+            emit({"type": "error", "message": NO_TOOLS if no_tools else "Sutyerák most nem tud válaszolni."})
+            if no_tools:
+                threading.Thread(target=tell_acrobot, args=(str(e),), daemon=True).start()
             log_conversation({"event": "error", "user": user.get("id"), "thread": t["threadId"],
                               "question": question, "error": str(e)[:500]})
         finally:
