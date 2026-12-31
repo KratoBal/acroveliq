@@ -70,7 +70,7 @@ REPO="${PR_REPO:-KratoBal/acropora-os}"
 
 GH_TOK="$(github_token "$REPO" olvas)" || exit 1
 TOKEN="$GH_TOK" REPO="$REPO" REPO_MEGADVA="${PR_REPO:+1}" ENVELOPE_LIB="$(dirname "${BASH_SOURCE[0]}")/lib/untrusted_envelope.py" python3 - "$@" <<'PY'
-import importlib.util, json, os, re, subprocess, sys, datetime, tempfile, time
+import atexit, importlib.util, json, os, re, shutil, subprocess, sys, datetime, tempfile, time
 
 # B44 (task b44-github-boritek): the names of the failing assertions, the TAP lines, the gate block and the failed step's name come
 # out of a CI log, and a CI log is produced by the PR's CODE (its tests, its workflow): what they print is its AUTHOR's text, and
@@ -314,7 +314,28 @@ if not job_idk:
     print("NINCS FUTAS erre a fejre. Nem azt jelenti, hogy zold: azt, hogy nem indult el.")
     sys.exit(0)
 
+# A LETOLTOTT NAPLO A FUTAS UTAN IS KELL (kiirjuk az utjat), ezert nem toroljuk a vegen. Ami nem kell:
+# az ures mappa (zold futas, nincs mit lehuzni) es a sajat, 3 napnal regebbi naplok. Merve 2026-12-31:
+# 9326 ilyen mappa allt egyetlen agens neve alatt a kozos /tmp-ben.
+def regi_naplok_torlese():
+    for e in os.scandir(tempfile.gettempdir()):
+        try:
+            st = e.stat(follow_symlinks=False)
+            if (re.fullmatch(r"ci-naplo-[a-z0-9_]{8}", e.name) and e.is_dir(follow_symlinks=False)
+                    and st.st_uid == os.getuid() and time.time() - st.st_mtime > 3 * 86400):
+                shutil.rmtree(e.path, ignore_errors=True)
+        except OSError:
+            continue
+
+def ures_mappa_torlese(mappa):
+    try:
+        os.rmdir(mappa)  # csak ureset torol
+    except OSError:
+        pass
+
+regi_naplok_torlese()
 tmp = tempfile.mkdtemp(prefix="ci-naplo-")
+atexit.register(ures_mappa_torlese, tmp)
 hibas = 0
 if MERES:
     print("  [--meres mod: a ZOLD futas naplojat is lehuzom, es MINDEN TAP")
