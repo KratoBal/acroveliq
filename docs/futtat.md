@@ -94,6 +94,12 @@ Másik szám: `--magok N`; korlát nélkül: `--magok 0` (egy beágyazott futás
 
 **A határa:** csak azt fogja vissza, ami a futtatón megy át. Aki közvetlenül indít `pnpm test`-et, arra nem hat. A memóriát nem ez, hanem a heap-plafon és a memória-őr fogja (lent).
 
+## Saját ideiglenes mappa (2026-12-31)
+
+Minden futás saját mappát kap (`/tmp/fut-…`) a `TMPDIR`, a `TMP` és a `TEMP` változóban, és a végén a futtató törli, hibánál és megszakításnál is. Ok: az éles gép közös `/tmp`-jében 279 659 bejegyzés állt, nagyrészt tesztek ott hagyott mappái. Ha egy kilőtt futtató után marad mappa, a következő futás a 3 napnál régebbit törli, csak a sajátját.
+
+**Ami ebből következik:** ami a futás UTÁN is kell, ne a `$TMPDIR`-be menjen. A betű szerint `/tmp`-be író szkriptet ez nem fogja meg. A közvetlenül indított vitest sem jut át rajta: ezért a két tesztbeállító maga takarít.
+
 ## Memória: heap-plafon és memória-őr (2026-12-24, kártya 91ab6ff0)
 
 A `/proc/meminfo` a flotta konténerében a GAZDAGÉPÉT mutatja. A szabad memória ezért a gazdagép `MemAvailable` értéke és a konténer saját kerete (cgroup `memory.max` mínusz a vissza nem adható használat) közül a kisebbik. Ugyanezt a számolást használja a `memoria-or.py` (`scripts/kontener_memoria.py`).

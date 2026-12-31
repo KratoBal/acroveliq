@@ -11,10 +11,11 @@
 //   - an old log survives retention, or the summary is deleted with it;
 //   - a run goes on, or writes a log, without its required hash list; the
 //     switch that lets it go on is taken by any value but "1", or is silent;
-//     an empty list runs without saying so.
+//     an empty list runs without saying so;
+//   - what a command leaves in its temp folder stays behind, or a folder that is not the runner's own is removed.
 import { describe, it, expect, beforeEach, afterAll } from 'vitest'
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir, userInfo } from 'node:os'
 
@@ -627,6 +628,40 @@ describe('futtat: the log', () => {
       [log.match(/^N=.*$/m)?.[0], log.includes('# memoria: nem mérhető, a memória-őr nem figyel')],
       'FUTTAT-BLIND',
     ).toEqual(['N=--max-old-space-size=1536', true])
+  })
+
+  it('FUTTAT-TMP: every run gets its own temp folder and leaves nothing behind: finished, failed or stopped by a signal', async () => {
+    const shared = mkdtempSync(join(root, 'tmp-'))
+    env.TMPDIR = shared
+    const leave = 'mktemp -d "$TMPDIR/teszt-XXXXXX" >/dev/null; mkdir "$TMPDIR/zart"; touch "$TMPDIR/zart/f"; echo "ut=$TMPDIR|$TMP|$TEMP"'
+    for (const [end, code] of [['', 0], ['; exit 3', 3]] as const)
+      for (const kind of ['egyeb', 'test']) {
+        const { code: got, text } = run(leave + end, ['--fajta', kind])
+        expect(got).toBe(code)
+        const [own, ...same] = text.match(/^ut=(.*)$/m)![1].split('|')
+        expect(own.startsWith(join(shared, 'fut-'))).toBe(true)
+        expect(same).toEqual([own, own])
+        expect(readdirSync(shared)).toEqual([])
+      }
+    const child = spawn('python3', [SCRIPT, 'run', '--feladat', 'proba', '--', 'bash', '-c', leave + '; sleep 30'], { env, stdio: 'ignore' })
+    const ended = new Promise((resolve) => child.on('exit', resolve))
+    await expect.poll(() => readdirSync(shared).flatMap((d) => readdirSync(join(shared, d))).includes('zart'), { timeout: 10_000 }).toBe(true)
+    child.kill('SIGTERM')
+    expect(await ended).toBe(143)
+    expect(readdirSync(shared)).toEqual([])
+  })
+
+  it('FUTTAT-TMP-LEFTOVER: a folder a killed runner left goes after 3 days; a fresh one, and another name, stay', () => {
+    const shared = mkdtempSync(join(root, 'tmp-'))
+    env.TMPDIR = shared
+    const old = Date.now() / 1000 - 4 * 86400
+    for (const [name, when] of [['fut-regi', old], ['fut-friss', Date.now() / 1000], ['masik-regi', old]] as const) {
+      mkdirSync(join(shared, name))
+      writeFileSync(join(shared, name, 'f'), 'x')
+      utimesSync(join(shared, name), when, when)
+    }
+    run('true')
+    expect(readdirSync(shared).sort()).toEqual(['fut-friss', 'masik-regi'])
   })
 
   it('FUTTAT-CORES: the command and its children stay on 3 cores by default; --magok sets another number, 0 lifts it, and a nested run never widens it', () => {

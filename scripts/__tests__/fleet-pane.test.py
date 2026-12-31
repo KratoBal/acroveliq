@@ -134,6 +134,7 @@ class Pane:
 class Env:
     def __init__(self):
         self.dir = tempfile.mkdtemp(prefix='fleet-pane-teszt-')
+        atexit.register(shutil.rmtree, self.dir, ignore_errors=True)
         self.agents = os.path.join(self.dir, 'agents.json')
         self.log = os.path.join(self.dir, 'fleet-pane.log')
         with open(self.agents, 'w') as f:

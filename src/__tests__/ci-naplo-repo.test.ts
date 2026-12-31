@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process'
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -10,7 +10,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
   KratoBal/acropora-os, and a fleet-repo head got the same "NINCS FUTAS" line as a head whose CI never
   started: no `?`, no success, and a waiting loop stood on it for 20 minutes. What turns these red: a
   head that is not in the asked repo reported as "not started" (or exit 0); the repo left unnamed; the
-  default repo used without saying so; an unknown /commits answer claimed as either verdict.
+  default repo used without saying so; an unknown /commits answer claimed as either verdict; an empty
+  or an old log folder left in the temp folder, or the log it has just named removed.
 */
 
 const HEAD = 'f472ecf9995aba038801673a26a4cde8bbf4489e'
@@ -40,7 +41,9 @@ u=
 for a in "$@"; do case "$a" in https://*) u=$a;; esac; done
 echo "$u" >> "${root}/urls.log"
 case "$u" in
-  */actions/runs\\?head_sha=*) echo '{"total_count":0,"workflow_runs":[]}' ;;
+  */actions/runs\\?head_sha=*) [ -n "$JOB" ] && echo '{"workflow_runs":[{"id":7}]}' || echo '{"total_count":0,"workflow_runs":[]}' ;;
+  */actions/runs/7/jobs) printf '{"jobs":[{"id":9,"name":"verify","conclusion":"%s"}]}' "$JOB" ;;
+  */actions/jobs/9/logs) while [ "$1" != -o ]; do shift; done; echo 'not ok 1 - egy teszt' > "$2"; printf 200 ;;
   */commits/*) printf '%s' "$COMMIT_BODY" ;;
   *) echo '{}' ;;
 esac
@@ -92,6 +95,24 @@ describe('ci-naplo.sh: the repo it asks', () => {
     const note = '[PR_REPO nincs megadva: az alapertelmezett repot kerdeztem'
     expect((await run(['--sha', HEAD], { COMMIT_BODY: found })).out).toContain(note)
     expect((await run(['--sha', HEAD], { COMMIT_BODY: found, PR_REPO: 'KratoBal/acroveliq' })).out).not.toContain(note)
+  })
+
+  it('a green run leaves no folder, a red one keeps the log it names, and the old ones go', async () => {
+    const tmp = mkdtempSync(join(root, 'tmp-'))
+    const make = (name: string, days: number) => {
+      mkdirSync(join(tmp, name))
+      writeFileSync(join(tmp, name, 'job-1.log'), 'x')
+      utimesSync(join(tmp, name), Date.now() / 1000 - days * 86400, Date.now() / 1000 - days * 86400)
+    }
+    make('ci-naplo-abcd_123', 4)
+    make('ci-naplo-friss123', 2)
+    make('ci-naplo-masvalami', 4)
+    expect((await run(['--sha', HEAD], { TMPDIR: tmp, JOB: 'success' })).out).toContain('success')
+    expect(readdirSync(tmp).sort()).toEqual(['ci-naplo-friss123', 'ci-naplo-masvalami'])
+    const red = await run(['--sha', HEAD], { TMPDIR: tmp, JOB: 'failure' })
+    const named = red.out.match(/a teljes naplo: (\S+)/)![1]
+    expect(named.startsWith(tmp)).toBe(true)
+    expect(existsSync(named)).toBe(true)
   })
 
   it('a short sha the repo cannot resolve names the repo', async () => {
