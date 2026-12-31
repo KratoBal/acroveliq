@@ -551,6 +551,25 @@ def node_shim(ceiling: int, path: str) -> str | None:
     return directory
 
 
+TMP_PREFIX = "fut-"
+TMP_LEFTOVER_SECONDS = 3 * 86400
+
+
+def own_tmp() -> str:
+    """The run's own temp folder. Measured 2026-12-31 on the live machine: 279 659 entries in the shared /tmp, nearly all
+    of them folders tests had made and left there. A folder per run goes away with everything in it, whatever the run did.
+    A runner that was killed outright leaves its folder: the next run of the same user removes those older than 3 days."""
+    base = Path(tempfile.gettempdir())
+    for old in base.glob(f"{TMP_PREFIX}*"):
+        try:
+            entry = old.lstat()
+            if entry.st_uid == os.getuid() and time.time() - entry.st_mtime > TMP_LEFTOVER_SECONDS:
+                shutil.rmtree(old, ignore_errors=True)
+        except OSError:
+            continue
+    return tempfile.mkdtemp(prefix=TMP_PREFIX)
+
+
 def process_tree(root: int) -> list[int]:
     """Every living descendant of `root` (not `root` itself), from /proc."""
     children: dict[int, list[int]] = {}
@@ -880,6 +899,8 @@ def cmd_run(args: argparse.Namespace) -> int:
         if shim:
             child_env["PATH"] = f"{shim}{os.pathsep}{child_env.get('PATH', os.defpath)}"
     cores = limit_cores(args.magok)
+    tmp = own_tmp()
+    child_env.update(TMPDIR=tmp, TMP=tmp, TEMP=tmp)
     masker = Masker(hashes)
     started = time.monotonic()
     lines: list[str] = []
@@ -910,6 +931,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     finally:
         if shim:
             shutil.rmtree(shim, ignore_errors=True)
+        shutil.rmtree(tmp, ignore_errors=True)
     stopped = None
     if interrupted is not None:
         stopped = f"MEGSZAKÍTVA: a futtató {signal.Signals(interrupted).name} jelet kapott, a parancsot leállította. A parancs NEM fejeződött be."
