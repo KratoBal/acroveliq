@@ -29,7 +29,7 @@ console.log(`teszt OS commit ${health.body?.application?.commit ?? "?"}`);
 if (full) {
   try {
     const z = await zarKorabbiakat({ mode: "all" });
-    console.log(`TAKARÍTÁS: korábbi saját rendelés lezárva: ${z.closed.length}, nem sikerült: ${z.failed.length}${z.failed.length ? " (" + z.failed.join("; ").slice(0, 500) + ")" : ""}`);
+    console.log(`TAKARÍTÁS: korábbi saját rendelés lezárva: ${z.closed.length}, nem sikerült: ${z.failed.length}${z.failed.length ? " (" + z.failed.join("; ").slice(0, 500) + ")" : ""}${z.truncated ? "; a rendelés-lista csonka volt, régebbi nyitott kapu-rendelés maradhatott" : ""}`);
   } catch (e) { console.log(`TAKARÍTÁS: a korábbi rendelések lezárása elmaradt: ${e.message}`); }
   try {
     console.log(`TAKARÍTÁS: 14 napnál régebbi képmappa törölve: ${takaritFutasok()}`);

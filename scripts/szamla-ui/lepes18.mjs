@@ -3,8 +3,8 @@
 //   node lepes18.mjs visszairt               pro forma out, then covered, 500 Ft written back to the card: murena's #333 (USES IT UP)
 //   node lepes18.mjs negativ order_...       total below zero: nothing may be issued (the order stays as it was)
 //     made for it: #345, order_01MAP8NNSS1CYVW00GJYAFK9VY, total -8 500 Ft (16 500 points, then 4 pieces cut to 1 in the OS)
-// The orders were made by murena for this gate (81642, 81650). Nothing goes to the buyer: the confirmation is sent without notice, the invoice
-// without "Elküldöm e-mailben". NOT measured: `fizetve=true` in the outgoing XML (the stub's page does not show it).
+// The orders were made by murena for this gate (81642, 81650). A confirmation always sends its letter (OS #3785), so only an order of an
+// @example.test buyer is confirmed here; the invoice goes without "Elküldöm e-mailben". NOT measured: `fizetve=true` in the outgoing XML (the stub's page does not show it).
 import { browser, run, runDir, newStamp, api, apiLogin, WEB } from "./kozos.mjs";
 
 const ORDERS = {
@@ -23,15 +23,17 @@ async function openOrder(page, id) {
   await page.goto(`${WEB}/webshop/rendelesek/${id}`, { waitUntil: "domcontentloaded" });
   await page.getByRole("heading", { name: "Számla", exact: true }).first().waitFor({ timeout: 30000 });
 }
-/** Out of "Feldolgozásra vár" (no invoice before that), WITHOUT notifying the buyer. */
+/** Out of "Feldolgozásra vár" (no invoice before that); its letter goes to the test collector. */
 async function confirmOrder(page, id) {
-  if ((await detailOf(id)).status.code !== "pending_processing") return;
+  const before = await detailOf(id);
+  if (before.status.code !== "pending_processing") return;
+  if (!/@example\.test$/i.test(before.customer?.email ?? "")) throw new Error(`order ${id}: a confirmation sends a letter, and its buyer is not @example.test: nothing done`);
   await page.getByRole("button", { name: "Státusz módosítása" }).click();
   const d = page.getByRole("dialog").first();
   await d.getByLabel("Következő státusz").selectOption({ label: "Visszaigazolva" });
   const notify = d.getByLabel("Vevő értesítése");
-  if (await notify.isChecked().catch(() => false)) await notify.uncheck();
-  if (await notify.isChecked().catch(() => false)) throw new Error("the buyer's notice could not be switched off");
+  // since OS #3785 a confirmation always sends its letter and the box is locked; on the test OS it lands in the collector
+  if ((await notify.isChecked().catch(() => false)) && (await notify.isEnabled())) await notify.uncheck();
   await d.getByRole("button", { name: "Státusz módosítása" }).click();
   for (let i = 0; i < 30 && (await detailOf(id)).status.code === "pending_processing"; i++) await page.waitForTimeout(1000);
   await openOrder(page, id);
