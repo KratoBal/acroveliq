@@ -29,7 +29,8 @@ import os
 import re
 import sys
 
-# GitHub cuts the file list of a compare, and one page of a commit's, at 300: a full list may be a cut one.
+# GitHub cuts the file list of a compare, and one page of a commit's, at 300: a full list may be a cut one. A list that
+# compare_teljes.py took from git is whole, and says so ("files_from").
 FILE_LIMIT = 300
 
 # THE BILLING FILES OF KratoBal/acropora-os, IN THIS ONE PLACE. Each entry is the start of a path.
@@ -238,7 +239,7 @@ def billing_files(answer) -> list:
     files = answer.get("files") if isinstance(answer, dict) else None
     if not isinstance(files, list):
         raise Unreadable("no file list in the GitHub answer")
-    if len(files) >= FILE_LIMIT:
+    if len(files) >= FILE_LIMIT and answer.get("files_from") != "git":
         raise Unreadable(f"{len(files)} files in the GitHub answer, which cuts the list at {FILE_LIMIT}")
     hits = []
     for f in files:

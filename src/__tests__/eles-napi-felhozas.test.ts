@@ -313,7 +313,7 @@ describe('eles-napi-felhozas.sh', () => {
     const scripts = join(dir, 'scripts')
     mkdirSync(join(scripts, 'lib'), { recursive: true })
     mkdirSync(join(scripts, 'host'), { recursive: true })
-    for (const f of ['eles-napi-felhozas.sh', 'lib/migracio_kapu.py', 'lib/szamla_kapu.py', 'lib/szamla-itelet.sh', 'lib/github-token.sh', 'host/known_hosts'])
+    for (const f of ['eles-napi-felhozas.sh', 'lib/migracio_kapu.py', 'lib/szamla_kapu.py', 'lib/compare_teljes.py', 'lib/szamla-itelet.sh', 'lib/github-token.sh', 'host/known_hosts'])
       writeFileSync(join(scripts, f), readFileSync(join(process.cwd(), 'scripts', f)))
     const msgs = join(dir, 'msgs.txt')
     writeFileSync(join(scripts, 'agent-msg.sh'), `echo "agent-msg.sh $*" >> '${calls}'\ncat >> '${msgs}'\n`)
@@ -341,7 +341,7 @@ exit 0
     const utoRan = join(dir, 'uto-ran.txt')
     writeFileSync(join(dir, 'uto-standin.sh'), `echo ran >> '${utoRan}'\ncat <<'KESZ'\n${uto.out}\nKESZ\nexit ${uto.code}\n`)
     const log = join(dir, 'log.txt')
-    const env: NodeJS.ProcessEnv = { ...process.env, PATH: `${bin}:${process.env.PATH}`, ELES_FELHOZAS_LOG: log, ELES_FELHOZAS_ALLAPOT: allapot, MEDIATAR_SMOKE_STANDIN: join(dir, 'smoke-standin.sh'), MEDIATAR_ELES_UTO_STANDIN: join(dir, 'uto-standin.sh'), SZAMLA_KAPU_LAP: lap }
+    const env: NodeJS.ProcessEnv = { ...process.env, PATH: `${bin}:${process.env.PATH}`, ELES_FELHOZAS_LOG: log, ELES_FELHOZAS_ALLAPOT: allapot, ELES_FELHOZAS_KLON: join(dir, 'nincs-klon'), MEDIATAR_SMOKE_STANDIN: join(dir, 'smoke-standin.sh'), MEDIATAR_ELES_UTO_STANDIN: join(dir, 'uto-standin.sh'), SZAMLA_KAPU_LAP: lap }
     delete env.FLEET_GITHUB_APP
     const r = spawnSync('bash', [join(scripts, 'eles-napi-felhozas.sh'), ...(w.args ?? (w.live ? ['--kiadas'] : ['--nez']))], { env, encoding: 'utf-8' })
     const lines = existsSync(log) ? readFileSync(log, 'utf-8').trim().split('\n') : ['']
@@ -371,6 +371,17 @@ exit 0
       leaked: false,
       medusa: '1|2026-09-04T16:02:00.000\n',
     })
+  })
+
+  // WHAT TURNS IT RED: a release script that goes on with a list GitHub cut (2026-12-31: 376 files). The whole list itself is
+  // compare-teljes.test.ts; here the clone does not know these commits, so it cannot be told, and that is a stop before any gate.
+  it('ELES-FELHOZAS-VAGOTT-LISTA: 300 files and no whole list from the clone stops; 299 files go on', () => {
+    const many = Array.from({ length: 300 }, (_, i) => ({ filename: `docs/${i}.txt`, status: 'added' }))
+    const cutRun = run({ files: many })
+    expect(
+      { code: cutRun.code, why: cutRun.last.startsWith('MEGALLT: a compare 300 fajlnal vagott, es a teljes lista a helyi klonbol sem olvashato: '), smokeRan: cutRun.smokeRan, under: run({ files: many.slice(1) }).code },
+      'ELES-FELHOZAS-VAGOTT-LISTA',
+    ).toEqual({ code: 1, why: true, smokeRan: false, under: 0 })
   })
 
   // Balazs 2026-12-10: every production release needs his yes first. A cron line that comes back (crontab-ensure brought

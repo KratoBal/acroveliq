@@ -2,7 +2,7 @@
 #
 # Sourced, never run: by eles-napi-felhozas.sh (the release's gate 7) and szamla-kapu-ejjel.sh (the night run), so the two cannot
 # come to different answers. The rule is in the header of szamla_kapu.py. The caller sets HERE (the scripts folder), WORK (its own
-# temp folder), REPO, and gh() (an authenticated curl of the GitHub API).
+# temp folder), REPO, KLON (a clone of REPO, for a list GitHub cuts), and gh() (an authenticated curl of the GitHub API).
 #
 #   szamla_itelet <P> <S> <file: GitHub's compare P...S> <the gate's page>
 #     SZAMLA_ITELET   nem-kell    P..S touches no billing file
@@ -40,6 +40,8 @@ print('P..G', leg(sys.argv[1])+',', 'G..S', leg(sys.argv[2]))" "$WORK/cmp-pg.jso
       SZAMLA_ITELET=kell SZAMLA_MIERT="a zold lap commitja ${g:0:12} nincs a P..S uton ($uton)"
       return
     fi
+    # a cut list that the clone cannot complete stays cut: the next line then says it cannot be told
+    python3 -B "$HERE/lib/compare_teljes.py" "$KLON" "$g" "$s" "$WORK/cmp-gs.json" 2>/dev/null
     szamla fajlok "$WORK/cmp-gs.json" > "$WORK/szamla-gs.txt" || {
       SZAMLA_MIERT="nem tudni, erint-e szamlazast, ami a kapu ota jott (G..S): $(cat "$WORK/szamla-hiba.txt")"
       return
