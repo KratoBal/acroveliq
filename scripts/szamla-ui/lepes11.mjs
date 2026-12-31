@@ -71,7 +71,7 @@ async function orderOn(shop, { company, tax, email, shipping, payment, also }) {
   return id;
 }
 
-/** The order page in the OS: confirmed WITHOUT notifying the buyer, then the invoice window opened (not issued). */
+/** The order page in the OS: confirmed (its letter goes to the test collector), then the invoice window opened (not issued). */
 async function openInvoiceWindow(page, orderId) {
   await page.goto(`${WEB}/webshop/rendelesek/${orderId}`, { waitUntil: "domcontentloaded" });
   await page.getByRole("button", { name: "Státusz módosítása" }).waitFor({ timeout: 30000 });
@@ -79,7 +79,8 @@ async function openInvoiceWindow(page, orderId) {
   const sd = page.getByRole("dialog").first();
   await sd.getByLabel("Következő státusz").selectOption({ label: "Visszaigazolva" });
   const notify = sd.getByLabel("Vevő értesítése");
-  if (await notify.isChecked().catch(() => false)) await notify.uncheck();
+  // since OS #3785 a confirmation always sends its letter and the box is locked; on the test OS it lands in the collector
+  if ((await notify.isChecked().catch(() => false)) && (await notify.isEnabled())) await notify.uncheck();
   await sd.getByRole("button", { name: "Státusz módosítása" }).click();
   await page.getByRole("button", { name: "Számla kiállítása" }).first().waitFor({ timeout: 30000 });
   await page.getByRole("button", { name: "Számla kiállítása" }).first().click();

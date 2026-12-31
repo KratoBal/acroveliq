@@ -23,15 +23,15 @@ async function openOrder(page, id) {
   await page.goto(`${WEB}/webshop/rendelesek/${id}`, { waitUntil: "domcontentloaded" });
   await page.getByRole("heading", { name: "Számla", exact: true }).first().waitFor({ timeout: 30000 });
 }
-/** Out of "Feldolgozásra vár" (no invoice before that), WITHOUT notifying the buyer. */
+/** Out of "Feldolgozásra vár" (no invoice before that); its letter goes to the test collector. */
 async function confirmOrder(page, id) {
   if ((await detailOf(id)).status.code !== "pending_processing") return;
   await page.getByRole("button", { name: "Státusz módosítása" }).click();
   const d = page.getByRole("dialog").first();
   await d.getByLabel("Következő státusz").selectOption({ label: "Visszaigazolva" });
   const notify = d.getByLabel("Vevő értesítése");
-  if (await notify.isChecked().catch(() => false)) await notify.uncheck();
-  if (await notify.isChecked().catch(() => false)) throw new Error("the buyer's notice could not be switched off");
+  // since OS #3785 a confirmation always sends its letter and the box is locked; on the test OS it lands in the collector
+  if ((await notify.isChecked().catch(() => false)) && (await notify.isEnabled())) await notify.uncheck();
   await d.getByRole("button", { name: "Státusz módosítása" }).click();
   for (let i = 0; i < 30 && (await detailOf(id)).status.code === "pending_processing"; i++) await page.waitForTimeout(1000);
   await openOrder(page, id);
