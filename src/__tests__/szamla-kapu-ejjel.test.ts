@@ -49,7 +49,7 @@ const night = (...ticks: World[]) => {
     writeFileSync(join(dir, rel), body, { mode })
   }
   const net = (rel: string, body: unknown) => file(`net/${rel}/_body`, JSON.stringify(body))
-  for (const f of ['szamla-kapu-ejjel.sh', 'futtat.sh', 'futtat.py', 'lib/szamla_kapu.py', 'lib/szamla-itelet.sh', 'lib/github-token.sh', 'host/known_hosts'])
+  for (const f of ['szamla-kapu-ejjel.sh', 'futtat.sh', 'futtat.py', 'lib/szamla_kapu.py', 'lib/compare_teljes.py', 'lib/szamla-itelet.sh', 'lib/github-token.sh', 'host/known_hosts'])
     file(`scripts/${f}`, readFileSync(join(process.cwd(), 'scripts', f), 'utf-8'))
   file('scripts/agent-msg.sh', `cat >> '${dir}/msgs.txt'\necho "== $1 $2" >> '${dir}/msgs.txt'\n`)
   file('scripts/szamla-ui/kapu.mjs', `

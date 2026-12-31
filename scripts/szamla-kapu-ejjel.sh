@@ -51,6 +51,8 @@ MOST_ORA=$(ora)
 MOD=${1:-}
 case "$MOD" in ''|--most|--nez|--futas) ;; *) echo "hasznalat: szamla-kapu-ejjel.sh [--most | --nez]" >&2; exit 2 ;; esac
 umask 022
+# a clone of the OS repo, read only when GitHub cuts the file list; the test points it at its own
+KLON=${ELES_FELHOZAS_KLON:-/home/marveen/work/acropora-os}
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 EJ=$KI/ejszaka-$(date +%F).txt
@@ -151,6 +153,8 @@ if [ "$MOD" != --most ]; then
   [ -n "$GH" ] || megse "nincs GitHub olvaso token"
   gh() { curl -s --max-time 30 -H "Authorization: Bearer $GH" -H "Accept: application/vnd.github+json" "$@"; }
   gh "https://api.github.com/repos/$REPO/compare/$P...$S?per_page=100" > "$WORK/cmp.json"
+  python3 -B "$HERE/lib/compare_teljes.py" "$KLON" "$P" "$S" "$WORK/cmp.json" 2> "$WORK/teljes-hiba.txt" \
+    || megse "a compare 300 fajlnal vagott, es a teljes lista a helyi klonbol sem olvashato: $(tail -n 1 "$WORK/teljes-hiba.txt")"
   . "$HERE/lib/szamla-itelet.sh" || megse "a szamla-kapu itelete nem toltheto be"
   szamla_itelet "$P" "$S" "$WORK/cmp.json" "$LAP"
   case "$SZAMLA_ITELET" in

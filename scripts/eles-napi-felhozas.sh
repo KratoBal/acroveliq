@@ -105,6 +105,8 @@ SSH_PIN=(-o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$HERE/host/known_ho
 # the test points the log and the saved state at its own folder
 LOG=${ELES_FELHOZAS_LOG:-$ROOT/store/eles-napi-felhozas.log}
 ALLAPOT=${ELES_FELHOZAS_ALLAPOT:-$ROOT/store/eles-felhozas}
+# a clone of the OS repo, read only when GitHub cuts the file list; the test points it at its own
+KLON=${ELES_FELHOZAS_KLON:-/home/marveen/work/acropora-os}
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 
@@ -152,6 +154,9 @@ GH=$(. "$HERE/lib/github-token.sh" && github_token $REPO olvas)
 gh() { curl -s --max-time 30 -H "Authorization: Bearer $GH" -H "Accept: application/vnd.github+json" "$@"; }
 
 gh "https://api.github.com/repos/$REPO/compare/$P...$S?per_page=100" > "$WORK/cmp.json"
+# GitHub cuts the list at 300 files; the whole one then comes from the local clone (lib/compare_teljes.py)
+python3 -B "$HERE/lib/compare_teljes.py" "$KLON" "$P" "$S" "$WORK/cmp.json" 2> "$WORK/teljes-hiba.txt" \
+  || stop "a compare 300 fajlnal vagott, es a teljes lista a helyi klonbol sem olvashato: $(tail -n 1 "$WORK/teljes-hiba.txt")"
 read -r STATUS AHEAD BEHIND NFILES < <(python3 -c "import json
 d=json.load(open('$WORK/cmp.json')); print(d.get('status'), d.get('ahead_by'), d.get('behind_by'), len(d.get('files') or []))")
 [ "$STATUS" = ahead ] && [ "$BEHIND" = 0 ] || stop "a teszt commitja nem az eles utodja (status=$STATUS, behind=$BEHIND)"
@@ -160,7 +165,6 @@ ONMAIN=$(gh "https://api.github.com/repos/$REPO/compare/main...$S" | python3 -c 
 try: print(json.load(sys.stdin).get('status'))
 except Exception: print('olvashatatlan')")
 case "$ONMAIN" in behind|identical) ;; *) stop "a teszt commitja ${S:0:12} NINCS a fo agon (compare main...S = $ONMAIN): a teszt egy PR-agra van rogzitve";; esac
-[ "$NFILES" -lt 300 ] || stop "a compare $NFILES fajlt adott, a GitHub 300-nal vag: a migracio-kapu nem latna mindent"
 
 gh "https://api.github.com/repos/$REPO/commits/$S/check-runs?per_page=100" > "$WORK/cr.json"
 BAD=$(python3 -c "import json
