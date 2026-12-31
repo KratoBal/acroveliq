@@ -15,14 +15,17 @@ export const OWN = /^(?:kapu11a|kapu11b|kapu17)\.(?:\d{6}|\d{12})@example\.test$
 const ENDED = new Set(["closed", "closed_unsuccessfully"]);
 const MIN_AGE_MS = 3 * 3600000;
 
-const allOrders = async () => {
+/**
+ * The open orders. A cut list (more orders than the OS reads: until the shop knows the open view, commerce #1342, the OS reads all of them) is
+ * no reason to close none: every order is read by itself before the write. What the cut hides is said, not passed over.
+ */
+const openOrders = async () => {
   const items = [];
   for (let page = 1; ; page++) {
-    const r = await api("GET", `/webshop-orders?view=all&pageSize=100&page=${page}`);
+    const r = await api("GET", `/webshop-orders?view=open&pageSize=100&page=${page}`);
     if (r.status !== 200 || !Array.isArray(r.body?.items)) throw new Error(`order list HTTP ${r.status}`);
-    if (r.body.truncated) throw new Error("the order list is truncated: nothing is closed from a partial list");
     items.push(...r.body.items);
-    if (!r.body.items.length || items.length >= r.body.total) return items;
+    if (!r.body.items.length || items.length >= r.body.total) return { items, truncated: r.body.truncated === true };
   }
 };
 
@@ -30,8 +33,9 @@ const allOrders = async () => {
 export async function zarKorabbiakat({ mode }) {
   if (API !== TEST_API || WEB !== TEST_WEB) throw new Error("test OS only");
   if ((await api("GET", "/billing/issue-mode")).body?.testIssuer !== true) throw new Error("the issuer is not the stub");
-  const own = (await allOrders()).filter((o) => OWN.test(o.customer?.email ?? ""));
-  const result = { own: own.length, ended: 0, cancelled: 0, young: 0, paid: 0, open: 0, closed: [], failed: [] };
+  const { items, truncated } = await openOrders();
+  const own = items.filter((o) => OWN.test(o.customer?.email ?? ""));
+  const result = { truncated, own: own.length, ended: 0, cancelled: 0, young: 0, paid: 0, open: 0, closed: [], failed: [] };
   const open = [];
   for (const o of own) {
     if (ENDED.has(o.status?.code)) result.ended++;
