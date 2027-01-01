@@ -115,6 +115,7 @@
 #   bash .../mobil-ota.sh kiadas "az uzenet"               <- valodi kiadas a production agra (2026-10-21 ota)
 #   OTA_AG=mas-ag bash .../mobil-ota.sh kiadas "uzenet"    <- NEM ad ki: kiirja Balazsnak a sort
 #   OTA_PLATFORM=ios bash .../mobil-ota.sh kiadas "uzenet" <- csak az iOS csomag (all | ios | android, alap: all)
+#   A szaraz mod semmit nem ad ki, de ha a node_modules nem a lockfile-e, az `npm ci` ott is lefut (a klon node_modules mappajat csereli).
 #
 # === A PLATFORM-VALASZTO, ES MIERT (kartya a9054f30, merve 2026-11-05) ===
 #
@@ -159,6 +160,8 @@
 set -uo pipefail
 
 KLON="${MOBIL_KLON:-/home/marveen/work/acropora-os}"
+# the runtime helper next to this script, as an ABSOLUTE path: the script changes directory before it uses it
+HELPER="$(cd "$(dirname "$0")" && pwd)/mobil-ota-runtime.py"
 TOKEN_FILE="/home/marveen/marveen/store/.expo-token"
 AG_NEV="${OTA_AG:-production}"
 PLATFORM="${OTA_PLATFORM:-all}"
@@ -263,6 +266,33 @@ fi
 
 cd "$KLON/apps/mobile" || exit 1
 
+# === A TELEPITES A LOCKFILE-E (acrobot 76243, merve 2026-12-17) ===
+#
+# A MERT ESET: december 9 ota EGYIK telefonos OTA sem ert celba. A 26. build (82f66d15) iOS runtime-ja c46f20c7, a 12-15-i
+# production OTA-ke 56e821bc. Az apps/mobile nativ fajljai (minden, ami nem src) a ket commit kozott AZONOSAK voltak. Az ok a
+# kiado klon node_modules-a: 2026-10-06-i telepites (expo 57.0.11, expo-updates 57.0.12, react-native 0.86.2), mikozben a
+# lockfile mar SDK 58 (expo 58.1.1, react-native 0.88.1). Az `eas update` a helyi node_modules-bol szamolja az ujjlenyomatot ES
+# abbol is csomagol: ugyanazon a fejen az elavult telepitessel 56e821bc jott, egy friss `npm ci` utan c46f20c7. A fej-egyezes
+# es a tiszta munkafa ezt NEM latja: a node_modules gitignore alatt all.
+#
+# EZERT: ha a node_modules nem a lockfile-e, `npm ci` (merve: 11 masodperc), es utana ujra merunk. Ha akkor sem egyezik, megallunk.
+if ! /usr/bin/python3 "$HELPER" telepites . >/dev/null; then
+  echo
+  echo "A node_modules NEM a lockfile-e: $(/usr/bin/python3 "$HELPER" telepites . | head -c 300)"
+  echo "   friss telepites (npm ci), mielott barmit szamolnank vagy kiadnank..."
+  # futasonkent sajat fajl: egy rogzitett nev a /tmp-ben az elso felhasznaloe marad, a masik nem tud bele irni (acrobot 88597)
+  NPM_NAPLO="$(mktemp "${TMPDIR:-/tmp}/mobil-ota-npm-ci.XXXXXX")" || { echo "MEGALLOK: nem tudok naplofajlt letrehozni (${TMPDIR:-/tmp})." >&2; exit 6; }
+  if ! npm ci --no-audit --no-fund >"$NPM_NAPLO" 2>&1; then
+    echo "MEGALLOK: az npm ci elbukott ($NPM_NAPLO)." >&2
+    exit 6
+  fi
+  if ! /usr/bin/python3 "$HELPER" telepites . >/dev/null; then
+    echo "MEGALLOK: az npm ci utan sem egyezik a node_modules a lockfile-lal: $(/usr/bin/python3 "$HELPER" telepites .)" >&2
+    exit 6
+  fi
+  echo "   a node_modules most a lockfile-e."
+fi
+
 # A VART runtimeVersion, a kiadas ELOTT. Ez a lepes teszi a kiadast
 # ellenorizhetove: utana a kiirt ertek OSSZEVETHETO azzal, amit a CLI mond.
 # ES ITT AZ ELOTAG MARAD, HOLOTT A KIADASBOL KIVETTUK. Ez NEM kovetkezetlenseg:
@@ -354,12 +384,22 @@ if [ "$PLATFORM" != "ios" ]; then
   fi
 fi
 
+# KIADAS ELOTT, NEM UTANA: google-services.json nelkul az android runtime-ot nincs mivel osszevetni, es az `eas update` is mas
+# bemenetbol szamolna. Utana mar keso: kint van (barracuda, 2027-01-01: a kimaradt osszevetes ZOLD-et irt).
+if [ "$MIT" = "kiadas" ] && [ "$PLATFORM" != "ios" ] && [ ! -r "${GOOGLE_SERVICES_JSON:-google-services.json}" ]; then
+  echo
+  echo "MEGALLOK: android is kimenne, de a google-services.json nem olvashato (${GOOGLE_SERVICES_JSON:-google-services.json})." >&2
+  echo "   Add meg a GOOGLE_SERVICES_JSON utvonalat, vagy add ki csak az iOS-t: OTA_PLATFORM=ios." >&2
+  exit 7
+fi
+
 if [ "$MIT" = "szaraz" ]; then
   echo
   echo "--- a parancs, ami KIADASKOR futna ---"
   echo "  npx --yes eas-cli@24.8.0 update \\"
   echo "    --branch $AG_NEV --environment $VALTOZAT --platform $PLATFORM \\"
-  echo "    --message \"<uzenet>\" --non-interactive"
+  echo "    --message \"<uzenet>\" --non-interactive --json"
+  echo "  (kiadas elott: a legutolso $VALTOZAT build runtime-ja egyezzen a fenti ertekkel; kiadas utan: a kiadotte is)"
   if [ "$PLATFORM" = "all" ]; then
     echo
     echo "  Ha a gep keves memoriaval OOM-mal all le az exportnal: OTA_PLATFORM=ios, majd OTA_PLATFORM=android."
@@ -387,6 +427,47 @@ fi
 export EXPO_TOKEN
 EXPO_TOKEN="$(cat "$TOKEN_FILE")"
 
+# === A CEL LETEZIK-E: a legutolso production build runtime-ja (acrobot 76243) ===
+#
+# Egy OTA csak azt a buildet eri el, aminek a runtime-ja UGYANAZ. Ha a helyben vart ertek nem egyezik a legutolso production
+# buildevel, a frissites egy nem letezo celkozonsegnek menne ki: NEMA hiba (a CLI zold, a telefon a beepitett kodot futtatja).
+# Ezert itt megallunk, kiadas ELOTT. Az android is mindig osszevetodik, ha kimegy (az olvashatatlan google-services.json fent megallit).
+# A BUILD-PROFIL PLATFORMONKENT MAS (acrobot 76252, merve): az android production build a `production-apk` profillal keszul
+# (eas.json: production-apk extends production, apk), a `production` profilon android build nincs, es a lista ures volna. A
+# preview mindket platformon `preview`. Felulirhato: ANDROID_BUILD_PROFILE.
+build_profile() {
+  if [ "$1" = "android" ] && [ "$VALTOZAT" = "production" ]; then
+    echo "${ANDROID_BUILD_PROFILE:-production-apk}"
+  else
+    echo "$VALTOZAT"
+  fi
+}
+# a kiadas koztes fajljai: futasonkent sajat mappa, ugyanazert, amiert a naplo
+FUTAS="$(mktemp -d "${TMPDIR:-/tmp}/mobil-ota.XXXXXX")" || { echo "MEGALLOK: nem tudok ideiglenes mappat letrehozni (${TMPDIR:-/tmp})." >&2; exit 1; }
+build_runtime() {
+  local platform="$1" out="$FUTAS/build-$1.json"
+  npx --yes eas-cli@24.8.0 build:list --platform "$platform" --buildProfile "$(build_profile "$platform")" --status finished \
+    --limit 1 --json --non-interactive >"$out" 2>/dev/null || return 1
+  /usr/bin/python3 "$HELPER" build "$platform" "$out"
+}
+CEL_HIBA=""
+if [ "$PLATFORM" != "android" ]; then
+  BUILD_IOS="$(build_runtime ios)"
+  echo "  legutolso $VALTOZAT build, ios runtime: ${BUILD_IOS:-(nem olvashato)}"
+  if [ -z "$BUILD_IOS" ] || [ "$BUILD_IOS" != "$IOS" ]; then CEL_HIBA="ios: build ${BUILD_IOS:-?}, kiadas ${IOS:-?}"; fi
+fi
+if [ "$PLATFORM" != "ios" ]; then
+  BUILD_AND="$(build_runtime android)"
+  echo "  legutolso $(build_profile android) build, android runtime: ${BUILD_AND:-(nem olvashato)}"
+  if [ -z "$BUILD_AND" ] || [ "$BUILD_AND" != "$AND" ]; then CEL_HIBA="${CEL_HIBA:+$CEL_HIBA; }android: build ${BUILD_AND:-?}, kiadas ${AND:-?}"; fi
+fi
+if [ -n "$CEL_HIBA" ]; then
+  echo
+  echo "MEGALLOK: a frissites runtime-ja NEM a legutolso $VALTOZAT builde ($CEL_HIBA)." >&2
+  echo "   Ez az OTA egyetlen telepitett telefont sem erne el. Uj nativ build kell (mobil-build.sh), vagy a node_modules/fej rossz." >&2
+  exit 7
+fi
+
 echo
 echo "=== KIADAS a(z) $AG_NEV agra, platform: $PLATFORM ==="
 # AZ `APP_VARIANT=` ELOTAG SZANDEKOSAN NINCS ITT. A szerver oldalon all
@@ -397,13 +478,39 @@ echo "=== KIADAS a(z) $AG_NEV agra, platform: $PLATFORM ==="
 # mondjak, tehat a kulonbseg nem latszik.
 #
 # HA EZ VALAHA VISSZAKERUL, elotte merd le: all-e meg a szerver oldalon.
+KIADAS_JSON="$FUTAS/update.json"
 npx --yes eas-cli@24.8.0 update \
   --branch "$AG_NEV" \
   --environment "$VALTOZAT" \
   --platform "$PLATFORM" \
   --message "$UZENET" \
-  --non-interactive
+  --non-interactive \
+  --json >"$KIADAS_JSON"
 allapot=$?
+cat "$KIADAS_JSON"
+
+# === KIADAS UTAN: A FRISSITES RUNTIME-JA A BUILDE-E (acrobot 76243) ===
+# A CLI-tol kapott (nem a helyben szamolt) runtime-ot vetjuk ossze a legutolso production buildevel. Eltereskor PIROS.
+UTANA_HIBA=""
+if [ "$allapot" -eq 0 ]; then
+  if [ "$PLATFORM" != "android" ]; then
+    KI_IOS="$(/usr/bin/python3 "$HELPER" update ios "$KIADAS_JSON")"
+    [ "$KI_IOS" = "$BUILD_IOS" ] || UTANA_HIBA="ios: kiadott ${KI_IOS:-?}, build ${BUILD_IOS:-?}"
+  fi
+  if [ "$PLATFORM" != "ios" ]; then
+    KI_AND="$(/usr/bin/python3 "$HELPER" update android "$KIADAS_JSON")"
+    [ "$KI_AND" = "$BUILD_AND" ] || UTANA_HIBA="${UTANA_HIBA:+$UTANA_HIBA; }android: kiadott ${KI_AND:-?}, build ${BUILD_AND:-?}"
+  fi
+  if [ -n "$UTANA_HIBA" ]; then
+    echo
+    echo "PIROS: a kiadott frissites runtime-ja NEM a legutolso $VALTOZAT builde ($UTANA_HIBA)." >&2
+    echo "   A telefonok NEM kapjak meg. Szolj acrobotnak; a javitas uj nativ build vagy egy helyes OTA." >&2
+    allapot=8
+  else
+    echo
+    echo "ZOLD: a kiadott frissites runtime-ja a legutolso $VALTOZAT builde (${KI_IOS:-}${KI_AND:+ / $KI_AND})."
+  fi
+fi
 
 echo
 echo "--- utana: VESD OSSZE ---"
