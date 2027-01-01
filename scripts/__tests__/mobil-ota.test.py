@@ -126,6 +126,40 @@ try:
           (0, True, [["--platform", "ios"], ["--platform", "android"]], True),
           (rc, "--platform all" in out, [c.split()[-2:] for c in calls], "OTA_PLATFORM=ios, majd OTA_PLATFORM=android" in out))
 
+    print("production `kiadas` is a REQUEST, not a command (B49): it writes the request file and prints the PR steps")
+    kerelem_log = os.path.join(T, "kerelem-hivas")
+    mod_dir = os.path.join(klon, "apps", "mobile", "release")
+    def kiadas(*args, **env):
+        if os.path.exists(kerelem_log): os.remove(kerelem_log)
+        rc, out, called = run(list(args), MOBIL_KLON=klon, KERELEM_LOG=kerelem_log, **env)
+        hivasok = [__import__("json").loads(l) for l in open(kerelem_log).read().splitlines()] if os.path.exists(kerelem_log) else []
+        return rc, out, called, hivasok
+    rc, out, called, hivasok = kiadas("kiadas", "javitas")
+    check("no request module in the clone: exit 5, nothing runs, no fall back to a direct publish", (5, False, True), (rc, called, "nincs a klonban" in out))
+    os.makedirs(mod_dir)
+    with open(os.path.join(mod_dir, "kerelem.mjs"), "w") as f:
+        f.write("import { appendFileSync } from 'node:fs'\nappendFileSync(process.env.KERELEM_LOG, JSON.stringify(process.argv.slice(2)) + '\\n')\n")
+    fajl = os.path.join(mod_dir, "kerelem.json")
+    rc, out, called, hivasok = kiadas("kiadas", "Jelenleti iv: javitas (#12)")
+    check("kiadas on production: exit 0, the module is called as `ir --tipus ota --uzenet <message> <file>`, npx is NOT called",
+          (0, [["ir", "--tipus", "ota", "--uzenet", "Jelenleti iv: javitas (#12)", fajl]], False),
+          (rc, hivasok, called))
+    check("the PR steps are printed, and it says this is NOT a release yet", True, "MEG NEM kiadas" in out and "git switch -c" in out)
+    nasty = "proba \" ; touch /tmp/pwn ; echo $(id) `x` \\ 'y"
+    rc, out, called, hivasok = kiadas("kiadas", nasty)
+    check("a message with quotes, $(...) and a backtick reaches the module as ONE argument, letter for letter",
+          [nasty], [h[4] for h in hivasok if h[:3] == ["ir", "--tipus", "ota"]])
+    rc, out, called, hivasok = kiadas("kiadas")
+    check("no message: exit 2, the module is not called", (2, []), (rc, hivasok))
+    rc, out, called, hivasok = kiadas("kiadas", "javitas", OTA_PLATFORM="ios")
+    check("a single-platform production request: exit 5, the module is not called", (5, []), (rc, hivasok))
+    rc, out, called, hivasok = kiadas("kiadas", "javitas", OTA_AG="orzo-meres")
+    check("another branch still stops at the guard (exit 5), the module is not called", (5, []), (rc, hivasok))
+    forras0 = open(SCRIPT, encoding="utf-8").read()
+    kerelem_ag = forras0.index('if [ "$MIT" = "kiadas" ] && [ "$AG_NEV" = "production" ]; then')
+    check("the request branch comes BEFORE the Expo token is read (a production request never touches the token)",
+          True, 0 < kerelem_ag < forras0.index('EXPO_TOKEN="$(cat "$TOKEN_FILE")"'))
+
     # the publishing call itself needs the Expo token, which the test cannot read: its shape is read from the source
     forras = open(SCRIPT, encoding="utf-8").read()
     hivas = forras[forras.index("npx --yes eas-cli@24.8.0 update \\\n  --branch"):]
