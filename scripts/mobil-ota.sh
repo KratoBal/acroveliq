@@ -115,6 +115,7 @@
 #   bash .../mobil-ota.sh kiadas "az uzenet"               <- valodi kiadas a production agra (2026-10-21 ota)
 #   OTA_AG=mas-ag bash .../mobil-ota.sh kiadas "uzenet"    <- NEM ad ki: kiirja Balazsnak a sort
 #   OTA_PLATFORM=ios bash .../mobil-ota.sh kiadas "uzenet" <- csak az iOS csomag (all | ios | android, alap: all)
+#   A szaraz mod semmit nem ad ki, de ha a node_modules nem a lockfile-e, az `npm ci` ott is lefut (a klon node_modules mappajat csereli).
 #
 # === A PLATFORM-VALASZTO, ES MIERT (kartya a9054f30, merve 2026-11-05) ===
 #
@@ -383,6 +384,15 @@ if [ "$PLATFORM" != "ios" ]; then
   fi
 fi
 
+# KIADAS ELOTT, NEM UTANA: google-services.json nelkul az android runtime-ot nincs mivel osszevetni, es az `eas update` is mas
+# bemenetbol szamolna. Utana mar keso: kint van (barracuda, 2027-01-01: a kimaradt osszevetes ZOLD-et irt).
+if [ "$MIT" = "kiadas" ] && [ "$PLATFORM" != "ios" ] && [ ! -r "${GOOGLE_SERVICES_JSON:-google-services.json}" ]; then
+  echo
+  echo "MEGALLOK: android is kimenne, de a google-services.json nem olvashato (${GOOGLE_SERVICES_JSON:-google-services.json})." >&2
+  echo "   Add meg a GOOGLE_SERVICES_JSON utvonalat, vagy add ki csak az iOS-t: OTA_PLATFORM=ios." >&2
+  exit 7
+fi
+
 if [ "$MIT" = "szaraz" ]; then
   echo
   echo "--- a parancs, ami KIADASKOR futna ---"
@@ -421,7 +431,7 @@ EXPO_TOKEN="$(cat "$TOKEN_FILE")"
 #
 # Egy OTA csak azt a buildet eri el, aminek a runtime-ja UGYANAZ. Ha a helyben vart ertek nem egyezik a legutolso production
 # buildevel, a frissites egy nem letezo celkozonsegnek menne ki: NEMA hiba (a CLI zold, a telefon a beepitett kodot futtatja).
-# Ezert itt megallunk, kiadas ELOTT. Az android erteket csak akkor vetjuk ossze, ha fent OSSZEVETHETO allt (google-services.json).
+# Ezert itt megallunk, kiadas ELOTT. Az android is mindig osszevetodik, ha kimegy (az olvashatatlan google-services.json fent megallit).
 # A BUILD-PROFIL PLATFORMONKENT MAS (acrobot 76252, merve): az android production build a `production-apk` profillal keszul
 # (eas.json: production-apk extends production, apk), a `production` profilon android build nincs, es a lista ures volna. A
 # preview mindket platformon `preview`. Felulirhato: ANDROID_BUILD_PROFILE.
@@ -446,7 +456,7 @@ if [ "$PLATFORM" != "android" ]; then
   echo "  legutolso $VALTOZAT build, ios runtime: ${BUILD_IOS:-(nem olvashato)}"
   if [ -z "$BUILD_IOS" ] || [ "$BUILD_IOS" != "$IOS" ]; then CEL_HIBA="ios: build ${BUILD_IOS:-?}, kiadas ${IOS:-?}"; fi
 fi
-if [ "$PLATFORM" != "ios" ] && [ -r "${GOOGLE_SERVICES_JSON:-google-services.json}" ]; then
+if [ "$PLATFORM" != "ios" ]; then
   BUILD_AND="$(build_runtime android)"
   echo "  legutolso $(build_profile android) build, android runtime: ${BUILD_AND:-(nem olvashato)}"
   if [ -z "$BUILD_AND" ] || [ "$BUILD_AND" != "$AND" ]; then CEL_HIBA="${CEL_HIBA:+$CEL_HIBA; }android: build ${BUILD_AND:-?}, kiadas ${AND:-?}"; fi
@@ -487,7 +497,7 @@ if [ "$allapot" -eq 0 ]; then
     KI_IOS="$(/usr/bin/python3 "$HELPER" update ios "$KIADAS_JSON")"
     [ "$KI_IOS" = "$BUILD_IOS" ] || UTANA_HIBA="ios: kiadott ${KI_IOS:-?}, build ${BUILD_IOS:-?}"
   fi
-  if [ "$PLATFORM" != "ios" ] && [ -n "${BUILD_AND:-}" ]; then
+  if [ "$PLATFORM" != "ios" ]; then
     KI_AND="$(/usr/bin/python3 "$HELPER" update android "$KIADAS_JSON")"
     [ "$KI_AND" = "$BUILD_AND" ] || UTANA_HIBA="${UTANA_HIBA:+$UTANA_HIBA; }android: kiadott ${KI_AND:-?}, build ${BUILD_AND:-?}"
   fi

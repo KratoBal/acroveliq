@@ -132,6 +132,21 @@ try:
           (0, True, [["--platform", "ios"], ["--platform", "android"]], True),
           (rc, "--platform all" in out, [c.split()[-2:] for c in calls], "OTA_PLATFORM=ios, majd OTA_PLATFORM=android" in out))
 
+    print("android is published only when it can be compared (google-services.json)")
+    secret = os.path.join(T, "google-services.json")
+    with open(secret, "w") as f:
+        f.write("{}")
+    # no message is passed, so a run that gets past the guard stops right after it (exit 2), before the token
+    for platform, file, want in [("android", "nincs.json", 7), ("all", "nincs.json", 7), ("ios", "nincs.json", 2),
+                                 ("android", secret, 2), ("all", secret, 2)]:
+        rc, out, _ = run(["kiadas"], MOBIL_KLON=klon, OTA_AG="preview", OTA_PLATFORM=platform,
+                         GOOGLE_SERVICES_JSON=file)
+        check("kiadas %s with %s google-services.json: exit %d" % (platform, "a" if file == secret else "no", want),
+              want, rc)
+    forras = open(SCRIPT, encoding="utf-8").read()
+    check("neither comparison skips android on its own", (False, False),
+          ('!= "ios" ] && [ -r ' in forras, '!= "ios" ] && [ -n "${BUILD_AND' in forras))
+
     # an install that is not the lockfile's, and an npm that fails: the log is a file of this run, not a fixed name
     with open(os.path.join(mobile, "node_modules", ".package-lock.json"), "w") as f:
         json.dump({"packages": {"node_modules/expo": {"version": "57.0.11"}}}, f)
