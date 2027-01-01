@@ -68,6 +68,11 @@
 # an APPROVE through after an ELTER). Missing: exit 1, the timeline verdict stands, and the way on is
 # a new packet from the developer. A CHANGES needs nothing: it only closes.
 #
+# A STACKED PR GETS NO MACHINE APPROVAL (task review-csomag-alap): the marker of a PR whose base is not main
+# carries a `base <ref>` line. The timeline verdict is recorded, but no root record and no GitHub review: the
+# approval is pinned to the head, not to the base, so it would survive a move of the base to main, where the
+# diff holds the parent's changes too. Exit 1, as for any missing root record.
+#
 # THE GITHUB REVIEW (b25-gepi-review, barracuda's route (b), acrobot 32880/32881): after the root record
 # an APPROVE also runs `sudo -n fleet-approve approve <repo> <pr> <task_id>` (the same sudo line as the
 # record, no profile change). That posts the machine account's APPROVE review pinned to the recorded
@@ -368,6 +373,11 @@ if [ "$V" = APPROVE ]; then
   FEJF="$FEJD/$SLUG-${PRREF_ROOT##*#}-$HEAD7.egyezik"
   if [ -L "$FEJD" ] || [ ! -d "$FEJD" ] || [ -L "$FEJF" ] || [ ! -f "$FEJF" ] || [ "$(stat -c %u "$FEJF")" != "$(id -u)" ]; then
     echo "FAIL: az idovonalon rogzitve, de a fej diffjenek egyezese nincs meg ehhez a fejhez ($FEJF): futtasd a review-olvas.sh --fej $C hivast; ha ELTER-t ad, a fejlesztotol uj csomag kell" >&2
+    exit 1
+  fi
+  ALAP="$(sed -n 's/^base //p' "$FEJF" | head -n1)"
+  if [ -n "$ALAP" ]; then
+    echo "FAIL: az idovonalon rogzitve, de a PR alapja $ALAP, nem main: root rekord es GitHub-review erre nem keszul. Ha a szulo PR beolvadt es az alap main, a fejlesztotol uj csomag kell, arra uj itelet." >&2
     exit 1
   fi
 fi

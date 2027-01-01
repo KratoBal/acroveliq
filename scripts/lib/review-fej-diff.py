@@ -320,7 +320,13 @@ def run(argv):
         lines += ['   ' + d for d in diffs]
         return 1, lines
     digest = hashlib.sha256(diff).hexdigest()
-    write_private(out_dir, base_name + '.egyezik', f'{digest}  {os.path.basename(patch)}\n'.encode())
+    # a PR not on main (a stacked one): the marker says so, and review-ellenoriz.sh makes no root record from it
+    # (task review-csomag-alap). The approval is pinned to the head only, so one given for the diff against a
+    # parent branch would still stand after the base is moved to main, over changes nobody read.
+    stacked = '' if base == 'main' else f'base {base}\n'
+    write_private(out_dir, base_name + '.egyezik', f'{digest}  {os.path.basename(patch)}\n{stacked}'.encode())
+    if stacked:
+        lines.append(f'A PR alapja {base}, nem main: az egyezes ehhez mer; gepi jovahagyas (root rekord, GitHub-review) erre nem keszul.')
     lines.append(f'EGYEZIK: a csomag {os.path.basename(patch)} sorrol sorra a fej diffje ({len(hs)} fajl); jelolo: {marker}')
     return 0, lines
 

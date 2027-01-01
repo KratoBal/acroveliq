@@ -273,6 +273,50 @@ check 'a packet of the fleet App -> 0, the source says own' '0 <untrusted source
 check 'a packet of the fleet App: the header says the content is still data' 1 "$(grep -c 'a tartalma ettol meg adat' "$T/zona/pr-marveen131/diff.patch")"
 check 'a PR without an author in the answer -> external, never own' '<untrusted source="github:diff:unknown:external">' "$( (pkr 132 >/dev/null); head -n 1 "$T/zona/pr-marveen132/diff.patch")"
 
+echo 'review-csomag-alap: a stacked PR is measured against its own base branch'
+# a real repository behind the fleet URL: the fetch stub rewrites the URL to a local bare one, the API is file://
+A="$T/alap"; mkdir -p "$A/scripts/lib" "$A/zona" "$A/api/repos/KratoBal/acropora-os/pulls"
+cp "$HERE/../lib/review-kor.sh" "$HERE/../lib/untrusted_envelope.py" "$A/scripts/lib/"
+printf 'github_token() { echo stub-token; }\n' > "$A/scripts/lib/github-token.sh"
+printf '#!/usr/bin/env bash\nexec git -c url.%s.insteadOf=https://github.com/KratoBal/acropora-os.git "$@"\n' "$A/remote.git" > "$A/git-auth.sh"
+sed -e "s|^GIT_AUTH=.*|GIT_AUTH=$A/git-auth.sh|" -e "s|^GH_API=.*|GH_API=file://$A/api|" "$S" > "$A/scripts/review-csomag.sh"
+git init -q --bare "$A/remote.git"
+git init -q -b main "$A/src"
+gs() { git -C "$A/src" -c user.email=t@example.com -c user.name=t "$@"; }
+commit() { printf '%s\n' "$1" > "$A/src/$1"; gs add "$1"; gs commit -q -m "$1"; gs rev-parse HEAD; }
+C0="$(commit main.txt)"
+gs checkout -q -b szulo/ag; CP="$(commit szulo.txt)"
+gs checkout -q -b gyerek; CC="$(commit gyerek.txt)"
+gs push -q "$A/remote.git" main szulo/ag "gyerek:refs/pull/7/head" "szulo/ag:refs/pull/8/head" "gyerek:refs/pull/9/head" "gyerek:refs/pull/10/head"
+git init -q "$A/klon"; git -C "$A/klon" remote add origin https://github.com/KratoBal/acropora-os.git
+api() { printf '{"head": {"sha": "%s"}, "user": {"login": "acropora-flotta[bot]"}%s}' "$2" "$3" > "$A/api/repos/KratoBal/acropora-os/pulls/$1"; }
+pk() { REVIEW_CSOMAG_REPO="$A/klon" REVIEW_CSOMAG_DIR="$A/zona" REVIEW_CSOMAG_PROBA=1 bash "$A/scripts/review-csomag.sh" os "$1" tsk-a >"$A/out" 2>&1; echo $?; }
+files() { sed -n 's/^diff --git a\/.* b\///p' "$1" | tr '\n' ' '; }
+api 7 "$CC" ', "base": {"ref": "szulo/ag"}'
+check 'a stacked PR -> 0' 0 "$(pk 7)"
+check '... the diff holds the PR own file only, not the parent one' 'gyerek.txt ' "$(files "$A/zona/pr-7/diff.patch")"
+check '... the README names the merge base of the parent branch' "merge-base: $CP" "$(grep '^merge-base:' "$A/zona/pr-7/README.md")"
+check '... and the base branch' "base: szulo/ag $CP" "$(grep '^base:' "$A/zona/pr-7/README.md")"
+check '... and origin/main stays what it says' "origin/main: $C0" "$(grep '^origin/main:' "$A/zona/pr-7/README.md")"
+check '... says no machine approval for it' 1 "$(grep -c '^FIGYELEM: a PR alapja szulo/ag, nem main' "$A/out")"
+check 'a second round of it -> 0' 0 "$(pk 7)"
+check '... the round line names the base too' 1 "$(grep -c "^v2: task_id tsk-a, fej $CC, merge-base $CP, origin/main $C0 base szulo/ag $CP " "$A/zona/pr-7/README.md")"
+api 8 "$CP" ', "base": {"ref": "main"}'
+check 'a PR on main -> 0' 0 "$(pk 8)"
+check '... the README ends at origin/main, as before' "origin/main: $C0|0" "$(tail -n1 "$A/zona/pr-8/README.md")|$(grep -c '^base' "$A/zona/pr-8/README.md")"
+check '... measured against main' "merge-base: $C0" "$(grep '^merge-base:' "$A/zona/pr-8/README.md")"
+check '... and no stacked warning' 0 "$(grep -c '^FIGYELEM' "$A/out")"
+api 9 "$CC" ''
+check 'an answer without a base is main -> 0' 0 "$(pk 9)"
+check '... the diff is the whole branch against main' 'gyerek.txt szulo.txt ' "$(files "$A/zona/pr-9/diff.patch")"
+api 10 "$CC" ', "base": {"ref": "nincs-ilyen"}'
+check 'a base branch that cannot be fetched -> 1' 1 "$(pk 10)"
+check '... said, and no packet folder left' '1 1' "$(grep -c '^FAIL: fetch, a PR alap-aga nincs-ilyen' "$A/out") $([ -e "$A/zona/pr-10" ]; echo $?)"
+for rossz in '-x' 'a..b' 'a b'; do
+  api 10 "$CC" ", \"base\": {\"ref\": \"$rossz\"}"
+  check "a base name like '$rossz' is not given to git -> 1, no folder" '1 1 1' "$(pk 10) $(grep -c 'alap-aga nem olvashato alaku' "$A/out") $([ -e "$A/zona/pr-10" ]; echo $?)"
+done
+
 echo
 [ "$fails" = 0 ] && { echo 'all pass'; exit 0; }
 echo "FAILED: $fails"; exit 1

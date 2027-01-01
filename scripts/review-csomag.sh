@@ -6,6 +6,10 @@
 #      repoja, KratoBal/acroveliq, 2026-10-15 elott KratoBal/marveen) vagy pr-ai<PR> (KratoBal/acropora-ai-agent), vagy pr-cap<PR> (KratoBal/caparium-napplo), vagy pr-barka<PR> (KratoBal/Barka), vagy pr-live<PR> (KratoBal/acropora-live): diff.patch + README.md
 #      (pr: owner/repo#N, task_id, fej, merge-base, origin/main). Ha a mappa mar letezik, diff-vN.patch-et ir,
 #      a kovetkezo szabad N-nel, a README-hez egy sort fuz.
+#   A diff a PR SAJAT alap-agahoz mer (task review-csomag-alap, acrobot 88730): egymasra epulo PR-nal a main-hez
+#   meres a szulo PR fajljait is a csomagba tette, es a review-fej-diff.py (ami a PR alapjahoz mer) ELTER-t adott
+#   ra (#3876). Nem main alapnal a README egy `base: <ag> <sha>` sort (a kesobbi koroknel `base <ag> <sha>` reszt)
+#   is kap; main alapnal a csomag valtozatlan.
 #   Ha a pr-<N> mappa egy MASIK csomagoloe (atvett PR, kartya efdce058), a kor egy sajat testver-mappaba
 #   kerul: pr-<N>.r<K>, ahol K a PR kovetkezo kore az osszes mappaja felett (scripts/lib/review-kor.sh).
 #   A task_id KOTELEZO (TC-Lite L4): barracuda a verdict esemenyt erre irja, es eddig
@@ -242,11 +246,28 @@ except Exception:
 print(sha)
 # B44: the author of the PR (a login or empty) is the second line; the first line stays the head the checks below compare
 print(((pr.get("user") or {}).get("login") or "").replace(chr(10), " ")[:80])
+# the base branch of the PR (or empty) is the third line: the diff of a stacked PR is measured against it
+print(str((pr.get("base") or {}).get("ref") or "").replace(chr(10), " ")[:200])
 ')"
-  PR_AUTHOR="${API_HEAD#*$'\n'}"; [ "$PR_AUTHOR" = "$API_HEAD" ] && PR_AUTHOR=""
+  PR_AUTHOR="" BASE_REF=""
+  if [[ "$API_HEAD" == *$'\n'* ]]; then PR_AUTHOR="${API_HEAD#*$'\n'}"; fi
+  if [[ "$PR_AUTHOR" == *$'\n'* ]]; then BASE_REF="${PR_AUTHOR#*$'\n'}"; PR_AUTHOR="${PR_AUTHOR%%$'\n'*}"; fi
   API_HEAD="${API_HEAD%%$'\n'*}"
   if ! [[ "$API_HEAD" =~ ^[0-9a-f]{40}$ ]]; then
     echo "FAIL: a PR fejet nem tudom ellenorizni: az API nem adott head.sha-t ($SLUG#$PR)" >&2; return 2
+  fi
+  # A STACKED PR: the merge base is with ITS base branch, not with main. An answer without a base is main, as
+  # before: at worst the packet holds more than the PR's diff, and review-fej-diff.py refuses that.
+  BASE_SHA=""
+  if [ -n "$BASE_REF" ] && [ "$BASE_REF" != main ]; then
+    if ! [[ "$BASE_REF" =~ ^[A-Za-z0-9_][A-Za-z0-9._/-]{0,199}$ ]] || [[ "$BASE_REF" == *..* ]]; then
+      echo "FAIL: a PR alap-aga nem olvashato alaku ($SLUG#$PR): nem csomagolok" >&2; return 2
+    fi
+    if ! ferr=$(bash "$GIT_AUTH" fetch origin "+refs/heads/$BASE_REF:refs/remotes/origin/$BASE_REF" 2>&1 >/dev/null); then
+      echo "FAIL: fetch, a PR alap-aga $BASE_REF ($REPO): $ferr" >&2; return 2
+    fi
+    BASE_SHA=$(git rev-parse --verify -q "refs/remotes/origin/$BASE_REF") && B=$(git merge-base "$BASE_SHA" "$H") \
+      || { echo "FAIL: a PR alap-agahoz ($BASE_REF) nincs merge-base" >&2; return 2; }
   fi
   return 0
 }
@@ -270,6 +291,9 @@ while :; do
   echo "varok: a PR feje meg nem a vart ($kor/$PROBA; letoltve ${H:0:12}, API ${API_HEAD:0:12}${VART:+, vart ${VART:0:12}})" >&2
   sleep "$VAR"; kor=$((kor + 1))
 done
+# empty for a PR on main: the README is then what it always was
+ALAP_SOR="" ALAP_RESZ=""
+if [ -n "$BASE_SHA" ]; then ALAP_SOR="base: $BASE_REF $BASE_SHA"$'\n'; ALAP_RESZ="base $BASE_REF $BASE_SHA "; fi
 if [ "$ATVETEL" = 1 ]; then
   # the round number is the PR's next over every folder; mkdir refuses an existing name, so a round taken
   # by someone else in the meantime is not written over
@@ -277,16 +301,16 @@ if [ "$ATVETEL" = 1 ]; then
   DK="$D.r$n"
   mkdir -m 755 "$DK" || { echo "FAIL: $DK nem hozhato letre (kozben letrejott?)" >&2; exit 1; }
   OUT="$DK/diff-v$n.patch"
-  printf "%s PR %s %s. kor, atvett csomag (az elso korok: %s, %s) %s\npr: %s\nv%s: task_id %s, fej %s, merge-base %s, origin/main %s %s\n" \
-    "$1" "$PR" "$n" "${D##*/}" "$ELSO" "$LABEL" "$PRREF" "$n" "$TASK" "$H" "$B" "$M" "$LABEL" > "$DK/README.md"
+  printf "%s PR %s %s. kor, atvett csomag (az elso korok: %s, %s) %s\npr: %s\nv%s: task_id %s, fej %s, merge-base %s, origin/main %s %s%s\n" \
+    "$1" "$PR" "$n" "${D##*/}" "$ELSO" "$LABEL" "$PRREF" "$n" "$TASK" "$H" "$B" "$M" "$ALAP_RESZ" "$LABEL" > "$DK/README.md"
 elif [ -e "$D/diff.patch" ]; then
   # the next round over every folder: a sibling (a takeover's round) holds its number too
   n="$(kor_kovetkezo "$ZONA" "${PFX}${PR}")"
   OUT="$D/diff-v$n.patch"
-  printf "v%s: task_id %s, fej %s, merge-base %s, origin/main %s %s\n" "$n" "$TASK" "$H" "$B" "$M" "$LABEL" >> "$D/README.md"
+  printf "v%s: task_id %s, fej %s, merge-base %s, origin/main %s %s%s\n" "$n" "$TASK" "$H" "$B" "$M" "$ALAP_RESZ" "$LABEL" >> "$D/README.md"
 else
   OUT="$D/diff.patch"
-  printf "%s PR %s %s\npr: %s\ntask_id: %s\nfej: %s\nmerge-base: %s\norigin/main: %s\n" "$1" "$PR" "$LABEL" "$PRREF" "$TASK" "$H" "$B" "$M" > "$D/README.md"
+  printf "%s PR %s %s\npr: %s\ntask_id: %s\nfej: %s\nmerge-base: %s\norigin/main: %s\n%s" "$1" "$PR" "$LABEL" "$PRREF" "$TASK" "$H" "$B" "$M" "$ALAP_SOR" > "$D/README.md"
 fi
 # --full-index: a binary file's content is its blob ids, and review-fej-diff.py accepts only full, 40 hex ids
 # B44 (task b44-github-boritek): the diff is the PR author's text, and the repositories are public. The frame (header lines before
@@ -296,3 +320,4 @@ ENVELOPE_LIB="$HERE/lib/untrusted_envelope.py"
 { python3 "$ENVELOPE_LIB" diff-head "$PR_AUTHOR" && git diff --full-index "$B" "$H" && python3 "$ENVELOPE_LIB" diff-foot; } > "$OUT" \
   || { echo "FAIL: a diff nem irhato ($OUT)" >&2; rm -f "$OUT"; exit 1; }
 echo "$OUT ($(git diff --shortstat "$B" "$H"))"
+[ -z "$BASE_SHA" ] || echo "FIGYELEM: a PR alapja $BASE_REF, nem main: a diff ahhoz mer. A gepi jovahagyas (root rekord, GitHub-review) csak main alapu PR-re keszul: a main-re allitas utan uj csomag es uj itelet kell."
