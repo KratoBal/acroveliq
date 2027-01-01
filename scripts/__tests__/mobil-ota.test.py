@@ -13,7 +13,7 @@
 #   - `kiadas` on preview with any environment but preview going on (the pair rule);
 #   - the platform selector (card a9054f30): an unknown OTA_PLATFORM going on, the chosen platform missing from
 #     the printed line, the dry-run command or the publishing call, or the other platform's fingerprint computed.
-import os, shlex, shutil, subprocess, sys, tempfile
+import json, os, shlex, shutil, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPT = os.path.join(HERE, "..", "mobil-ota.sh")
@@ -98,9 +98,15 @@ try:
 
     # a clone the script accepts: its head is origin/main, the tree is clean, apps/mobile exists
     klon = os.path.join(T, "klon")
-    os.makedirs(os.path.join(klon, "apps", "mobile"))
+    mobile = os.path.join(klon, "apps", "mobile")
+    os.makedirs(os.path.join(mobile, "node_modules"))
+    # an install that matches its lockfile, so the script's own check lets the run go on (acrobot 76243)
+    lock = {"packages": {"node_modules/expo": {"version": "58.1.1"}}}
+    for file in ("package-lock.json", os.path.join("node_modules", ".package-lock.json")):
+        with open(os.path.join(mobile, file), "w") as f:
+            json.dump(lock, f)
     g = lambda *a: subprocess.run(["git", "-C", klon, *a], check=True, capture_output=True)
-    g("init", "-q"); g("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x")
+    g("init", "-q"); g("add", "-f", "."); g("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "x")
     g("update-ref", "refs/remotes/origin/main", "HEAD")
 
     def dry(platform=None):
