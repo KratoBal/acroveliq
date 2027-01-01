@@ -20,6 +20,9 @@ A BOLTI BEVALTAS a UNAS-egyenlegbol (e295215d, task t-20261203-bevaltas-diverged
   - van nyitott sor (visszairasra var, vagy eladas nelkuli levonas), ami egy oranal regebben mozdult: az utemezo 15 perc utan
     nyul hozza, ennyi utan a vevo pontja beragadt.
   Egy regebbi OS valaszaban nincs `redemptions`: az nem hiba, a resz kimarad.
+A BOLTI VISSZAVETELLEL VISSZAJARO PONT (3b24c63d; a `returnCredits` szakasz, ha az OS adja): a webshop fokonyvebe megy, mi tartozunk vele.
+  - van ELTERES (byState.DIVERGED, ablak nelkul): az eladas szama es az ok; amig ember nem dont, a vevo nem kapta meg a pontjat;
+  - van PENDING sor, ami egy oranal regebbi: az utemezo ennyi ido alatt tobbszor probalta.
 A valasz olvashatatlansaga (bejelentkezes, HTTP, JSON, vagy egy 200-as valasz, aminek nincs switches, accruals es reversals
 objektuma) is RIASZT, kulon kilepesi koddal: egy figyelo ne mondjon OK-t olyasmire, amit nem tudott elolvasni.
 
@@ -92,6 +95,18 @@ def itelet(summary, now):
         stuck = int(ages.get('under24h') or 0) + int(ages.get('over24h') or 0)
         if stuck:
             alerts.append(f'beragadt bevaltas {stuck}, egy oranal regebben nyitott')
+    credits = summary.get('returnCredits')
+    if isinstance(credits, dict):
+        # points WE owe the customer: no window, it alerts until a person decides, and the list (at most 50) only names some of them
+        unresolved = int((credits.get('byState') or {}).get('DIVERGED') or 0)
+        if unresolved:
+            rows = ', '.join(f"{' '.join(str(row.get('orderNumber')).split())} {' '.join(str(row.get('reason')).split())}"
+                             for row in (credits.get('diverged') or [])[:5])
+            alerts.append(f'visszavetel pontja nem ment vissza {unresolved}: {rows or "nincs megnevezve"}')
+        ages = credits.get('pendingByAge') or {}
+        stuck = int(ages.get('under24h') or 0) + int(ages.get('over24h') or 0)
+        if stuck:
+            alerts.append(f'beragadt PENDING (visszavetel pontja) {stuck}, egy oranal regebbi')
     switches = summary.get('switches') or {}
     if switches.get('enabled') and not switches.get('write'):
         reason = 'nincs jovahagyas' if not switches.get('approvalSet') else 'az iras ki van kapcsolva'
