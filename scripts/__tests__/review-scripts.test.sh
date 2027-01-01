@@ -598,6 +598,23 @@ check 'the output folder is a symlink -> 1, nothing written there' '1 0' "$(olvf
 rm "$T/home/.review-fej"
 check 'without --fej nothing is asked of GitHub' "0|$(wc -l < "$T/api/requests")" "$(olv marveen70)|$(wc -l < "$T/api/requests")"
 
+echo 'a stacked PR: its own diff matches, but no machine approval is made from it (review-csomag-alap)'
+printf '{"head": {"sha": "%s"}, "base": {"ref": "szulo/ag"}}' "$HA" > "$T/api/pulls-70.json"
+cp "$Z/pr-marveen70/diff.patch" "$T/api/compare-$HA.diff"
+stk() { HOME="$T/home4" bash "$T/olv.sh" --fej marveen70 >"$T/out" 2>&1; echo $?; }
+check 'the packet against the parent branch is the head diff -> 0' 0 "$(stk)"
+check '... the marker names the base' 'base szulo/ag' "$(sed -n 2p "$FJ")"
+check '... and the reviewer is told' 1 "$(grep -c '^A PR alapja szulo/ag, nem main' "$T/out")"
+r="$(roots)"; n="$(events)"
+check 'an APPROVE on it -> 1' 1 "$(ell4 marveen70 tsk-a APPROVE)"
+check '... says why' 1 "$(grep -c '^FAIL: az idovonalon rogzitve, de a PR alapja szulo/ag, nem main' "$T/out")"
+check '... the timeline verdict written, no root record' "$((n + 1))|$r" "$(events)|$(roots)"
+check 'a CHANGES on it is root-recorded as ever' "0|$((r + 1))" "$(ell4 marveen70 tsk-a CHANGES)|$(roots)"
+pull 70 "$HA"
+r="$(roots)"
+check 'the base back on main: a new match leaves no base line' "0|" "$(stk)|$(sed -n 2p "$FJ")"
+check '... and the APPROVE is root-recorded' "0|$((r + 1))" "$(ell4 marveen70 tsk-a APPROVE)|$(roots)"
+
 # a binary file in the head: the full blob ids decide (review-fej-binary). Its own python suite, run from here so
 # the CI runs it (the workflow list is not ours to change: the GitHub App may not write workflow files).
 check 'review-fej-diff on binary files: only full, 40 hex blob ids that match' 0 \
