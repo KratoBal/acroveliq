@@ -279,8 +279,10 @@ if ! /usr/bin/python3 "$HELPER" telepites . >/dev/null; then
   echo
   echo "A node_modules NEM a lockfile-e: $(/usr/bin/python3 "$HELPER" telepites . | head -c 300)"
   echo "   friss telepites (npm ci), mielott barmit szamolnank vagy kiadnank..."
-  if ! npm ci --no-audit --no-fund >/tmp/mobil-ota-npm-ci.log 2>&1; then
-    echo "MEGALLOK: az npm ci elbukott (/tmp/mobil-ota-npm-ci.log)." >&2
+  # futasonkent sajat fajl: egy rogzitett nev a /tmp-ben az elso felhasznaloe marad, a masik nem tud bele irni (acrobot 88597)
+  NPM_NAPLO="$(mktemp "${TMPDIR:-/tmp}/mobil-ota-npm-ci.XXXXXX")" || { echo "MEGALLOK: nem tudok naplofajlt letrehozni (${TMPDIR:-/tmp})." >&2; exit 6; }
+  if ! npm ci --no-audit --no-fund >"$NPM_NAPLO" 2>&1; then
+    echo "MEGALLOK: az npm ci elbukott ($NPM_NAPLO)." >&2
     exit 6
   fi
   if ! /usr/bin/python3 "$HELPER" telepites . >/dev/null; then
@@ -430,8 +432,10 @@ build_profile() {
     echo "$VALTOZAT"
   fi
 }
+# a kiadas koztes fajljai: futasonkent sajat mappa, ugyanazert, amiert a naplo
+FUTAS="$(mktemp -d "${TMPDIR:-/tmp}/mobil-ota.XXXXXX")" || { echo "MEGALLOK: nem tudok ideiglenes mappat letrehozni (${TMPDIR:-/tmp})." >&2; exit 1; }
 build_runtime() {
-  local platform="$1" out="/tmp/mobil-ota-build-$1.json"
+  local platform="$1" out="$FUTAS/build-$1.json"
   npx --yes eas-cli@24.8.0 build:list --platform "$platform" --buildProfile "$(build_profile "$platform")" --status finished \
     --limit 1 --json --non-interactive >"$out" 2>/dev/null || return 1
   /usr/bin/python3 "$HELPER" build "$platform" "$out"
@@ -464,7 +468,7 @@ echo "=== KIADAS a(z) $AG_NEV agra, platform: $PLATFORM ==="
 # mondjak, tehat a kulonbseg nem latszik.
 #
 # HA EZ VALAHA VISSZAKERUL, elotte merd le: all-e meg a szerver oldalon.
-KIADAS_JSON="/tmp/mobil-ota-update-$$.json"
+KIADAS_JSON="$FUTAS/update.json"
 npx --yes eas-cli@24.8.0 update \
   --branch "$AG_NEV" \
   --environment "$VALTOZAT" \

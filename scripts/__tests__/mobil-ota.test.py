@@ -13,7 +13,7 @@
 #   - `kiadas` on preview with any environment but preview going on (the pair rule);
 #   - the platform selector (card a9054f30): an unknown OTA_PLATFORM going on, the chosen platform missing from
 #     the printed line, the dry-run command or the publishing call, or the other platform's fingerprint computed.
-import json, os, shlex, shutil, subprocess, sys, tempfile
+import json, os, re, shlex, shutil, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPT = os.path.join(HERE, "..", "mobil-ota.sh")
@@ -131,6 +131,46 @@ try:
     check("dry run, default: --platform all, both fingerprints (today's behaviour), and the OOM hint",
           (0, True, [["--platform", "ios"], ["--platform", "android"]], True),
           (rc, "--platform all" in out, [c.split()[-2:] for c in calls], "OTA_PLATFORM=ios, majd OTA_PLATFORM=android" in out))
+
+    # an install that is not the lockfile's, and an npm that fails: the log is a file of this run, not a fixed name
+    with open(os.path.join(mobile, "node_modules", ".package-lock.json"), "w") as f:
+        json.dump({"packages": {"node_modules/expo": {"version": "57.0.11"}}}, f)
+    g("add", "-f", "."); g("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "stale")
+    g("update-ref", "refs/remotes/origin/main", "HEAD")
+    with open(os.path.join(stub, "npm"), "w") as f:
+        f.write("#!/usr/bin/env bash\necho npm-hiba-szovege\nexit 1\n")
+    os.chmod(os.path.join(stub, "npm"), 0o755)
+    ideiglenes = os.path.join(T, "ideiglenes"); os.makedirs(ideiglenes)
+    naplok = []
+    for _ in range(2):
+        rc, out, _called = run([], MOBIL_KLON=klon, TMPDIR=ideiglenes)
+        found = re.search(r"npm ci elbukott \((.+?)\)\.", out)
+        naplok.append((rc, found.group(1) if found else None))
+    check("a failing npm ci stops with exit 6 and names its log", [6, 6], [rc for rc, _p in naplok])
+    utak = [p for _rc, p in naplok if p]
+    check("each run has its own log under TMPDIR, holding npm's output",
+          (2, True, ["npm-hiba-szovege\n"] * 2),
+          (len(set(utak)), all(os.path.dirname(p) == ideiglenes for p in utak),
+           [open(p).read() for p in utak if os.path.exists(p)]))
+    check("no fixed file name under /tmp is left in the script", None,
+          re.search(r"/tmp/mobil-ota", open(SCRIPT, encoding="utf-8").read()))
+
+    print("the helper reads the runtime out of what eas prints")
+    helper = os.path.join(HERE, "..", "mobil-ota-runtime.py")
+    def helper_says(mit, platform, data):
+        path = os.path.join(T, "eas.json")
+        with open(path, "w") as f:
+            json.dump(data, f)
+        r = subprocess.run([sys.executable, "-B", helper, mit, platform, path], capture_output=True, text=True)
+        return r.returncode, r.stdout.strip()
+    check("build list: runtimeVersion, and runtime.version",
+          [(0, "aaa"), (0, "bbb")],
+          [helper_says("build", "ios", [{"platform": "IOS", "runtimeVersion": "aaa"}]),
+           helper_says("build", "android", [{"platform": "ANDROID", "runtime": {"version": "bbb"}}])])
+    check("update: the platform's own entry, and nothing for a missing one",
+          [(0, "ccc"), (1, "")],
+          [helper_says("update", "ios", [{"platform": "ios", "runtimeVersion": "ccc"}]),
+           helper_says("update", "android", [{"platform": "ios", "runtimeVersion": "ccc"}])])
 
     # the publishing call itself needs the Expo token, which the test cannot read: its shape is read from the source
     forras = open(SCRIPT, encoding="utf-8").read()
