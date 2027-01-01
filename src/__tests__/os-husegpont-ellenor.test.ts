@@ -110,6 +110,25 @@ describe('the verdict', () => {
     expect(young.code).toBe(0)
   })
 
+  // the points of a till return go back to the shop's ledger (card 3b24c63d): a stopped one is a debt to the customer
+  it('a return whose points did not get back alerts until a person decides, and so does one waiting for over an hour', () => {
+    const credits = (over: Record<string, unknown> = {}) => summary({
+      returnCredits: { byState: { DONE: 4, RESOLVED: 1, PENDING: 1 }, pendingByAge: { under15m: 0, under1h: 1, under24h: 0, over24h: 0 }, diverged: [], ...over },
+    })
+    expect(judge(credits()).code).toBe(0)
+    const old = { orderNumber: 'POS-7', reason: 'GAVE_UP', updatedAt: ago(60 * 24 * 30) }
+    const stopped = judge(credits({ byState: { DIVERGED: 2 }, diverged: [old, { ...old, orderNumber: 'POS-8', reason: 'NO_CUSTOMER' }] }))
+    expect(stopped.code).toBe(1)
+    expect(stopped.out).toBe('RIASZT husegpont: visszavetel pontja nem ment vissza 2: POS-7 GAVE_UP, POS-8 NO_CUSTOMER')
+    // the count alone is enough
+    expect(judge(credits({ byState: { DIVERGED: 1 } })).out).toBe('RIASZT husegpont: visszavetel pontja nem ment vissza 1: nincs megnevezve')
+    for (const ages of [{ under24h: 1 }, { over24h: 1 }]) {
+      const waiting = judge(credits({ pendingByAge: ages }))
+      expect(waiting.code).toBe(1)
+      expect(waiting.out).toBe('RIASZT husegpont: beragadt PENDING (visszavetel pontja) 1, egy oranal regebbi')
+    }
+  })
+
   it('a DIVERGED row of the last 26 hours alerts with the sale\'s number; an older one does not', () => {
     const fresh = judge(summary({
       accruals: ledger({
