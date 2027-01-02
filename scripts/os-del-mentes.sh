@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# ANSWERS: Megvan-e ma az eles OS adatbazis DELI mentese az eles gepen ES a masolata a stage gepen?
+# ANSWERS: Megvan-e ma az eles OS es az eles bolt adatbazisanak DELI mentese az eles gepen ES a masolata a stage gepen?
 #
 # os-del-mentes.sh futtat     the day's SECOND OS point (cron 13:00 through mentes-cron.sh osdel)
 # os-del-mentes.sh ellenoriz  the guard (cron 13:50): red when today's midday point is missing
+# os-del-mentes.sh futtat bolt | ellenoriz bolt   the same for the shop's database (cron 13:20 and 13:55, kind `boltdel`)
 #
 # WHY (D12, Balazs 2026-12-06 20:15:59 UTC, Eldontendo thread msg 1579229942971900056; card 31f77220,
 # B37 section 4, level 1): OS RPO 12 hours instead of 24. The morning point is the 03:30 daily backup
@@ -11,6 +12,9 @@
 # tavoli/ copy, which keeps it only when its sha256 is the source's. No host change, no new secret: the root
 # timer acropora-postgres-backup (03:06) and the NAS are untouched, and the 14-day retention is the gate's
 # backup-prune (it counts *-del.dump as a dump).
+#
+# THE SHOP TOO (opening sheet, H3; 2027-01-02): one point a day would lose a day of orders. Same path, same rules, the
+# gate already lists its database; only the name, the kind in the log and the words of the alert differ.
 #
 # It runs from cron, not from an agent session, for the reason in mentes-cron.sh: a backup must not depend
 # on a running, credited agent.
@@ -33,10 +37,12 @@ HERE=$(dirname "$(readlink -f "$0")")
 ROOT=$(dirname "$HERE")
 ELES_GEP=fleet@162.55.216.28
 STAGE_GEP=fleet@100.88.199.87
-# the OS database as the gate lists it (DUMP_TARGETS on acropora-prod-01)
-OS_KEY=iwm34jaqp9xmwb72qkrqkwhy
-OS_DB=acropora
-OS_USER=acropora
+# the database as the gate lists it (DUMP_TARGETS on acropora-prod-01); KIND is its name in mentes-cron.sh and in the log
+case "${2:-os}" in
+  os)   KEY=iwm34jaqp9xmwb72qkrqkwhy; DB=acropora; DB_USER=acropora; KIND=osdel; NEV="Az OS adatbázis déli mentése (D12, RPO 12 óra)" ;;
+  bolt) KEY=xdfswedgxuehokvymhjotpfs; DB=medusa; DB_USER=postgres; KIND=boltdel; NEV="Az éles bolt adatbázisának déli mentése" ;;
+  *) echo "hasznalat: os-del-mentes.sh futtat|ellenoriz [os|bolt]" >&2; exit 2 ;;
+esac
 SSH_KEY=/home/marveen/.ssh/id_ed25519_acropora_monitor
 SSH_PIN=(-o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$HERE/host/known_hosts" -o GlobalKnownHostsFile=/dev/null -o HostKeyAlgorithms=ssh-ed25519 -o BatchMode=yes -o ConnectTimeout=15)
 LOG="${OS_DEL_LOG:-$ROOT/store/backup-work/mentes-cron.log}"
@@ -52,25 +58,25 @@ free_gib() { awk '$NF == "/" { printf "%.1f", $4 / 1048576; f = 1 } END { if (!f
 
 futtat() {
   echo "== 1/3  Deli dump az eles gepen ($DAY-del.dump)"
-  eles backup-db "$OS_KEY" "$OS_DB" "$OS_USER" del > "$WORK/db.txt" 2> "$WORK/db.err" \
+  eles backup-db "$KEY" "$DB" "$DB_USER" del > "$WORK/db.txt" 2> "$WORK/db.err" \
     || fail "a backup-db del nem sikerult: $(head -c 300 "$WORK/db.err")"
   read -r db_name db_bytes db_toc < "$WORK/db.txt"
-  [ "$db_name" = "$OS_DB" ] && [[ "${db_bytes:-}" =~ ^[0-9]+$ ]] && [[ "${db_toc:-}" =~ ^[1-9][0-9]*$ ]] \
+  [ "$db_name" = "$DB" ] && [[ "${db_bytes:-}" =~ ^[0-9]+$ ]] && [[ "${db_toc:-}" =~ ^[1-9][0-9]*$ ]] \
     || fail "a backup-db valasza nem <db> <bajt> <toc>: $(head -c 200 "$WORK/db.txt")"
   cat "$WORK/db.err" "$WORK/db.txt"
 
   echo "== 2/3  Kereszt-masolat a stage gepre"
-  eles backup-sum dump "$OS_DB" "$DAY" del > "$WORK/sum.txt" 2> "$WORK/sum.err" \
+  eles backup-sum dump "$DB" "$DAY" del > "$WORK/sum.txt" 2> "$WORK/sum.err" \
     || fail "a backup-sum nem sikerult: $(head -c 300 "$WORK/sum.err")"
   read -r sha sum_bytes < "$WORK/sum.txt"
   [[ "${sha:-}" =~ ^[0-9a-f]{64}$ ]] && [ "${sum_bytes:-}" = "$db_bytes" ] \
     || fail "a backup-sum valasza nem a dump sha256-ja es merete ($db_bytes): $(head -c 200 "$WORK/sum.txt")"
-  eles backup-get dump "$OS_DB" "$DAY" del 2> "$WORK/get.err" \
-    | stage backup-put dump "$OS_DB" "$DAY" del "$sha" > "$WORK/put.txt" 2> "$WORK/put.err"
+  eles backup-get dump "$DB" "$DAY" del 2> "$WORK/get.err" \
+    | stage backup-put dump "$DB" "$DAY" del "$sha" > "$WORK/put.txt" 2> "$WORK/put.err"
   rc=("${PIPESTATUS[@]}")
   if [ "${rc[1]}" -eq 0 ]; then
     read -r put_what put_bytes < "$WORK/put.txt"
-    [ "${put_what:-}" = "dump:$OS_DB" ] && [ "${put_bytes:-}" = "$db_bytes" ] \
+    [ "${put_what:-}" = "dump:$DB" ] && [ "${put_bytes:-}" = "$db_bytes" ] \
       || fail "a stage masolat merete nem a forrase ($db_bytes): $(head -c 200 "$WORK/put.txt")"
     masolat="stage $put_bytes bajt"
   elif grep -q 'már létezik' "$WORK/put.err"; then
@@ -107,7 +113,7 @@ riaszt() {
 
 ellenoriz() {
   local hibak=()
-  if eles backup-sum dump "$OS_DB" "$DAY" del > "$WORK/sum.txt" 2> "$WORK/sum.err"; then
+  if eles backup-sum dump "$DB" "$DAY" del > "$WORK/sum.txt" 2> "$WORK/sum.err"; then
     read -r sha bytes < "$WORK/sum.txt"
     [[ "${sha:-}" =~ ^[0-9a-f]{64}$ ]] && [[ "${bytes:-}" =~ ^[1-9][0-9]*$ ]] \
       || hibak+=("az éles kapu válasza a déli mentésről értelmezhetetlen")
@@ -116,20 +122,20 @@ ellenoriz() {
   else
     hibak+=("az éles kapu nem válaszolt a déli mentésről: $(head -c 200 "$WORK/sum.err" | tr '\n' ' ')")
   fi
-  # today's result line of futtat, as mentes-cron.sh logs it: "<date> <time> <zone> osdel rc=0 KESZ. del <DAY>: ..."
-  grep -E "^$DAY [0-9:]+ [+-][0-9]{4} osdel rc=0 KESZ\. del $DAY: " "$LOG" > "$WORK/kesz.txt" 2>/dev/null
+  # today's result line of futtat, as mentes-cron.sh logs it: "<date> <time> <zone> <kind> rc=0 KESZ. del <DAY>: ..."
+  grep -E "^$DAY [0-9:]+ [+-][0-9]{4} $KIND rc=0 KESZ\. del $DAY: " "$LOG" > "$WORK/kesz.txt" 2>/dev/null
   [ -s "$WORK/kesz.txt" ] || hibak+=("a déli futás mai KESZ sora hiányzik a mentési naplóból, a stage másolat nem igazolt")
   if [ "${#hibak[@]}" -gt 0 ]; then
     local s
     s=$(printf '%s; ' "${hibak[@]}")
-    riaszt "Az OS adatbázis déli mentése (D12, RPO 12 óra) ma nem teljes: ${s%; }. Kézi futtatás a konténerben: scripts/mentes-cron.sh osdel"
+    riaszt "$NEV ma nem teljes: ${s%; }. Kézi futtatás a konténerben: scripts/mentes-cron.sh $KIND"
     exit 1
   fi
-  echo "$(date '+%Y-%m-%d %H:%M:%S') [os-del-mentes] rendben: $(tail -1 "$WORK/kesz.txt" | sed 's/^.* osdel rc=0 //')"
+  echo "$(date '+%Y-%m-%d %H:%M:%S') [os-del-mentes] rendben: $(tail -1 "$WORK/kesz.txt" | sed "s/^.* $KIND rc=0 //")"
 }
 
 case "${1:-}" in
   futtat) futtat ;;
   ellenoriz) ellenoriz ;;
-  *) echo "hasznalat: os-del-mentes.sh futtat|ellenoriz" >&2; exit 2 ;;
+  *) echo "hasznalat: os-del-mentes.sh futtat|ellenoriz [os|bolt]" >&2; exit 2 ;;
 esac
