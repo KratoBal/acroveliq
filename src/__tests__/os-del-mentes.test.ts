@@ -5,7 +5,8 @@
 // stage copy failed or came out a different size; a second run the same day dumping again or reported as a failure;
 // the guard staying green when today's midday file is missing on production, when the run's KESZ line is missing from
 // the log, or when only yesterday's line is there; the guard alerting on a complete day; the alert text holding a dash
-// the outbound gate refuses; the crontab lines missing or pointing at a script that is not in the repo.
+// the outbound gate refuses; the crontab lines missing or pointing at a script that is not in the repo. For the shop's
+// database: the run or the guard touching the OS's dump, the guard content with the OS's own KESZ line, an unknown target.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { execFile } from 'node:child_process'
 import { createServer, type Server } from 'node:http'
@@ -61,24 +62,24 @@ echo "$host $*" >> '${d}/calls.txt'
 deny() { echo "fleet-gate: elutasítva: $1" >&2; exit 2; }
 case "$1" in
   backup-db)
-    [ "$2 $3 $4" = "iwm34jaqp9xmwb72qkrqkwhy acropora acropora" ] || deny "nincs a listán"
-    f="$h/acropora/${DAY}\${5:+-$5}.dump"; mkdir -p "$h/acropora"
-    if [ -f "$f" ]; then echo "fleet-gate: a mai mentés már megvan és ép, nem írom felül" >&2; echo "acropora $(stat -c %s "$f") 42"; exit 0; fi
+    case "$2 $3 $4" in "iwm34jaqp9xmwb72qkrqkwhy acropora acropora"|"xdfswedgxuehokvymhjotpfs medusa postgres") ;; *) deny "nincs a listán" ;; esac
+    f="$h/$3/${DAY}\${5:+-$5}.dump"; mkdir -p "$h/$3"
+    if [ -f "$f" ]; then echo "fleet-gate: a mai mentés már megvan és ép, nem írom felül" >&2; echo "$3 $(stat -c %s "$f") 42"; exit 0; fi
     ${w.dumpFails ? 'echo "fleet-gate: a pg_dump hibával tért vissza" >&2; exit 1' : ''}
-    head -c 4096 /dev/urandom > "$f"; echo "acropora 4096 42" ;;
+    head -c 4096 /dev/urandom > "$f"; echo "$3 4096 42" ;;
   backup-sum)
-    f="$h/acropora/$4\${5:+-$5}.dump"; [ -f "$f" ] || deny "'backup-sum': nincs ilyen mentés"
+    f="$h/$3/$4\${5:+-$5}.dump"; [ -f "$f" ] || deny "'backup-sum': nincs ilyen mentés"
     echo "$(sha256sum < "$f" | cut -d' ' -f1) $(stat -c %s "$f")" ;;
   backup-get)
-    f="$h/acropora/$4\${5:+-$5}.dump"; [ -f "$f" ] || deny "'backup-get': nincs ilyen mentés"
+    f="$h/$3/$4\${5:+-$5}.dump"; [ -f "$f" ] || deny "'backup-get': nincs ilyen mentés"
     ${w.putTruncates ? 'head -c 100 "$f"' : 'cat "$f"'} ;;
   backup-put)
     [ "$5" = del ] || deny "the test expects the midday point"
     ${w.putFull ? 'deny "\'backup-put\': kevés a szabad hely (kell: a korlát kétszerese)"' : ''}
-    f="$h/tavoli/acropora/$4-del.dump"; [ ! -e "$f" ] || deny "'backup-put': ez a távoli mentés már létezik"
+    f="$h/tavoli/$3/$4-del.dump"; [ ! -e "$f" ] || deny "'backup-put': ez a távoli mentés már létezik"
     mkdir -p "$(dirname "$f")"; cat > "$f.part"
     [ "$(sha256sum < "$f.part" | cut -d' ' -f1)" = "$6" ] || { rm -f "$f.part"; echo "fleet-gate: a kapott másolat sha256-ja nem a forrásé (csonka vagy sérült), eldobva" >&2; exit 1; }
-    mv "$f.part" "$f"; echo "dump:acropora $(stat -c %s "$f")" ;;
+    mv "$f.part" "$f"; echo "dump:$3 $(stat -c %s "$f")" ;;
   df)
     echo "Filesystem 1024-blocks Used Available Capacity Mounted on"
     case "$h" in *eles) echo "/dev/sda1 157286400 52428800 104857600 34% /" ;; *) echo "/dev/sda1 78643200 26214400 52428800 34% /" ;; esac
@@ -93,11 +94,11 @@ esac
   return { d, bin, log }
 }
 
-const sh = (w: ReturnType<typeof world>, mode: string, extra: Record<string, string> = {}) =>
+const sh = (w: ReturnType<typeof world>, mode: string | string[], extra: Record<string, string> = {}) =>
   new Promise<{ status: number; stdout: string; stderr: string }>((resolve) =>
     execFile(
       '/bin/bash',
-      [SCRIPT, mode],
+      [SCRIPT, ...[mode].flat()],
       {
         env: {
           PATH: `${w.bin}:/usr/bin:/bin`,
@@ -117,7 +118,7 @@ const calls = (w: ReturnType<typeof world>) =>
   existsSync(join(w.d, 'calls.txt')) ? readFileSync(join(w.d, 'calls.txt'), 'utf-8').trim().split('\n') : []
 const last = (s: string) => s.trim().split('\n').pop()
 // the line mentes-cron.sh writes after a run
-const logLine = (day: string, tail: string) => `${day} 13:00:41 +0100 osdel rc=0 ${tail}\n`
+const logLine = (day: string, tail: string, kind = 'osdel') => `${day} 13:00:41 +0100 ${kind} rc=0 ${tail}\n`
 
 describe('os-del-mentes.sh futtat', () => {
   it('OS-DEL-FUTTAT: the midday dump on production, its copy on stage with the same size, the free space of both', async () => {
@@ -246,27 +247,85 @@ describe('os-del-mentes.sh ellenoriz', () => {
   })
 })
 
-describe('marveen.cron, D12 lines', () => {
-  it('MARVEEN-CRON-OS-DEL: the midday run at 13:00 through mentes-cron.sh osdel, its guard at 13:50 to the fleet thread', () => {
+describe('os-del-mentes.sh, the shop (bolt)', () => {
+  it('BOLT-DEL-FUTTAT: the shop database dumped and copied under its own name, nothing of the OS touched', async () => {
+    const w = world()
+    const r = await sh(w, ['futtat', 'bolt'])
+    expect(
+      {
+        status: r.status,
+        kesz: /^KESZ\. del 2026-12-07: eles 4096 bajt toc 42, stage 4096 bajt, /.test(last(r.stdout) ?? ''),
+        copy: existsSync(join(w.d, 'stage', 'tavoli', 'medusa', `${DAY}-del.dump`)),
+        os: existsSync(join(w.d, 'eles', 'acropora')),
+        db: calls(w)[0],
+      },
+      'BOLT-DEL-FUTTAT',
+    ).toEqual({
+      status: 0,
+      kesz: true,
+      copy: true,
+      os: false,
+      db: 'fleet@162.55.216.28 backup-db xdfswedgxuehokvymhjotpfs medusa postgres del',
+    })
+  })
+
+  it('BOLT-DEL-OR: green on its own KESZ line only; the OS having run is not the shop having run', async () => {
+    const green = world()
+    const run = await sh(green, ['futtat', 'bolt'])
+    writeFileSync(green.log, logLine(DAY, last(run.stdout) ?? '', 'boltdel'))
+    const osOnly = world()
+    writeFileSync(osOnly.log, logLine(DAY, last((await sh(osOnly, 'futtat')).stdout) ?? ''))
+    posts.length = 0
+    const a = await sh(green, ['ellenoriz', 'bolt'], { ALERT_DISCORD_CHANNEL_ID: OK_CHANNEL })
+    const greenPosts = posts.length
+    const b = await sh(osOnly, ['ellenoriz', 'bolt'], { ALERT_DISCORD_CHANNEL_ID: OK_CHANNEL })
+    const text = posts.at(-1) ?? ''
+    expect(
+      {
+        green: [a.status, greenPosts, /rendben: KESZ\. del 2026-12-07: /.test(a.stdout)],
+        red: [b.status, posts.length],
+        names: [text.includes('bolt adatbázisának déli mentése'), text.includes('mentes-cron.sh boltdel')],
+        both: [text.includes(`nincs meg a mai déli mentés (${DAY}-del.dump)`), text.includes('mai KESZ sora hiányzik')],
+        dash: /—| -- /.test(text),
+      },
+      'BOLT-DEL-OR',
+    ).toEqual({ green: [0, 0, true], red: [1, 1], names: [true, true], both: [true, true], dash: false })
+  })
+
+  it('an unknown target is refused before anything is called', async () => {
+    const w = world()
+    const r = await sh(w, ['futtat', 'masik'])
+    expect({ status: r.status, calls: calls(w) }).toEqual({ status: 2, calls: [] })
+  })
+})
+
+describe('marveen.cron, the midday lines', () => {
+  it('MARVEEN-CRON-OS-DEL: the midday runs through mentes-cron.sh, each with its guard to the fleet thread', () => {
     const live = readFileSync(join(ROOT, 'scripts', 'crontab', 'marveen.cron'), 'utf-8')
       .split('\n')
-      .filter((l) => /osdel|os-del-mentes/.test(l) && !l.startsWith('#'))
+      .filter((l) => /osdel|boltdel|os-del-mentes/.test(l) && !l.startsWith('#'))
     expect(
       {
         live,
         script: existsSync(SCRIPT),
-        kind: /osdel\) CMD=\(bash "\$ROOT\/scripts\/os-del-mentes\.sh" futtat\)/.test(
-          readFileSync(join(ROOT, 'scripts', 'mentes-cron.sh'), 'utf-8'),
-        ),
+        kinds: readFileSync(join(ROOT, 'scripts', 'mentes-cron.sh'), 'utf-8')
+          .split('\n')
+          .filter((l) => l.includes('os-del-mentes.sh" '))
+          .map((l) => l.trim()),
       },
       'MARVEEN-CRON-OS-DEL',
     ).toEqual({
       live: [
         '0 13 * * * /home/marveen/marveen/scripts/mentes-cron.sh osdel',
         '50 13 * * * ALERT_DISCORD_CHANNEL_ID=1541513491700252764 /home/marveen/marveen/scripts/os-del-mentes.sh ellenoriz >>/home/marveen/marveen/store/os-del-mentes-or.log 2>&1',
+        '20 13 * * * /home/marveen/marveen/scripts/mentes-cron.sh boltdel',
+        '55 13 * * * ALERT_DISCORD_CHANNEL_ID=1541513491700252764 /home/marveen/marveen/scripts/os-del-mentes.sh ellenoriz bolt >>/home/marveen/marveen/store/os-del-mentes-or.log 2>&1',
       ],
       script: true,
-      kind: true,
+      kinds: [
+        'osdel) CMD=(bash "$ROOT/scripts/os-del-mentes.sh" futtat) ;;',
+        'boltdel) CMD=(bash "$ROOT/scripts/os-del-mentes.sh" futtat bolt) ;;',
+      ],
     })
   })
 })
